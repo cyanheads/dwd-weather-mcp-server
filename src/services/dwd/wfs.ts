@@ -286,7 +286,7 @@ export async function fetchRadarSteps<T>(
   deadline: Deadline,
 ): Promise<T | undefined> {
   const { from, latitude, longitude, to } = query;
-  // The same data as `dwd:Niederschlagsradar`, which is an alias and took longer in most trials.
+  // The same data as `dwd:Niederschlagsradar`, which is a slower alias.
   const layer = 'dwd:Radar_rv_product_1x1km_ger';
   // Half a radar cell to each side; the point is the middle one of 3 × 3 pixels.
   const box = [latitude - 0.005, longitude - 0.005, latitude + 0.005, longitude + 0.005];

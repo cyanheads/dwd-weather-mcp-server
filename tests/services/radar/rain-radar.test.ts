@@ -126,38 +126,39 @@ describe('an answer', () => {
       status: 'rain',
       stepsMissing: 0,
     });
+    // DWD sent 0.07 mm for the first 5 minutes, which is 0.84 mm per hour, and so on.
     expect(written(value?.steps)).toEqual([
-      '06:45 measured -60 0.07',
-      '06:50 measured -55 0.078',
-      '06:55 measured -50 0.08',
-      '07:00 measured -45 0.124',
-      '07:05 measured -40 0.422',
-      '07:10 measured -35 0.462',
-      '07:15 measured -30 0.767',
-      '07:20 measured -25 0.762',
-      '07:25 measured -20 0.637',
-      '07:30 measured -15 0.768',
-      '07:35 measured -10 0.457',
-      '07:40 measured -5 0.262',
-      '07:45 measured 0 0.414',
-      '07:50 forecast 5 0.414',
-      '07:55 forecast 10 0.366',
-      '08:00 forecast 15 0.232',
-      '08:05 forecast 20 0.295',
-      '08:10 forecast 25 0.367',
-      '08:15 forecast 30 0.192',
-      '08:20 forecast 35 0.006',
-      '08:25 forecast 40 0.007',
-      '08:30 forecast 45 0.009',
-      '08:35 forecast 50 0.001',
-      '08:40 forecast 55 0.005',
+      '06:45 measured -60 0.84',
+      '06:50 measured -55 0.936',
+      '06:55 measured -50 0.96',
+      '07:00 measured -45 1.488',
+      '07:05 measured -40 5.064',
+      '07:10 measured -35 5.544',
+      '07:15 measured -30 9.204',
+      '07:20 measured -25 9.144',
+      '07:25 measured -20 7.644',
+      '07:30 measured -15 9.216',
+      '07:35 measured -10 5.484',
+      '07:40 measured -5 3.144',
+      '07:45 measured 0 4.968',
+      '07:50 forecast 5 4.968',
+      '07:55 forecast 10 4.392',
+      '08:00 forecast 15 2.784',
+      '08:05 forecast 20 3.54',
+      '08:10 forecast 25 4.404',
+      '08:15 forecast 30 2.304',
+      '08:20 forecast 35 0.072',
+      '08:25 forecast 40 0.084',
+      '08:30 forecast 45 0.108',
+      '08:35 forecast 50 0.012',
+      '08:40 forecast 55 0.06',
       '08:45 forecast 60 0',
       '08:50 forecast 65 0',
       '08:55 forecast 70 0',
-      '09:00 forecast 75 0.037',
-      '09:05 forecast 80 0.127',
-      '09:10 forecast 85 0.111',
-      '09:15 forecast 90 0.004',
+      '09:00 forecast 75 0.444',
+      '09:05 forecast 80 1.524',
+      '09:10 forecast 85 1.332',
+      '09:15 forecast 90 0.048',
       '09:20 forecast 95 0',
       '09:25 forecast 100 0',
       '09:30 forecast 105 0',
@@ -165,9 +166,9 @@ describe('an answer', () => {
       '09:40 forecast 115 0',
       '09:45 forecast 120 0',
     ]);
-    // 2.173 mm/h over all forecast steps, a twelfth of an hour each.
-    expect(totalMm(value?.steps.filter(({ kind }) => kind === 'forecast') ?? [])).toBe(0.18);
-    expect(peakRate(value?.steps ?? [])).toBe(0.768);
+    // The forecast steps that DWD sent add up to 2.173 mm.
+    expect(totalMm(value?.steps.filter(({ kind }) => kind === 'forecast') ?? [])).toBe(2.17);
+    expect(peakRate(value?.steps ?? [])).toBe(9.216);
   });
 
   it('is put in order of time', async () => {
@@ -176,7 +177,7 @@ describe('an answer', () => {
     const times = value?.steps.map(({ at }) => at.getTime()) ?? [];
     expect(times).toHaveLength(37);
     expect(times).toEqual(times.toSorted((a, b) => a - b));
-    expect(written(value?.steps)[0]).toBe('06:45 measured -60 0.07');
+    expect(written(value?.steps)[0]).toBe('06:45 measured -60 0.84');
   });
 
   it('with rows from before and after a new measurement has the time of the newer one', async () => {
@@ -189,9 +190,9 @@ describe('an answer', () => {
     );
     expect(value?.radarTime).toEqual(new Date('2026-12-24T07:00:00Z'));
     expect(written(value?.steps)).toEqual([
-      '06:55 measured -5 0.2',
-      '07:00 measured 0 0.3',
-      '07:05 forecast 5 0.4',
+      '06:55 measured -5 2.4',
+      '07:00 measured 0 3.6',
+      '07:05 forecast 5 4.8',
     ]);
   });
 

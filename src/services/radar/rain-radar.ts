@@ -34,7 +34,7 @@ export interface RainStep {
   readonly kind: 'forecast' | 'measured';
   /** Negative before the last measurement. */
   readonly minutesFromRadarTime: number;
-  /** To three decimals, as DWD computes it. */
+  /** To three decimals. DWD gives the rain of each step to 0.001 mm, which is a rate of 0.012 mm per hour. */
   readonly rateMmPerH: number;
 }
 
@@ -186,8 +186,10 @@ function readSeries(
     hasMeasurement ||= kind === 'measured';
     if (value === NO_COVERAGE) continue;
     if (value <= -1) throw upstreamChanged(`a step has the rain rate ${value}.`);
-    // DWD writes a little less than 0 where the radar sees no rain.
-    steps.push({ at, kind, minutesFromRadarTime, rateMmPerH: Math.max(0, round(value, 3)) });
+    // The value is the rain of the 5 minutes in mm, as in DWD's RV files (quantity ACRR), although the layer's legend
+    // says mm/h. It is a little less than 0 where the radar sees no rain.
+    const rateMmPerH = Math.max(0, round(value * STEPS_PER_HOUR, 3));
+    steps.push({ at, kind, minutesFromRadarTime, rateMmPerH });
   }
   if (!hasMeasurement) return;
   const expected = countSteps(period);

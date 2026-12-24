@@ -24,8 +24,15 @@ export const NO_COVERAGE = -999;
 /** What DWD sends for a place without rain. */
 export const NO_RAIN = -0.0009999999310821295;
 
-/** Gives the value of a step by its minutes from the last measurement. `undefined` leaves the row out. */
+/**
+ * Gives a step by its minutes from the last measurement: a rain rate in mm per hour, or anything else as it stands in the
+ * answer. `undefined` leaves the row out.
+ */
 export type Rate = (minutes: number) => unknown;
+
+/** DWD sends the rain of the 5 minutes in mm, a twelfth of the rate. */
+const asSent = (value: unknown): unknown =>
+  typeof value === 'number' && value >= 0 ? value / 12 : value;
 
 /** The rows for each step of the period in the request, up to two hours after `radarTime`, where DWD's forecast ends. */
 export function rowsFor(request: Request, radarTime: string, rate: Rate): FeatureInput[] {
@@ -36,7 +43,7 @@ export function rowsFor(request: Request, radarTime: string, rate: Rate): Featur
   for (let at = from; at <= Math.min(to, radarMs + 120 * MINUTE_MS); at += 5 * MINUTE_MS) {
     const value = rate((at - radarMs) / MINUTE_MS);
     if (value === undefined) continue;
-    rows.push(radarRow(radarTime, new Date(at).toISOString().slice(0, 16), value));
+    rows.push(radarRow(radarTime, new Date(at).toISOString().slice(0, 16), asSent(value)));
   }
   return rows;
 }

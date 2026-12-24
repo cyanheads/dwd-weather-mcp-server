@@ -137,13 +137,13 @@ describe('rain now', () => {
       status: 'rain',
       steps_missing: 0,
       summary: {
-        peak_mm_per_h: 0.768,
+        // 0.768 mm in 5 minutes
+        peak_mm_per_h: 9.216,
         raining_now: true,
-        // 0.127 mm/h after an hour below the threshold.
-        starts_at: german('10:05'),
+        // 0.108 mm/h after 0.072 and 0.084, which are below the threshold.
+        starts_at: german('09:30'),
         stops_at: german('09:20'),
-        // 2.173 / 12
-        total_next_2h_mm: 0.18,
+        total_next_2h_mm: 2.17,
       },
     });
     expect(steps).toHaveLength(37);
@@ -154,9 +154,9 @@ describe('rain now', () => {
       time: german(time),
     });
     expect([steps[0], steps[12], steps[13], steps[36]]).toEqual([
-      step('measured', -60, 0.07, '07:45'),
-      step('measured', 0, 0.414, '08:45'),
-      step('forecast', 5, 0.414, '08:50'),
+      step('measured', -60, 0.84, '07:45'),
+      step('measured', 0, 4.968, '08:45'),
+      step('forecast', 5, 4.968, '08:50'),
       step('forecast', 120, 0, '10:45'),
     ]);
   });
