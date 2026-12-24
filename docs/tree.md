@@ -1,6 +1,6 @@
 # dwd-weather-mcp-server - Directory Structure
 
-Generated on: 2026-12-24 14:01:45
+Generated on: 2026-12-24 19:21:48
 
 ```text
 dwd-weather-mcp-server/
@@ -203,6 +203,7 @@ dwd-weather-mcp-server/
 │   │   │   ├── data-remarks.ts
 │   │   │   ├── day-definitions.ts
 │   │   │   ├── elements.ts
+│   │   │   ├── hourly-archive-index.ts
 │   │   │   ├── hourly-archive.ts
 │   │   │   ├── join-records.ts
 │   │   │   ├── missing-records.ts
@@ -221,6 +222,7 @@ dwd-weather-mcp-server/
 │   │   │   ├── station-gaps.ts
 │   │   │   ├── station-record.ts
 │   │   │   ├── station-set.ts
+│   │   │   ├── summarize-record.ts
 │   │   │   ├── ten-minute.ts
 │   │   │   ├── time-steps.ts
 │   │   │   └── withdrawals.ts
@@ -254,6 +256,7 @@ dwd-weather-mcp-server/
 │   │   │   ├── cell-map.ts
 │   │   │   ├── find-named.ts
 │   │   │   ├── geo-point.ts
+│   │   │   ├── local-names.ts
 │   │   │   ├── match-place.ts
 │   │   │   ├── normalize-name.ts
 │   │   │   ├── place-aliases.ts
@@ -387,6 +390,7 @@ dwd-weather-mcp-server/
 │   │   │   ├── slots.test.ts
 │   │   │   ├── station-gaps.test.ts
 │   │   │   ├── station-set.test.ts
+│   │   │   ├── summarize-record.test.ts
 │   │   │   ├── ten-minute.test.ts
 │   │   │   ├── time-steps.test.ts
 │   │   │   └── withdrawals.test.ts
@@ -421,6 +425,7 @@ dwd-weather-mcp-server/
 │   │   │   ├── cell-map.test.ts
 │   │   │   ├── find-named.test.ts
 │   │   │   ├── geo-point.test.ts
+│   │   │   ├── local-names.test.ts
 │   │   │   ├── match-place.test.ts
 │   │   │   ├── normalize-name.test.ts
 │   │   │   ├── place-files.test.ts

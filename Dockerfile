@@ -129,7 +129,7 @@ ENV NODE_ENV=production
 # OCI image metadata (https://github.com/opencontainers/image-spec/blob/main/annotations.md)
 ARG APP_VERSION
 LABEL org.opencontainers.image.title="dwd-weather-mcp-server"
-LABEL org.opencontainers.image.description="Get DWD weather, forecasts, warnings, rain radar and pollen for any place in Germany, and rank station climate records back to the 19th century via MCP. STDIO or Streamable HTTP."
+LABEL org.opencontainers.image.description="Get current weather, forecasts, official warnings, rain radar and climate records from Germany's national weather service (DWD) via MCP. STDIO or Streamable HTTP."
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
 LABEL org.opencontainers.image.source="https://github.com/cyanheads/dwd-weather-mcp-server"

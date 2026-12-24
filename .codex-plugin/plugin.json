@@ -1,7 +1,7 @@
 {
   "name": "dwd-weather-mcp-server",
   "version": "0.1.1",
-  "description": "Get DWD weather, forecasts, warnings, rain radar and pollen for any place in Germany, and rank station climate records back to the 19th century via MCP. STDIO or Streamable HTTP.",
+  "description": "Get current weather, forecasts, official warnings, rain radar and climate records from Germany's national weather service (DWD) via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",
@@ -22,6 +22,8 @@
     "weather",
     "weather-forecast",
     "weather-warnings",
+    "weather-radar",
+    "pollen",
     "climate-data",
     "open-data",
     "typescript",
@@ -33,7 +35,7 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "dwd-weather-mcp-server",
-    "shortDescription": "Get DWD weather, forecasts, warnings, rain radar and pollen for any place in Germany, and rank station climate records back to the 19th century via MCP. STDIO or Streamable HTTP.",
+    "shortDescription": "Get current weather, forecasts, official warnings, rain radar and climate records from Germany's national weather service (DWD) via MCP. STDIO or Streamable HTTP.",
     "longDescription": "Read-only access to Deutscher Wetterdienst (DWD), Germany's national weather service, by place name. See current conditions, the 10-day forecast, radar rain for the next two hours, official severe-weather warnings, pollen and UV, and what the forecasters write for each state. Look up what a station has measured, at some stations back to the 19th century, and see whether a hot day or a wet month was a record, with the gaps, station moves and quality flags that decide whether the record holds. Unofficial, and not endorsed by DWD.",
     "developerName": "cyanheads",
     "category": "research",

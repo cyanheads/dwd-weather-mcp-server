@@ -4,14 +4,14 @@ description: Checks, tool choice and SQL for the dwd_* tools (Deutscher Wetterdi
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.0"
+  version: "1.2"
 ---
 
 ## Identifiers
 
 | Identifier | Comes from | Goes to |
 |:--|:--|:--|
-| `cdc:` id of a closed station | dwd_find_stations. The `alternatives` of a result for a place without dates are stations that still report | `station_id` of the climate tools |
+| `cdc:` id of a closed station | `notice` when the place has a nearer ended long record, or dwd_find_stations. The `alternatives` of a result for a place without dates are stations that still report | `station_id` of the climate tools |
 | `mosmix:` id of another forecast point | `forecast.point.alternatives` in dwd_get_weather | `station_id` of dwd_get_weather |
 | SQL table name | `table.name`, when `stage` was true | dwd_dataframe_describe, dwd_dataframe_query. No tool lists tables, so keep each name |
 
@@ -24,7 +24,7 @@ Go through these in order. Each can change the sentence you write.
 3. **`doubtful`.** It lists only the values DWD objected to that would be on this page. `coverage.present` minus `of` is how many were left out of an unfiltered ranking: 515 at Freiburg.
 4. **`relocations`.** Find the site of each top value by its date. Freiburg's 40.2 °C in 2003 and 39.7 °C in 2026 were measured 2.6 km apart.
 5. **`quality_level` of the newest values.** Below 7 they are not fully checked, so call them preliminary. Old values keep a low level for good: up to 1980 the best is 5, and Freiburg's 40.2 °C of 2003 has 3.
-6. **A longer record nearby.** Compare `first` in `alternatives`, then ask for that station, because `first` hides gaps. Closed stations are missing there: dwd_find_stations also finds Karlsruhe (`cdc:2522`, 1876 to 2008), which had 40.2 °C on 9 and 13 August 2003.
+6. **A longer record nearby.** Compare `first` in `alternatives`, then ask for that station, because `first` hides gaps. Closed stations are missing from `alternatives`, though `notice` names a nearer ended long record of the place when one starts earlier — for Karlsruhe, `cdc:2522` (1876 to 2008), which had 40.2 °C on 9 and 13 August 2003 — and dwd_find_stations lists the rest. For a synoptic weather station named as the place (Zugspitze, Brocken) whose own long record ended, dwd_get_station_climate uses that station directly unless `target` is after it ended.
 
 Name the station and the years: "highest at DWD's Freiburg station since 1881, with no data from 1922 to April 1949", not "highest ever in Freiburg".
 
@@ -55,9 +55,9 @@ They disagree about the same month, and all are right. June 2026 was the second 
 ## Today and yesterday against the record
 
 - `provisional` in dwd_get_station_climate has today when `target` is left out, or the `target` that is not published yet. It exists for daily `temperature_max`, `temperature_min`, `wind_gust_max` and `precipitation`.
-- `would_rank` counts all days of the year. For "a December record" send `month` 12 and the date as `target`: on 24 December 2026 at Freiburg the same 7.8 °C was 32,963rd of all days and 1,294th of December days.
+- `would_rank` counts all days of the year, so even a very mild December day ranks far down. For "a December record" send `month` 12 and the date as `target`.
 - While `day_complete` is false, a maximum, gust or sum can only rise and a minimum only fall. "Already a record" is safe; "no record today" is not.
-- Days follow UTC. A rain day begins at 06:00 UTC: at Bad Harzburg on 24 December 2026, 10.4 mm had fallen since midnight UTC, but only 1.3 mm counted for that day. The rest belongs to the 23rd.
+- Days follow UTC. A rain day begins at 06:00 UTC, so rain that fell between midnight and 06:00 UTC counts for the day before.
 - Ask again the next day after 10:00 UTC, when the daily value is there. "Where is it hottest today" has no answer before then either: dwd_rank_stations has published days only.
 
 ## Choosing a station by hand
@@ -95,7 +95,7 @@ Leave out gauges that `notice` says DWD has a remark on: about 125 gave too litt
 
 Set `stage` to true, take `table.name`, call dwd_dataframe_describe for the columns, then dwd_dataframe_query. Stage each further series in a call of its own and join the tables by name. If a table has expired, stage it again.
 
-- **Doubtful values** are in the tables. Leave out flags 5 and 7; a flag can be NULL, so write `coalesce(…_flag, 0) NOT IN (5, 7)`.
+- **Doubtful values** are in the tables. Leave out flags 5 and 7; a flag can be NULL, so write `coalesce(…_flag, 0) NOT IN (5, 7)`. `total` in dwd_compare_stations includes them, `summary` in dwd_get_observations does not, so the two can differ for one station.
 - **Missing days** look different by tool. dwd_get_observations has no row for a day without any value, and NULL where one of several elements is missing. dwd_compare_stations has a row with NULL.
 - **Your own mean is not DWD's normal** where the station moved: DWD's normals of `temperature` are homogenised (`basis`). At Potsdam, which did not move, both agree (June 1991-2020: 17.4 °C). At Freiburg, which moved in 2006, the mean of the raw Junes is 18.9 °C and DWD's normal 18.3 °C, so June 2026 is 3.5 K or 4.1 K too warm. Quote `anomaly` from dwd_get_station_climate, or say which mean you used.
 

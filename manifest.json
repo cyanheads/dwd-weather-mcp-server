@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "dwd-weather-mcp-server",
   "version": "0.1.1",
-  "description": "Get DWD weather, forecasts, warnings, rain radar and pollen for any place in Germany, and rank station climate records back to the 19th century via MCP. STDIO or Streamable HTTP.",
+  "description": "Get current weather, forecasts, official warnings, rain radar and climate records from Germany's national weather service (DWD) via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads"
   },
