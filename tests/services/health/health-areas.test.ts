@@ -245,6 +245,19 @@ describe('UV town', () => {
     expect(metresApart).toBe(159);
   });
 
+  it('for a village is compared with the height of its climate station', async () => {
+    serve();
+    const munich = await resolve('München');
+    const village = {
+      ...munich,
+      lowestGroundM: 1000,
+      resolved: { ...munich.resolved, kind: 'station' as const },
+    };
+    const { metresApart, town } = await areas.findUv(village, newDeadline());
+    expect(town).toMatchObject({ elevationM: 515, name: 'München' });
+    expect(metresApart).toBe(485);
+  });
+
   it('for a station on the summit is the summit', async () => {
     dwd.answer(STATION_LIST, stationListAnswer());
     dwd.answer(HEALTH_FILES.uv, fileAnswer(uvFile()));

@@ -19,6 +19,7 @@ import {
   useColdCaches,
 } from '../../helpers/fake-map.js';
 import { STATION_LIST, stationListAnswer, stationRow } from '../../helpers/station-list.js';
+import { CLIMATE, climateAnswer, type SiteRow } from '../../helpers/station-server.js';
 import { startCall } from '../../helpers/test-deadline.js';
 import { pass, track } from '../../helpers/tracked-call.js';
 
@@ -44,7 +45,7 @@ const find = (text: string): Promise<Named> => findNamed(text, startCall().deadl
 /** The kind and name of what was found. */
 const nameOf = (named: Named): string => {
   if (named.kind === 'germany') return 'germany';
-  if (named.kind === 'station') return `station ${named.station.name}`;
+  if (named.kind !== 'place') return `${named.kind} ${named.station.name}`;
   return `${named.found.place.kind} ${named.found.place.name}`;
 };
 
@@ -57,12 +58,13 @@ async function failureOf(text: string): Promise<McpError> {
   throw error;
 }
 
-/** Whether the list of stations was read, and the points the map was asked about. */
+/** How often each list of stations was read, and the points the map was asked about. */
 const asked = () => ({
+  climateStations: dwd.sent.filter(({ url }) => url.pathname === '/geoserver/CDC/ows').length,
   map: askedPoints(dwd),
   stations: dwd.sent.filter(({ url }) => url.pathname.endsWith('.csv')).length,
 });
-const NOTHING_ASKED = { map: [], stations: 0 };
+const NOTHING_ASKED = { climateStations: 0, map: [], stations: 0 };
 
 const answerStations = (...rows: readonly string[]): void =>
   dwd.answer(STATION_LIST, stationListAnswer(rows.length > 0 ? rows : undefined));
@@ -163,7 +165,11 @@ describe('a town with the name of a station far away', () => {
       },
     });
     // The list has 50.428295, 12.953583.
-    expect(asked()).toEqual({ map: ['Gemeinden 50.42829 12.95358'], stations: 1 });
+    expect(asked()).toEqual({
+      climateStations: 0,
+      map: ['Gemeinden 50.42829 12.95358'],
+      stations: 1,
+    });
   });
 
   it('known by its short name is the town as well', async () => {
@@ -256,7 +262,7 @@ describe('a municipality merged away', () => {
       found: { by: 'name', others: [] },
       oldCentre: { latitude: 49.9951, longitude: 8.1143 },
     });
-    expect(asked()).toEqual({ map: ['Gemeinden 49.9951 8.1143'], stations: 0 });
+    expect(asked()).toEqual({ ...NOTHING_ASKED, map: ['Gemeinden 49.9951 8.1143'] });
   });
 
   it('is the city, not a quarter of it', async () => {
@@ -287,7 +293,7 @@ describe('a name that no place has', () => {
       const named = await find(text);
       expect(named.kind).toBe('station');
       // Where the station stands matters only when the text says something about it.
-      expect(asked()).toEqual({ map: [], stations: 1 });
+      expect(asked()).toEqual({ ...NOTHING_ASKED, stations: 1 });
     },
   );
 
@@ -305,10 +311,10 @@ describe('a name that no place has', () => {
     answerCell(CELLS.ZUGSPITZE);
     dwd.answer(MAPS, cellsAnswer({}));
     expect((await failureOf('Zugspitze, Tirol')).message).toBe(
-      'No place called "Zugspitze" is in "Tirol". Names that contain it: Zugspitze.',
+      'DWD\'s lists have no place called "Zugspitze" in "Tirol". Names that contain it: Zugspitze.',
     );
     expect((await failureOf('UFS Deutsche Bucht, Helgoland')).message).toBe(
-      'No place called "UFS Deutsche Bucht" is in "Helgoland". Names that contain it: UFS Deutsche Bucht.',
+      'DWD\'s lists have no place called "UFS Deutsche Bucht" in "Helgoland". Names that contain it: UFS Deutsche Bucht.',
     );
   });
 
@@ -335,10 +341,10 @@ describe('a name that no place has', () => {
   });
 
   it.each([
-    ['Wien', 'No place in Germany is called "Wien".'],
-    ['Zürich, Schweiz', 'No place in Germany is called "Zürich, Schweiz".'],
-    ['Nord-Süd-Dorf', 'No place in Germany is called "Nord-Süd-Dorf".'],
-    ['...', 'No place in Germany is called "...".'],
+    ['Wien', 'DWD\'s lists have no place called "Wien".'],
+    ['Zürich, Schweiz', 'DWD\'s lists have no place called "Zürich, Schweiz".'],
+    ['Nord-Süd-Dorf', 'DWD\'s lists have no place called "Nord-Süd-Dorf".'],
+    ['...', 'DWD\'s lists have no place called "...".'],
   ])('is not found: %s', async (text, message) => {
     answerStations();
     const error = await failureOf(text);
@@ -356,7 +362,7 @@ describe('a name that no place has', () => {
     answerStations();
     const error = await failureOf('Garmisch');
     expect(error.message).toBe(
-      'No place in Germany is called "Garmisch". Names that contain it: Garmisch-Partenkirchen; Landkreis Garmisch-Partenkirchen.',
+      'DWD\'s lists have no place called "Garmisch". Names that contain it: Garmisch-Partenkirchen; Landkreis Garmisch-Partenkirchen.',
     );
     expect(error.data).toMatchObject({
       reason: 'place_not_found',
@@ -378,7 +384,7 @@ describe('a name that no place has', () => {
     answerStations();
     const error = await failureOf(text);
     expect(error.message).toBe(
-      `No place in Germany is called "${text}". Towns named in it: ${towns.join('; ')}.`,
+      `DWD's lists have no place called "${text}". Towns named in it: ${towns.join('; ')}.`,
     );
     expect(error.data).toMatchObject({ reason: 'place_not_found', suggestions: towns });
   });
@@ -386,7 +392,7 @@ describe('a name that no place has', () => {
   it('names no town for a word that many towns share, a sea, or a text without a town', async () => {
     for (const text of ['Neustadt Hinterhof', 'Nordsee Plattform', 'Atlantis Mitte Süd']) {
       answerStations();
-      expect((await failureOf(text)).message).toBe(`No place in Germany is called "${text}".`);
+      expect((await failureOf(text)).message).toBe(`DWD's lists have no place called "${text}".`);
     }
   });
 
@@ -394,7 +400,7 @@ describe('a name that no place has', () => {
     answerStations();
     const error = await failureOf('Freiburg, Schweiz');
     expect(error.message).toBe(
-      'No place called "Freiburg" is in "Schweiz". Names that contain it: Freiburg im Breisgau; Freiburg (Elbe); Freiburg-West; Freiburg-Ost mit Schwarzwald.',
+      'DWD\'s lists have no place called "Freiburg" in "Schweiz". Names that contain it: Freiburg im Breisgau; Freiburg (Elbe); Freiburg-West; Freiburg-Ost mit Schwarzwald.',
     );
     expect(error.data).toMatchObject({ reason: 'place_not_found' });
   });
@@ -405,4 +411,143 @@ describe('a name that no place has', () => {
     dwd.answer(STATION_LIST, csvAnswer('#ID;Stationsname', '5792;Zugspitze'));
     expect((await failureOf('Zugspitze')).data).toMatchObject({ reason: 'upstream_changed' });
   });
+});
+
+/** Rows of DWD's list of climate stations: open and closed ones, two in one place, and namesakes. */
+const VILLAGE_SITES: readonly SiteRow[] = [
+  ['7827', 'Westerland/Sylt (Ph)', '1979-01-01', '2000-12-31', '8.3167', '54.9', '12'],
+  ['5514', 'Westerland', '1975-05-01', '2002-06-30', '8.3141', '54.917', '6'],
+  ['5514', 'Westerland', '2002-07-01', '2006-12-31', '8.3117', '54.899', '3'],
+  ['13794', 'Keitum', '1905-10-01', '1924-03-31', '8.367', '54.8995', '7'],
+  ['4271', 'Rostock-Warnemünde', '2008-04-24', '2026-12-31', '12.0808', '54.1803', '4.78'],
+  ['7134', 'Todtnau-Todtnauberg', '2004-02-01', '2013-02-11', '7.9491', '47.8563', '1047'],
+  ['3029', 'Lippstadt-Waldliesborn, Bad', '2004-08-01', '2026-12-31', '8.3', '51.7', '76'],
+  ['3351', 'Morsum/Sylt', '1941-01-01', '1997-06-30', '8.4333', '54.8833', '10'],
+  ['8378', 'Morsum', '1986-01-01', '1988-12-31', '9.0833', '52.95', '10'],
+  ['3629', 'Norden-Norddeich', '1986-07-01', '1999-03-31', '7.1642', '53.6159', '1'],
+  ['1503', 'Marlow b. Ribnitz-Damgarten', '1990-01-01', '2000-12-31', '12.57', '54.15', '20'],
+  ['13657', 'Erlangen-Büchenbach', '1990-01-01', '2000-12-31', '10.97', '49.59', '290'],
+];
+const SYLT = '801054168,Gemeinde Sylt';
+const THEDINGHAUSEN = '803361013,Gemeinde Thedinghausen';
+
+describe('a village or quarter that only a climate station is named after', () => {
+  const answerVillages = (sites: readonly SiteRow[] = VILLAGE_SITES): void => {
+    answerStations();
+    dwd.answer(CLIMATE, climateAnswer({ sites }));
+  };
+
+  it.each([
+    ['Westerland', 'Westerland'],
+    ['Warnemünde', 'Rostock-Warnemünde'],
+    ['Warnemuende', 'Rostock-Warnemünde'],
+    ['Warnemunde', 'Rostock-Warnemünde'],
+    ['WARNEMÜNDE, Germany', 'Rostock-Warnemünde'],
+    ['Rostock-Warnemünde', 'Rostock-Warnemünde'],
+    ['Todtnauberg', 'Todtnau-Todtnauberg'],
+    ['Bad Waldliesborn', 'Lippstadt-Waldliesborn, Bad'],
+  ])('is where the station is, without asking the map: %s', async (text, station) => {
+    answerVillages();
+    expect(nameOf(await find(text))).toBe(`village ${station}`);
+    expect(asked()).toEqual({ climateStations: 1, map: [], stations: 1 });
+  });
+
+  it('is found by its own part of a longer name only when the hyphen is its own', async () => {
+    answerVillages();
+    expect((await failureOf('Damgarten')).message).toBe(
+      'DWD\'s lists have no place called "Damgarten". Names that contain it: Ribnitz-Damgarten.',
+    );
+  });
+
+  it.each([
+    'Keitum, Sylt',
+    'Keitum (Sylt)',
+    'Keitum auf Sylt',
+    'Keitum/Sylt',
+    'Keitum Sylt',
+    'Sylt-Keitum',
+    'Sylt Keitum',
+    'Keitum, Nordfriesland',
+    'Keitum, Schleswig-Holstein',
+  ])('may come with where it lies: %s', async (text) => {
+    answerVillages();
+    answerCell(SYLT);
+    expect(nameOf(await find(text))).toBe('village Keitum');
+  });
+
+  it.each(['Warnemünde, Rostock', 'Rostock Warnemünde', 'Warnemünde Rostock'])(
+    'lies where the name of its station says, without asking the map: %s',
+    async (text) => {
+      answerVillages();
+      expect(nameOf(await find(text))).toBe('village Rostock-Warnemünde');
+      expect(asked().map).toEqual([]);
+    },
+  );
+
+  it('is not one that lies elsewhere, or in an area DWD does not have', async () => {
+    answerVillages();
+    answerCell(SYLT);
+    expect((await failureOf('Westerland, Bayern')).data).toMatchObject({
+      reason: 'place_not_found',
+    });
+    expect((await failureOf('Westerland, Dänemark')).data).toMatchObject({
+      reason: 'place_not_found',
+    });
+    expect(asked().map).toHaveLength(1);
+  });
+
+  it('is open between two far apart, each offered by a name that finds it', async () => {
+    answerVillages();
+    answerCell(THEDINGHAUSEN);
+    const { data, message } = await failureOf('Morsum');
+    expect(message).toBe('Several places are called "Morsum": Morsum/Sylt; Morsum, Thedinghausen.');
+    expect(data).toMatchObject({
+      candidates: [
+        { latitude: 54.8833, longitude: 8.4333, name: 'Morsum/Sylt' },
+        { latitude: 52.95, longitude: 9.0833, name: 'Morsum, Thedinghausen' },
+      ],
+      reason: 'place_ambiguous',
+    });
+    expect(nameOf(await find('Morsum/Sylt'))).toBe('village Morsum/Sylt');
+    // The other one is asked about too.
+    answerCell(SYLT);
+    expect(nameOf(await find('Morsum, Thedinghausen'))).toBe('village Morsum');
+  });
+
+  it('is not found, and says so, while the list of climate stations cannot be read', async () => {
+    answerStations();
+    dwd.answer(CLIMATE, htmlPage(504));
+    const error = await failureOf('Westerland');
+    expect(error.message).toBe(
+      'DWD\'s lists have no place called "Westerland". The list of climate stations, which names many villages and quarters, could not be read.',
+    );
+    expect(error.data).toMatchObject({ reason: 'place_not_found' });
+  });
+
+  it('with the name of a small municipality is named beside it', async () => {
+    dwd.answer(CLIMATE, climateAnswer({ sites: VILLAGE_SITES }));
+    const named = await find('Norddeich');
+    expect(nameOf(named)).toBe('municipality Norddeich');
+    expect(named).toMatchObject({
+      namesakes: [{ latitude: 53.6159, longitude: 7.1642, name: 'Norden-Norddeich' }],
+    });
+    expect(asked()).toEqual({ ...NOTHING_ASKED, climateStations: 1 });
+
+    answerStations();
+    expect(nameOf(await find('Norden-Norddeich'))).toBe('village Norden-Norddeich');
+    expect(nameOf(await find('Norddeich, Norden'))).toBe('village Norden-Norddeich');
+  });
+
+  it('with the name of a small municipality may exist while the list cannot be read', async () => {
+    dwd.answer(CLIMATE, htmlPage(504));
+    expect(await find('Norddeich')).toMatchObject({ kind: 'place', namesakes: 'unread' });
+  });
+
+  it.each(['Norddeich, Dithmarschen', 'Buchenbach', 'Kiel'])(
+    'is not looked for beside %s',
+    async (text) => {
+      expect(await find(text)).not.toHaveProperty('namesakes');
+      expect(asked()).toEqual(NOTHING_ASKED);
+    },
+  );
 });

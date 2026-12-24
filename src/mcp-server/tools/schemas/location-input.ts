@@ -11,7 +11,7 @@ import { optionalText } from './text-input.js';
 /** Fields to spread into a tool's input. A tool that reads places differently replaces the description of `place`. */
 export const locationInput = {
   place: optionalText.describe(
-    'German town or city quarter as people write it, such as Freiburg im Breisgau or Köln-Porz. When several places share the name, add the district or state after a comma: Neuenkirchen, Steinfurt. Leave out when sending coordinates.',
+    'German town, village or city quarter as people write it, such as Freiburg im Breisgau, Köln-Porz or Warnemünde. When several places share the name, add the district or state after a comma: Neuenkirchen, Steinfurt. Leave out when sending coordinates.',
   ),
   latitude: z
     .number()
@@ -29,7 +29,7 @@ export const locationInput = {
 
 /** The `station_id` of tools that let the caller choose the station. It may accompany a place or coordinates. */
 export const stationIdInput = optionalText.describe(
-  'DWD station: cdc: and the number of a climate station (cdc:1443), or mosmix: and the id of a forecast point (mosmix:10803). Decides the station, also beside a place or coordinates.',
+  'DWD station, by an id from dwd_find_stations or another result: cdc: and the number of a climate station (cdc:1443), or mosmix: and the id of a forecast point (mosmix:10803). Decides the station, also beside a place or coordinates.',
 );
 
 /**

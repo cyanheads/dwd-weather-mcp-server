@@ -16,9 +16,16 @@ import {
   placeTooBroad,
 } from '@/services/dwd/dwd-errors.js';
 import { ifReadable } from '@/services/dwd/if-readable.js';
+import type { ClimateStation } from '@/services/stations/station-index.js';
 import type { SynopticStation } from '@/services/stations/synoptic-stations.js';
 import { findCells } from './cell-map.js';
-import { findNamed, type Named, type NamedPlace, toCandidates } from './find-named.js';
+import {
+  findNamed,
+  type Named,
+  type NamedPlace,
+  type NamedSite,
+  toCandidates,
+} from './find-named.js';
 import { distanceKm, type GeoPoint } from './geo-point.js';
 import { nameToSend } from './match-place.js';
 import { placeKey } from './normalize-name.js';
@@ -41,9 +48,14 @@ export interface PointLocation extends Location {
   /** The cells to look up warnings for. Empty in no German municipality. */
   readonly cells: readonly WarningCell[];
   readonly kind: 'point';
-  /** Lowest ground of the municipality in metres. Absent for coordinates and stations, where distance alone decides. */
+  /**
+   * Lowest ground of the municipality in metres, and for a village the height of its climate station. Absent for
+   * coordinates and weather stations, where distance alone decides.
+   */
   readonly lowestGroundM?: number;
   readonly point: GeoPoint;
+  /** `cdc:` id of the climate station when a synoptic weather station was named as the place. Absent for towns, villages and coordinates. */
+  readonly stationId?: string;
 }
 
 /** A point of a tool that can do without knowing the municipality it lies in. */
@@ -127,6 +139,7 @@ export async function resolveState(
     case 'place':
       return locateState(text, named);
     case 'station':
+    case 'village':
       return stateAround(
         await locatePoint(text, named, (point) => locateCoordinates(point, deadline)),
       );
@@ -148,11 +161,9 @@ export async function resolveArea(query: LocationQuery, deadline: Deadline): Pro
       return { attribution: [], kind: 'area', notices: [], resolved: describeGermany(text) };
     case 'place':
       return locateArea(text, named);
-    case 'station': {
-      const { station } = named;
-      const location = await locateOnWater(station.point, deadline);
-      return areaAround({ ...location, resolved: describeStation(text, location, station) });
-    }
+    case 'station':
+    case 'village':
+      return areaAround(nameSite(text, named, await locateOnWater(named.station.point, deadline)));
     default:
       return named satisfies never;
   }
@@ -168,11 +179,7 @@ async function locatePoint<L extends PointAnywhere>(
     const { index } = named;
     throw placeTooBroad(text, largestTowns(index, [...index.placesByCell.values()]));
   }
-  if (named.kind === 'station') {
-    const { station } = named;
-    const location = await locate(station.point);
-    return { ...location, resolved: describeStation(text, location, station) };
-  }
+  if (named.kind !== 'place') return nameSite(text, named, await locate(named.station.point));
   const { found, index, oldCentre } = named;
   const { place } = found;
   if (place.kind === 'district' || place.kind === 'state') {
@@ -367,7 +374,7 @@ const describePlace = ({
 });
 
 function describeNamed(input: string, named: NamedPlace): ResolvedPlace {
-  const { distant, found, index, oldCentre } = named;
+  const { distant, found, index, namesakes = [], oldCentre } = named;
   return {
     ...describePlace(found.place),
     also_matches: [
@@ -375,6 +382,7 @@ function describeNamed(input: string, named: NamedPlace): ResolvedPlace {
       ...(distant && distant !== 'unread'
         ? [`${distant.nameToSend} (${describeSite(distant.station)})`]
         : []),
+      ...(namesakes === 'unread' ? [] : namesakes.map(({ name }) => name)),
     ],
     input,
     matched_by: found.by,
@@ -382,13 +390,11 @@ function describeNamed(input: string, named: NamedPlace): ResolvedPlace {
   };
 }
 
-/** A station by its own name and position, in the municipality where it stands. */
-function describeStation(
-  input: string,
-  { resolved: { district, state } }: PointAnywhere,
-  { name, point }: SynopticStation,
-): ResolvedPlace {
-  return {
+/** Gives the point where a station stands the name of the station. */
+function nameSite<L extends PointAnywhere>(input: string, named: NamedSite, location: L): L {
+  const { elevationM, name, point } = named.station;
+  const { district, state } = location.resolved;
+  const resolved: ResolvedPlace = {
     ...point,
     also_matches: [],
     input,
@@ -398,12 +404,36 @@ function describeStation(
     ...(district && { district }),
     ...(state && { state }),
   };
+  if (named.kind === 'station') {
+    const { climateId } = named.station;
+    return {
+      ...location,
+      resolved,
+      ...(climateId !== undefined && { stationId: climateId }),
+    };
+  }
+  return {
+    ...location,
+    lowestGroundM: elevationM,
+    notices: [...location.notices, describeVillage(input, named.station, location)],
+    resolved,
+  };
+}
+
+/** Where the position of a village comes from, since nothing but its station is known of it. */
+function describeVillage(
+  input: string,
+  { elevationM, id, name }: ClimateStation,
+  { resolved }: PointAnywhere,
+): string {
+  const municipality = resolved.kind === 'point' ? '' : `, in ${resolved.name}`;
+  return `"${input}" is in none of DWD's lists of places. The position used is that of DWD's climate station ${name} (${id}, ${Math.round(elevationM)} m)${municipality}. There can be other places of this name, where DWD never had a station.`;
 }
 
 const describeSite = ({ climateId, elevationM, forecastId }: SynopticStation): string =>
   `${climateId ?? forecastId}, ${Math.round(elevationM)} m`;
 
-function noticesOn({ distant, found: { others, place }, index }: NamedPlace): string[] {
+function noticesOn({ distant, found: { others, place }, index, namesakes }: NamedPlace): string[] {
   if (place.kind !== 'municipality') return [];
   const notices: string[] = [];
   const towns = others.filter(({ kind }) => kind === 'municipality');
@@ -420,6 +450,16 @@ function noticesOn({ distant, found: { others, place }, index }: NamedPlace): st
     const km = Math.round(distanceKm(place.centre, station.point));
     notices.push(
       `Read as the town ${nameWithArea(place)}, not the weather station ${station.name} (${describeSite(station)}), which is ${km} km away. For the station send ${distant.nameToSend}.`,
+    );
+  }
+  if (namesakes === 'unread') {
+    notices.push(
+      `Read as the municipality ${nameWithArea(place)}. There may also be a village or quarter of this name elsewhere: DWD's list of climate stations, which names them, could not be read.`,
+    );
+  } else if (namesakes) {
+    const names = namesakes.map(({ name }) => name).join('; ');
+    notices.push(
+      `Read as the municipality ${nameWithArea(place)}. Villages or quarters elsewhere have the name too, going by DWD's climate stations: ${names}. If one of them is meant, send its name as written here.`,
     );
   }
   return notices;

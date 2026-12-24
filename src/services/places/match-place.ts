@@ -13,7 +13,7 @@ import type { MergedMunicipality, NameEntry, Place, PlaceIndex } from './place-i
 import { findState, isGermany } from './regions.js';
 
 /** One way to read a text: a name, and what must hold for the place that has it. */
-interface Reading {
+export interface Reading {
   readonly name: string;
   /** The parts after a comma or in brackets: a district, a state, the city of a quarter, or Germany. */
   readonly qualifiers: readonly string[];
@@ -50,7 +50,7 @@ export type MatchResult =
  * The ways to read a text, in order. A comma can be part of a name (`Halle, Westf.`), so the whole comes first. The words
  * in front go one by one, because `Markt Erlbach` is a name and `Erlbach` another town.
  */
-function readText(text: string): Reading[] {
+export function readText(text: string): Reading[] {
   const clean = cleanName(text);
   const name = dropPostcode(clean);
   return [...new Set([clean, name, dropTypeWord(name)].flatMap(withoutCountry))].flatMap((form) => [
@@ -293,7 +293,7 @@ export function matchStations(
 }
 
 /** Longer texts are sentences, and no name is looked for in them. */
-const MOST_WORDS = 8;
+export const MOST_WORDS = 8;
 
 /**
  * The towns whose names a text begins and ends with, for a quarter or site that DWD has no name for: `Hamburg` for

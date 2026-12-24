@@ -28,6 +28,7 @@ import {
   useColdCaches,
 } from '../../helpers/fake-map.js';
 import { STATION_LIST, stationListAnswer } from '../../helpers/station-list.js';
+import { CLIMATE, climateAnswer, type SiteRow } from '../../helpers/station-server.js';
 import { startCall } from '../../helpers/test-deadline.js';
 import { pass, track } from '../../helpers/tracked-call.js';
 
@@ -345,6 +346,7 @@ describe('when DWD’s map servers fail', () => {
         matched_by: 'station_name',
         name: 'Zugspitze',
       },
+      stationId: 'cdc:5792',
     });
   });
 
@@ -378,8 +380,109 @@ describe('when DWD’s map servers fail', () => {
   );
 });
 
+describe('a village known by its climate station', () => {
+  const TODTNAUBERG: SiteRow = [
+    '7134',
+    'Todtnau-Todtnauberg',
+    '2004-02-01',
+    '2013-02-11',
+    '7.9491',
+    '47.8563',
+    '1047.4',
+  ];
+  const TODTNAU: CellsAtPoint = { Gemeinden: ['808336087,Stadt Todtnau'] };
+  const NOTICE =
+    '"Todtnauberg" is in none of DWD\'s lists of places. The position used is that of DWD\'s climate station Todtnau-Todtnauberg (cdc:7134, 1047 m), in Todtnau. There can be other places of this name, where DWD never had a station.';
+  const answerVillages = (...sites: readonly SiteRow[]): void =>
+    dwd.answer(CLIMATE, climateAnswer({ sites }));
+
+  it('is at that station, at its height, without stationId, and the notice says where that comes from', async () => {
+    answerStations();
+    answerVillages(TODTNAUBERG);
+    answerCells(TODTNAU);
+    const location = await resolve('point', 'Todtnauberg');
+    expect(location).toMatchObject({
+      attribution: [PLACES_CREDIT],
+      cells: [{ id: '808336087' }],
+      lowestGroundM: 1047.4,
+      notices: [NOTICE],
+      point: { latitude: 47.8563, longitude: 7.9491 },
+      resolved: {
+        also_matches: [],
+        district: 'Lörrach',
+        input: 'Todtnauberg',
+        kind: 'station',
+        latitude: 47.8563,
+        longitude: 7.9491,
+        matched_by: 'station_name',
+        name: 'Todtnau-Todtnauberg',
+        state: 'Baden-Württemberg',
+      },
+    });
+    expect(location).not.toHaveProperty('stationId');
+  });
+
+  it('is there without its municipality when the map fails', async () => {
+    answerStations();
+    answerVillages(TODTNAUBERG);
+    dwd.answer(MAPS, mapFailure());
+    const { notices } = await resolve('pointAnywhere', 'Todtnauberg');
+    expect(notices).toEqual([NO_ANSWER_NOTICE, NOTICE.replace(', in Todtnau', '')]);
+  });
+
+  it('gives the state and the warning cells of where it lies, with the notice', async () => {
+    answerStations();
+    answerVillages(TODTNAUBERG);
+    answerCells(TODTNAU);
+    expect(await resolve('state', 'Todtnauberg')).toMatchObject({
+      notices: [NOTICE],
+      state: { code: 'BW' },
+    });
+    dwd.answer(MAPS, cellsAnswer({}), cellsAnswer({}));
+    const { cells, notices } = await resolve('area', 'Todtnauberg');
+    expect(ids(cells)).toEqual(['808336087']);
+    expect(notices).toEqual([NOTICE]);
+  });
+
+  const NORDDEICH: SiteRow = [
+    '3629',
+    'Norden-Norddeich',
+    '1986-07-01',
+    '1999-03-31',
+    '7.1642',
+    '53.6159',
+    '1',
+  ];
+
+  it.each(['area', 'point', 'state'] as const)(
+    'with the name of a small municipality gives way to it, and the notice says how to get it: %s',
+    async (resolver) => {
+      answerVillages(NORDDEICH);
+      const { notices, resolved } = await resolve(resolver, 'Norddeich');
+      expect(resolved).toMatchObject({
+        also_matches: ['Norden-Norddeich'],
+        district: 'Dithmarschen',
+        kind: 'municipality',
+        name: 'Norddeich',
+      });
+      expect(notices).toEqual([
+        "Read as the municipality Norddeich (Dithmarschen, Schleswig-Holstein). Villages or quarters elsewhere have the name too, going by DWD's climate stations: Norden-Norddeich. If one of them is meant, send its name as written here.",
+      ]);
+    },
+  );
+
+  it('may exist beside a small municipality while the list of stations cannot be read', async () => {
+    dwd.answer(CLIMATE, htmlPage(504));
+    const { notices, resolved } = await resolve('point', 'Norddeich');
+    expect(resolved.also_matches).toEqual([]);
+    expect(notices).toEqual([
+      "Read as the municipality Norddeich (Dithmarschen, Schleswig-Holstein). There may also be a village or quarter of this name elsewhere: DWD's list of climate stations, which names them, could not be read.",
+    ]);
+  });
+});
+
 describe('a station as a place', () => {
-  it('has its own position and the municipality it stands in, at any height', async () => {
+  it('has its own position, stationId and the municipality it stands in, at any height', async () => {
     answerStations();
     answerCells({ Gemeinden: [GARMISCH_ROW] });
     const location = await resolve('point', 'Zugspitze');
@@ -407,7 +510,21 @@ describe('a station as a place', () => {
         name: 'Zugspitze',
         state: 'Bayern',
       },
+      stationId: 'cdc:5792',
     });
+  });
+
+  it('omits stationId when the synoptic list has no climate id for it', async () => {
+    dwd.answer(
+      STATION_LIST,
+      stationListAnswer([
+        ';0-20000-0-99998;99998;Testgipfel;AMDA II;15;01.01.1990;47.421037;10.984761;2000.0;2000;;2000;0;2;0.05;2;;1;2.5;2.3;10;;;0;1.55',
+      ]),
+    );
+    answerCells({ Gemeinden: [GARMISCH_ROW] });
+    const location = await resolve('point', 'Testgipfel');
+    expect(location.resolved).toMatchObject({ kind: 'station', name: 'Testgipfel' });
+    expect(location).not.toHaveProperty('stationId');
   });
 
   it('gives way to a town of the name, and the notice says how to get it', async () => {

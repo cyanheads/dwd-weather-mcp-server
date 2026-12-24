@@ -13,7 +13,11 @@ export const resolvedOutput = z
       .string()
       .describe('The place, coordinates or station id as sent, without spaces around it.'),
     name: z.string().describe('Name of the place used.'),
-    kind: z.enum(PLACE_KINDS).describe('What the place is. point stands for bare coordinates.'),
+    kind: z
+      .enum(PLACE_KINDS)
+      .describe(
+        'What the place is. station is a mountain, village or quarter that DWD knows only by its station there; point stands for bare coordinates.',
+      ),
     district: z.string().optional().describe('District (Landkreis) or independent city.'),
     state: z.string().optional().describe('Federal state, in German.'),
     latitude: z.number().optional().describe('Latitude of the point used, decimal degrees.'),

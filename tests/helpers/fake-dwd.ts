@@ -33,16 +33,42 @@ const addressOf = (request: Request): string => {
   return `${host}${pathname}`;
 };
 
-/** Puts the fake in place of `fetch` for every test of the file. Call it once, at the top. */
+const CLIMATE_STATIONS = 'CDC:WMDR_REPORT_FACILITY_LOCATION_I18N';
+
+/** Whether a request is for the whole list of climate stations, which every name that no other list has is looked up in. */
+const asksForStations = (request: Request): boolean => {
+  const { searchParams } = new URL(request.url);
+  return (
+    searchParams.get('typeNames') === CLIMATE_STATIONS &&
+    !searchParams.get('propertyName')?.includes('LOCAL_CONTEXT_DESCRIPTION')
+  );
+};
+
+/** The list of climate stations without a station, for tests that are not about it. */
+const noStations = (request: Request): Response =>
+  new Response(`FID,${new URL(request.url).searchParams.get('propertyName')}\r\n`, {
+    headers: { 'Content-Type': 'text/csv;charset=UTF-8' },
+  });
+
+/**
+ * Puts the fake in place of `fetch` for every test of the file. Call it once, at the top. A request for the list of
+ * climate stations needs no answer registered: without one the list is empty.
+ */
 export function useFakeDwd(): FakeDwd {
-  const http = createFetchMock();
   const sent: SentRequest[] = [];
+  const http = createFetchMock([], {
+    onUnhandled: (request) => {
+      if (!asksForStations(request)) throw new Error(`No answer for ${request.url}`);
+      sent.push({ atMs: performance.now(), request, url: new URL(request.url) });
+      return noStations(request);
+    },
+  });
   beforeEach(() => {
     http.install();
   });
   afterEach(() => {
     const strays = http.calls
-      .filter(({ route }) => route === undefined)
+      .filter(({ request, route }) => route === undefined && !asksForStations(request))
       .map(({ request }) => addressOf(request));
     http.restore();
     http.reset();

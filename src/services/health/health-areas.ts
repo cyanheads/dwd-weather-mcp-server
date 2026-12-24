@@ -230,12 +230,16 @@ function findInIndex(index: PlaceIndex, name: string): Town | undefined {
   return { elevationM: place.lowestGroundM, name: place.name, point: place.centre };
 }
 
-/** The height of a station such as a summit, else the lowest ground of the municipality, also for coordinates in it. */
+/**
+ * The height of a village's climate station or of a weather station such as a summit, else the lowest ground of the
+ * municipality, also for coordinates in it.
+ */
 async function findHeight(
-  { cells: [cell], point, resolved }: PointLocation,
+  { cells: [cell], lowestGroundM, point, resolved }: PointLocation,
   index: PlaceIndex,
   deadline: Deadline,
 ): Promise<number | undefined> {
+  if (lowestGroundM !== undefined) return lowestGroundM;
   if (resolved.kind !== 'station') return cell && index.placesByCell.get(cell.id)?.lowestGroundM;
   const stations = await getSynopticStations(deadline);
   const { latitude, longitude } = point;
