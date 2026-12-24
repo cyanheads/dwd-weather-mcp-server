@@ -1,0 +1,12 @@
+{
+  "dwd-weather-mcp-server": {
+    "command": "npx",
+    "args": [
+      "-y",
+      "@cyanheads/dwd-weather-mcp-server"
+    ],
+    "env": {
+      "MCP_TRANSPORT_TYPE": "stdio"
+    }
+  }
+}
