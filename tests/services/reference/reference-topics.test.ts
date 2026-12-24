@@ -185,20 +185,24 @@ describe('elements', () => {
   it('name the periods of their regional average by the values of the input period', () => {
     const periods = withAverages().map(({ code, details }) => [code, details?.regional_average]);
     expect(periods).toEqual([
-      ['temperature', 'year, season, month'],
-      ['precipitation', 'year, season, month'],
-      ['sunshine', 'year, season, month'],
+      ['temperature', 'year, season, month, year_so_far'],
+      ['precipitation', 'year, season, month, year_so_far'],
+      ['sunshine', 'year, season, month, year_so_far'],
       ...DAY_COUNTS.map((name) => [name, 'year']),
     ]);
     const { period } = getRegionalClimate.input.shape;
-    for (const name of ['year', 'season', 'month']) expect(period.parse(name)).toBe(name);
+    for (const name of ['year', 'season', 'month', 'year_so_far']) {
+      expect(period.parse(name)).toBe(name);
+    }
   });
 
   it.each(MEASURED)('%s has what a value means in each interval DWD has, and no other', (name) => {
     const details = list('elements').find(({ code }) => code === name)?.details ?? {};
     for (const interval of CLIMATE_INTERVALS) {
       if (details[interval] === undefined) {
-        expect(() => getClimateLayer(name, interval)).toThrow(`DWD has no ${interval} values`);
+        expect(() => getClimateLayer(name, interval)).toThrow(
+          `This server has no ${interval} values`,
+        );
       } else {
         expect(getClimateLayer(name, interval).meaning).toBe(details[interval]);
       }
@@ -218,6 +222,16 @@ describe('elements', () => {
       name: 'Highest temperature',
       name_de: 'Höchsttemperatur',
     });
+  });
+  it('lists hourly intervals for wind_gust_max and vapor_pressure and finds them by FX_911 and VP_STD', () => {
+    const gust = list('elements').find(({ code }) => code === 'wind_gust_max');
+    const vapor = list('elements').find(({ code }) => code === 'vapor_pressure');
+    expect(gust?.details?.hour).toBe(
+      'strongest gust in the hour before the time given, about 10 m above ground',
+    );
+    expect(vapor?.details?.hour).toBe('vapour pressure, one reading an hour');
+    expect(codes('elements', 'FX_911')).toEqual(['wind_gust_max']);
+    expect(codes('elements', 'VP_STD')).toEqual(['vapor_pressure']);
   });
 });
 

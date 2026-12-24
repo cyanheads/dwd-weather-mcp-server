@@ -15,7 +15,7 @@ import {
   isSolarTime,
   toDefinition,
 } from './day-definitions.js';
-import { type ClimateSeries, type ElementName, getClimateLayer } from './elements.js';
+import { type ClimateSeries, type ElementName, getWfsClimateLayer } from './elements.js';
 
 /** A definition in the field names of results, with its dates cut to the period. */
 export interface SharedDayDefinition extends DayDefinition {
@@ -39,7 +39,7 @@ function fetchDefinitions(
       columns: ['OBSERVING_FACILITY_CODE', ...DEFINITION_COLUMNS],
       filter: allOf(
         equals('LANGUAGE', 'de'),
-        equals('OBSERVED_PROPERTY_CODE', getClimateLayer(element, interval).property),
+        equals('OBSERVED_PROPERTY_CODE', getWfsClimateLayer(element, interval).property),
         oneOf('OBSERVING_FACILITY_CODE', stationIds.map(stationCode)),
         atMost('VALID_PERIOD_BEGIN', last),
         atLeast('VALID_PERIOD_END', first),

@@ -51,10 +51,18 @@ export interface ClimateLayer {
   factor: number;
   /** What one value stands for, as returned with every series. */
   meaning: string;
-  /** DWD's name of the series, as in the inventory. The WFS layer is `CDC:` followed by it. */
-  property: `OBS_DEU_${string}`;
+  /**
+   * DWD's name of the series, as in the WFS inventory. The WFS layer is `CDC:` followed by it.
+   * Absent when the series exists only in DWD's hourly archive files.
+   */
+  property?: `OBS_DEU_${string}`;
   /** The label expected in the column `EINHEIT`. Another one means that the layer has changed. */
   sourceUnit: string;
+}
+
+/** A {@link ClimateLayer} served by DWD's climate WFS. */
+export interface WfsClimateLayer extends ClimateLayer {
+  property: `OBS_DEU_${string}`;
 }
 
 export interface ClimateElement {
@@ -94,8 +102,11 @@ const UNITS = {
 } as const satisfies Record<string, Omit<ClimateLayer, 'meaning' | 'property'>>;
 export type ElementUnit = keyof typeof UNITS;
 
-/** A series as written in the table below. `code` is the last part of DWD's name; the unit's scaling can be replaced. */
-type LayerRow = { code: string; meaning: string } & Partial<
+/**
+ * A series as written in the table below. `code` is the last part of DWD's WFS name; omit it for
+ * series that exist only in DWD's hourly archive files. The unit's scaling can be replaced.
+ */
+type LayerRow = { code?: string; meaning: string } & Partial<
   Pick<ClimateLayer, 'decimals' | 'factor' | 'sourceUnit'>
 >;
 
@@ -491,6 +502,9 @@ const ROWS: Record<ElementName, ElementRow> = {
         code: 'F_X',
         meaning: 'strongest gust in the 10 minutes before the time given, about 10 m above ground',
       },
+      hour: {
+        meaning: 'strongest gust in the hour before the time given, about 10 m above ground',
+      },
       day: { code: 'F_X', meaning: 'strongest gust of the day, about 10 m above ground' },
     },
     spellings: [
@@ -520,6 +534,7 @@ const ROWS: Record<ElementName, ElementRow> = {
       'F_X',
       'FXK',
       'FX_10',
+      'FX_911',
     ],
   },
   wind_force: {
@@ -603,6 +618,7 @@ const ROWS: Record<ElementName, ElementRow> = {
     description: 'Partial pressure of water vapour in the air, a measure of absolute humidity.',
     unit: 'hPa',
     layers: {
+      hour: { meaning: 'vapour pressure, one reading an hour' },
       day: { code: 'VP', meaning: 'mean vapour pressure of the day' },
       ...monthAndYear('VP', (p) => `mean vapour pressure of the ${p}`),
     },
@@ -615,6 +631,7 @@ const ROWS: Record<ElementName, ElementRow> = {
       'VP',
       'VPM',
       'JA_VPM',
+      'VP_STD',
     ],
   },
   dew_point: {
@@ -738,7 +755,7 @@ export function getClimateElement(name: ElementName): ClimateElement {
     layers[interval] = {
       ...UNITS[element.unit],
       ...layer,
-      property: `OBS_DEU_${PERIOD_CODES[interval]}_${code}`,
+      ...(code !== undefined && { property: `OBS_DEU_${PERIOD_CODES[interval]}_${code}` }),
     };
   }
   return { ...element, layers, name };
@@ -769,14 +786,14 @@ export const SERIES_BY_PROPERTY: ReadonlyMap<string, ClimateSeries> = new Map(
   CLIMATE_ELEMENTS.flatMap(({ layers, name }) =>
     CLIMATE_INTERVALS.flatMap((interval): [string, ClimateSeries][] => {
       const layer = layers[interval];
-      return layer ? [[layer.property, { element: name, interval }]] : [];
+      return layer?.property ? [[layer.property, { element: name, interval }]] : [];
     }),
   ),
 );
 
 /**
  * The series of an element in an interval.
- * @throws ValidationError `element_not_in_interval` when DWD has none
+ * @throws ValidationError `element_not_in_interval` when this server has none.
  */
 export function getClimateLayer(name: ElementName, interval: ClimateInterval): ClimateLayer {
   const { layers } = getClimateElement(name);
@@ -784,7 +801,23 @@ export function getClimateLayer(name: ElementName, interval: ClimateInterval): C
   if (layer) return layer;
   const available = CLIMATE_INTERVALS.filter((other) => layers[other]);
   throw elementNotInInterval(
-    `DWD has no ${interval} values of ${name}. Intervals it has: ${available.join(', ')}.`,
+    `This server has no ${interval} values of ${name}. Intervals it has: ${available.join(', ')}.`,
+    { available, element: name, interval },
+  );
+}
+
+/**
+ * The WFS series of an element in an interval.
+ * @throws ValidationError `element_not_in_interval` when this server has no WFS series for the pair
+ * (including archive-only hourly series, which are served only per station).
+ */
+export function getWfsClimateLayer(name: ElementName, interval: ClimateInterval): WfsClimateLayer {
+  const layer = getClimateLayer(name, interval);
+  if (layer.property !== undefined) return { ...layer, property: layer.property };
+  const { layers } = getClimateElement(name);
+  const available = CLIMATE_INTERVALS.filter((other) => layers[other]?.property !== undefined);
+  throw elementNotInInterval(
+    `${interval} values of ${name} exist only in DWD's per-station archive files, not on its map server. Intervals with WFS layers: ${available.join(', ')}.`,
     { available, element: name, interval },
   );
 }
@@ -793,6 +826,11 @@ export function getClimateLayer(name: ElementName, interval: ClimateInterval): C
 export function convertValue(value: number, { decimals, factor }: ClimateLayer): number {
   return decimals === undefined ? value : Number((value * factor).toFixed(decimals));
 }
+
+const SUMMED: ReadonlySet<ElementName> = new Set(['precipitation', 'sunshine', 'fresh_snow']);
+
+/** Whether the values of an element add up over time. */
+export const isSummed = (name: ElementName): boolean => SUMMED.has(name);
 
 /** The notice for monthly and yearly temperature extremes, `undefined` for every other series. */
 export function meanOfExtremesNotice(

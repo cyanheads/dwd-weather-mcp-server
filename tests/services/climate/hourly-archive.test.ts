@@ -19,6 +19,9 @@ import {
   pastFolder,
   pastListing,
   recentFile,
+  recentFileName,
+  recentFolder,
+  recentListing,
   zipAnswer,
 } from '../../helpers/climate-files.js';
 import { htmlPage } from '../../helpers/dwd-answers.js';
@@ -412,7 +415,9 @@ describe('the values', () => {
     ['precipitation', 'RR', 'R1', [1.2, 1, 6], 1.2],
     ['sunshine', 'SD', 'SD_SO', [30], 0.5],
     ['wind_speed', 'FF', 'F', [2.5, 270], 9],
+    ['wind_gust_max', 'FX', 'FX_911', [11.7], 42.1],
     ['wind_direction', 'FF', 'D', [2.5, 270], 270],
+    ['vapor_pressure', 'TF', 'VP_STD', [9.3, 12.3, 10.9, 1003.6, 12, 87.5, 10], 12.3],
     ['pressure_sea_level', 'P0', 'P', [1025.3, 1013.6], 1025.3],
     ['pressure_station', 'P0', 'P0', [1025.3, 1013.6], 1013.6],
     ['cloud_cover', 'N', 'V_N', ['P', 7], 7],
@@ -433,6 +438,165 @@ describe('the values', () => {
       }),
     });
     expect(await hours(element)).toEqual([['2026-07-01T12:00:00Z', value]]);
+  });
+
+  it('skips -99.9 and -999 as missing for hourly vapor_pressure and -999 for wind_gust_max', async () => {
+    serve('TF', {
+      past: zipOf({
+        clock: [{ column: 'VP_STD', from: '19750701', info: 'in UTC' }],
+        group: 'TF',
+        rows: [
+          ['1977092721', 3, 5.1, 6.6, 2.7, 1003.6, 4.0, 80.7, 1.0],
+          ['1977092722', 3, -99.9, -99.9, 2.7, 1003.6, 4.0, -99.9, 1.0],
+          ['1977092723', 3, -999, -999, 2.7, 1003.6, 4.0, -999, 1.0],
+          ['1977092800', 8, 5.4, 7.1, 3.0, 1003.8, 4.5, 82.0, 1.5],
+        ],
+      }),
+    });
+    const { record } = await read(
+      'vapor_pressure',
+      ['1977-09-27T21:00:00Z', '1977-09-28T00:00:00Z'],
+      { first: '1975-07-01T00:00:00Z', last: '2026-12-23T23:00:00Z' },
+    );
+    expect([...readValues(record)]).toEqual([
+      { level: 3, step: toStep('1977-09-27T21:00:00Z', 'hour'), value: 6.6 },
+      { level: 8, step: toStep('1977-09-28T00:00:00Z', 'hour'), value: 7.1 },
+    ]);
+
+    serve('FX', {
+      recent: zipOf({
+        clock: [{ column: 'FX_911', from: '19900602', info: 'in UTC' }],
+        group: 'FX',
+        rows: [
+          ['2026122321', 1, -999],
+          ['2026122322', 3, 11.7],
+        ],
+      }),
+    });
+    const gusts = await read('wind_gust_max', ['2026-12-23T21:00:00Z', '2026-12-23T22:00:00Z'], {
+      first: '1990-06-02T00:00:00Z',
+      last: '2026-12-23T23:00:00Z',
+    });
+    expect([...readValues(gusts.record)]).toEqual([
+      { level: 3, step: toStep('2026-12-23T22:00:00Z', 'hour'), value: 42.1 },
+    ]);
+  });
+
+  it('skips hist.zip when akt.zip covers period.from, then loads hist.zip for an older window without re-fetching akt.zip', async () => {
+    const recentZip = zipOf({
+      clock: [{ column: 'FX_911', from: '19900602', info: 'in UTC' }],
+      group: 'FX',
+      rows: [
+        ['2025062200', 3, 4.4],
+        ['2026122322', 1, 10.0],
+        ['2026122323', 1, 11.7],
+      ],
+    });
+    const pastZip = zipOf({
+      clock: [{ column: 'FX_911', from: '19900602', info: 'in UTC' }],
+      group: 'FX',
+      rows: [
+        ['1991110913', 1, 12.9],
+        ['2025123123', 3, 10.8],
+      ],
+    });
+    dwd.answer(recentFile('FX', STATION), recentZip);
+    const span = { first: '1990-06-02T00:00:00Z', last: '2026-12-23T23:00:00Z' };
+    expect(
+      await hours('wind_gust_max', ['2026-12-23T22:00:00Z', '2026-12-23T23:00:00Z'], span),
+    ).toEqual([
+      ['2026-12-23T22:00:00Z', 36],
+      ['2026-12-23T23:00:00Z', 42.1],
+    ]);
+    expect(dwd.sent.map(({ url }) => `${url.host}${url.pathname}`)).toEqual([
+      recentFile('FX', STATION),
+    ]);
+
+    // A later historical query loads hist.zip and reuses the cached recent series without fetching akt.zip again.
+    dwd.answer(pastFolder('FX'), pastListing('FX', [pastFileName('FX', STATION, '19900602')]));
+    dwd.answer(`${pastFolder('FX')}${pastFileName('FX', STATION, '19900602')}`, pastZip);
+    expect(
+      await hours('wind_gust_max', ['1991-11-09T13:00:00Z', '1991-11-09T13:00:00Z'], span),
+    ).toEqual([['1991-11-09T13:00:00Z', 46.4]]);
+    expect(dwd.sent.map(({ url }) => `${url.host}${url.pathname}`)).toEqual([
+      recentFile('FX', STATION),
+      pastFolder('FX'),
+      `${pastFolder('FX')}${pastFileName('FX', STATION, '19900602')}`,
+    ]);
+  });
+
+  it('skips a doomed akt.zip 404 when the cached recent directory listing lacks the station', async () => {
+    const aachen = '3';
+    dwd.answer(pastFolder('FX'), pastListing('FX', [pastFileName('FX', aachen, '19900701')]));
+    dwd.answer(recentFolder('FX'), recentListing('FX', [recentFileName('FX', STATION)]));
+    dwd.answer(
+      `${pastFolder('FX')}${pastFileName('FX', aachen, '19900701')}`,
+      zipOf({
+        clock: [{ column: 'FX_911', from: '19900701', info: 'in UTC' }],
+        group: 'FX',
+        rows: [['2011033123', 3, 5.0]],
+        station: aachen,
+      }),
+    );
+    const { getHourlyArchiveStations } = await import('@/services/climate/hourly-archive-index.js');
+    await getHourlyArchiveStations('extreme_wind', startCall().deadline);
+    const archived = await archive.readHourlyArchive(
+      { element: 'wind_gust_max', stationId: 'cdc:3' },
+      {
+        period: {
+          from: toStep('2011-03-31T00:00:00Z', 'hour'),
+          to: toStep('2011-03-31T23:00:00Z', 'hour'),
+        },
+        span: { first: '1990-07-01T00:00:00Z', last: '2011-04-01T23:00:00Z' },
+      },
+      startCall({ requestMs: 50_000, totalMs: 52_000 }).deadline,
+    );
+    expect(
+      Array.from(readValues(archived!.record), ({ step, value }) => [
+        stepText(step, 'hour'),
+        value,
+      ]),
+    ).toEqual([['2011-03-31T23:00:00Z', 18]]);
+    expect(dwd.sent.map(({ url }) => `${url.host}${url.pathname}`)).not.toContain(
+      recentFile('FX', aachen),
+    );
+  });
+
+  it('serves a recent-only station such as 19912 even when the requested period begins before its akt.zip', async () => {
+    const bichl = '19912';
+    dwd.answer(pastFolder('FX'), pastListing('FX', [pastFileName('FX', STATION, '19900602')]));
+    dwd.answer(
+      recentFile('FX', bichl),
+      zipOf({
+        clock: [{ column: 'FX_911', from: '20260715', info: 'in UTC' }],
+        group: 'FX',
+        rows: [
+          ['2026071500', 3, 7.6],
+          ['2026122323', 1, 2.8],
+        ],
+        station: bichl,
+      }),
+    );
+    const archived = await archive.readHourlyArchive(
+      { element: 'wind_gust_max', stationId: 'cdc:19912' },
+      {
+        period: {
+          from: toStep('2026-07-01T00:00:00Z', 'hour'),
+          to: toStep('2026-12-23T23:00:00Z', 'hour'),
+        },
+        span: { first: '2026-07-15T00:00:00Z', last: '2026-12-23T23:00:00Z' },
+      },
+      startCall({ requestMs: 50_000, totalMs: 52_000 }).deadline,
+    );
+    expect(
+      Array.from(readValues(archived!.record), ({ step, value }) => [
+        stepText(step, 'hour'),
+        value,
+      ]),
+    ).toEqual([
+      ['2026-07-15T00:00:00Z', 27.4],
+      ['2026-12-23T23:00:00Z', 10.1],
+    ]);
   });
 
   it('exist for every element that has hours', () => {

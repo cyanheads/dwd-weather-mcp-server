@@ -20,7 +20,7 @@ import {
 } from '@/services/stations/station-index.js';
 import { findUnplaced } from '@/services/stations/unplaced-stations.js';
 import { addDays } from '@/services/time/calendar-date.js';
-import { type ClimateSeries, getClimateLayer, SERIES_BY_PROPERTY } from './elements.js';
+import { type ClimateSeries, getWfsClimateLayer, SERIES_BY_PROPERTY } from './elements.js';
 import { emptyRecord, RecordBuilder, type SeriesRecord } from './series-record.js';
 import { toRecordValue, VALUE_COLUMNS } from './station-record.js';
 import { countSteps, datesOfSteps, type StepRange, stepText, toStep } from './time-steps.js';
@@ -172,7 +172,7 @@ export function fetchStationValues(
   filter: WfsFilter,
   deadline: Deadline,
 ): Promise<ReadonlyMap<string, SeriesRecord>> {
-  const layer = getClimateLayer(element, interval);
+  const layer = getWfsClimateLayer(element, interval);
   return fetchRows(
     {
       columns: ['SDO_CODE', ...VALUE_COLUMNS],
@@ -232,7 +232,7 @@ export async function readStationSet(
   deadline: Deadline,
 ): Promise<ReadonlyMap<string, SeriesRecord>> {
   if (stationIds.length === 0) return new Map();
-  const { property } = getClimateLayer(element, interval);
+  const { property } = getWfsClimateLayer(element, interval);
   const ends = `${stepText(period.from, interval)} ${stepText(period.to, interval)}`;
   // Sorted, so that the order in which a caller lists the stations makes no difference.
   const key = `${property} ${ends} ${stationIds.map(stationCode).sort().join(',')}`;

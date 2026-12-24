@@ -17,7 +17,7 @@ import {
 import { getClimateStations } from '@/services/stations/station-index.js';
 import { describeCoverage, type SeriesCoverage } from './coverage.js';
 import { type DayDefinition, getDayDefinitions } from './day-definitions.js';
-import type { ClimateInterval, ElementName } from './elements.js';
+import { type ClimateInterval, type ElementName, getClimateLayer } from './elements.js';
 import { findNewestStep, readSeries, type SeriesReading } from './read-series.js';
 import { emptyRecord, sliceRecord } from './series-record.js';
 import { currentStep, datesOfSteps, INTERVAL_WORDS, type StepRange, toStep } from './time-steps.js';
@@ -85,10 +85,14 @@ async function observeElement(
   const series = { element, interval, now, period, span: inventory?.get(stationId), stationId };
   const isMeasured = !inventory || series.span !== undefined;
   const together = elements.filter((name) => chosen.inventories.get(name)?.has(stationId));
+  const isArchiveOnly = getClimateLayer(element, interval).property === undefined;
   const [reading, dayDefinitions] = await Promise.all([
     isMeasured
       ? readSeries({ ...series, together }, deadline)
-      : ({ record: emptyRecord(interval), source: 'wfs' } as const),
+      : ({
+          record: emptyRecord(interval),
+          source: isArchiveOnly ? 'files' : 'wfs',
+        } as const),
     interval === 'day' && isMeasured
       ? ifReadable(
           getDayDefinitions({ element, stationId }, datesOfSteps(period, interval), deadline),

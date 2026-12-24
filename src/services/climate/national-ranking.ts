@@ -93,7 +93,7 @@ const BY_DECADE: RecordPlan = { byDecade: { count: 300 } };
 
 /**
  * The rankings of the whole record that DWD can answer in time. Bounds are in the unit DWD stores: °C, mm, m/s, cm.
- * A higher `count` or a looser bound makes a query slower. `docs/design.md` has the times measured.
+ * A higher `count` or a looser bound makes a query slower. `docs/design.md` has the times.
  */
 const RECORD_PLANS: Partial<Record<ElementName, Partial<Record<RankOrder, RecordPlan>>>> = {
   precipitation: { highest: { bounded: { bound: 180 }, byDecade: { bound: 80, count: 300 } } },

@@ -12,6 +12,17 @@ import {
   lastDay,
   type RecordSpan,
 } from '@/services/stations/inventory.js';
+import {
+  type ArchiveStationRow,
+  pastFileName,
+  pastFolder,
+  pastListing,
+  recentFileName,
+  recentFolder,
+  recentListing,
+  stationDescriptionAnswer,
+  stationDescriptionFile,
+} from '../../helpers/climate-files.js';
 import { htmlPage } from '../../helpers/dwd-answers.js';
 import { useFakeDwd } from '../../helpers/fake-dwd.js';
 import {
@@ -172,9 +183,158 @@ describe('a copy of the inventory', () => {
   });
 });
 
+describe('the archive inventories for hourly gusts and vapour pressure', () => {
+  const FX_ROWS: readonly ArchiveStationRow[] = [
+    ['00003', '19900701', '20110401', 'Aachen', 'Nordrhein-Westfalen', 'Frei'],
+    ['00005', '19900705', '19950626', 'Aachen-Merzbrück', 'Nordrhein-Westfalen', ''],
+    ['00706', '19900921', '19920602', 'Eschbach', 'Baden-Württemberg', 'Frei'],
+    ['01443', '19900701', '20261223', 'Freiburg', 'Baden-Württemberg', 'Frei'],
+    ['03987', '19900602', '20261223', 'Potsdam', 'Brandenburg', 'Frei'],
+    ['14047', '20230313', '20261223', 'Freinsheim', 'Rheinland-Pfalz', ''],
+    ['14048', '20230313', '20261223', 'Testort', 'Rheinland-Pfalz', 'Nicht frei'],
+    ['19912', '20260715', '20261223', 'Bichl', 'Bayern', 'Frei'],
+  ];
+  const TF_ROWS: readonly ArchiveStationRow[] = [
+    ['00003', '19500401', '20110401', 'Aachen', 'Nordrhein-Westfalen', 'Frei'],
+    ['00757', '19901001', '20261223', 'Buchenbach', 'Baden-Württemberg', 'Frei'],
+    ['07325', '20110901', '20151231', 'Schneefernerhaus', 'Bayern', 'Frei'],
+    ['15987', '20231101', '20261223', 'Wascheid', 'Rheinland-Pfalz', 'Frei'],
+  ];
+
+  const serveArchive = (
+    group: 'FX' | 'TF',
+    rows: readonly ArchiveStationRow[],
+    pastIds: readonly string[],
+    recentIds: readonly string[],
+  ): void => {
+    dwd.answer(stationDescriptionFile(group), stationDescriptionAnswer(rows));
+    dwd.answer(
+      pastFolder(group),
+      pastListing(
+        group,
+        pastIds.map((id) => pastFileName(group, id, '19900701')),
+      ),
+    );
+    dwd.answer(
+      recentFolder(group),
+      recentListing(
+        group,
+        recentIds.map((id) => recentFileName(group, id)),
+      ),
+    );
+  };
+
+  it('decodes Latin-1, keeps only Frei stations with a zip, and expands YYYYMMDD to UTC hour bounds', async () => {
+    serveArchive('FX', FX_ROWS, ['00003', '01443', '03987'], ['01443', '03987', '19912']);
+    const spans = await read('wind_gust_max', 'hour');
+    expect(Object.fromEntries(spans)).toEqual({
+      'cdc:1443': { first: '1990-07-01T00:00:00Z', last: '2026-12-23T23:00:00Z' },
+      'cdc:19912': { first: '2026-07-15T00:00:00Z', last: '2026-12-23T23:00:00Z' },
+      'cdc:3': { first: '1990-07-01T00:00:00Z', last: '2011-04-01T23:00:00Z' },
+      'cdc:3987': { first: '1990-06-02T00:00:00Z', last: '2026-12-23T23:00:00Z' },
+    });
+    // Non-Frei (00005, 14047 Freinsheim, 14048 Nicht frei) and Frei-without-zip (00706) are dropped; zero WFS requests.
+    expect(spans.has('cdc:5')).toBe(false);
+    expect(spans.has('cdc:14047')).toBe(false);
+    expect(spans.has('cdc:14048')).toBe(false);
+    expect(spans.has('cdc:706')).toBe(false);
+    expect(dwd.sent.filter(({ url }) => url.host === 'cdc.dwd.de')).toEqual([]);
+  });
+
+  it('caches archive inventories until the next climate update at 10:15 UTC', async () => {
+    serveArchive('FX', FX_ROWS, ['00003', '01443', '03987'], ['01443', '03987', '19912']);
+    await read('wind_gust_max', 'hour');
+    const afterFirst = dwd.sent.length;
+    await pass(75 * 60 * 1000 - 1);
+    await read('wind_gust_max', 'hour');
+    expect(dwd.sent).toHaveLength(afterFirst);
+    dwd.answer(stationDescriptionFile('FX'), stationDescriptionAnswer(FX_ROWS));
+    dwd.answer(
+      recentFolder('FX'),
+      recentListing(
+        'FX',
+        ['01443', '03987', '19912'].map((id) => recentFileName('FX', id)),
+      ),
+    );
+    await pass(1);
+    await read('wind_gust_max', 'hour');
+    expect(dwd.sent.length).toBeGreaterThan(afterFirst);
+  });
+
+  it('drops Frei stations without a zip such as Schneefernerhaus (07325) for vapor_pressure', async () => {
+    serveArchive('TF', TF_ROWS, ['00003', '00757'], ['00757', '15987']);
+    const spans = await read('vapor_pressure', 'hour');
+    expect(Object.fromEntries(spans)).toEqual({
+      'cdc:15987': { first: '2023-11-01T00:00:00Z', last: '2026-12-23T23:00:00Z' },
+      'cdc:3': { first: '1950-04-01T00:00:00Z', last: '2011-04-01T23:00:00Z' },
+      'cdc:757': { first: '1990-10-01T00:00:00Z', last: '2026-12-23T23:00:00Z' },
+    });
+    expect(spans.has('cdc:7325')).toBe(false);
+  });
+
+  it('rejects a changed station-list layout or impossible date as upstream_changed', async () => {
+    dwd.answer(
+      stationDescriptionFile('FX'),
+      stationDescriptionAnswer([
+        ['03987', '20260230', '20261223', 'Potsdam', 'Brandenburg', 'Frei'],
+      ]),
+    );
+    dwd.answer(pastFolder('FX'), pastListing('FX', [pastFileName('FX', '03987', '19900602')]));
+    dwd.answer(recentFolder('FX'), recentListing('FX', [recentFileName('FX', '03987')]));
+    await expect(read('wind_gust_max', 'hour')).rejects.toMatchObject({
+      data: { reason: 'upstream_changed' },
+    });
+  });
+
+  it('merges archive inventories into fetchStationInventories in element-table order and degrades gracefully when opendata fails', async () => {
+    dwd.answer(CLIMATE, climateAnswer());
+    serveArchive(
+      'FX',
+      [['00757', '19950101', '20261223', 'Buchenbach', 'Baden-Württemberg', 'Frei']],
+      ['00757'],
+      ['00757'],
+    );
+    serveArchive('TF', TF_ROWS, ['00003', '00757'], ['00757', '15987']);
+    const own = await inventory.fetchStationInventories(['cdc:757'], startCall().deadline);
+    expect(own.get('cdc:757')?.map(({ element, interval }) => `${element} ${interval}`)).toEqual([
+      'temperature day',
+      'temperature month',
+      'temperature year',
+      'precipitation hour',
+      'precipitation day',
+      'snow_depth day',
+      'sunshine day',
+      'wind_gust_max hour',
+      'vapor_pressure hour',
+    ]);
+
+    // When opendata.dwd.de fails, fetchStationInventories still returns the WFS series cleanly.
+    vi.resetModules();
+    const fresh = await import('@/services/stations/inventory.js');
+    dwd.answer(CLIMATE, climateAnswer());
+    for (const group of ['FX', 'TF'] as const) {
+      dwd.answer(stationDescriptionFile(group), htmlPage(504));
+      dwd.answer(pastFolder(group), htmlPage(504));
+      dwd.answer(recentFolder(group), htmlPage(504));
+    }
+    const degraded = await fresh.fetchStationInventories(['cdc:757'], startCall().deadline);
+    expect(
+      degraded.get('cdc:757')?.map(({ element, interval }) => `${element} ${interval}`),
+    ).toEqual([
+      'temperature day',
+      'temperature month',
+      'temperature year',
+      'precipitation hour',
+      'precipitation day',
+      'snow_depth day',
+      'sunshine day',
+    ]);
+  });
+});
+
 describe('the series of single stations', () => {
   const readOwn = (...ids: string[]) =>
-    inventory.fetchStationInventories(ids, startCall().deadline);
+    inventory.fetchStationInventories(ids, startCall().deadline, { includeArchive: false });
 
   it('are those of the element table, in its order', async () => {
     dwd.answer(CLIMATE, climateAnswer());

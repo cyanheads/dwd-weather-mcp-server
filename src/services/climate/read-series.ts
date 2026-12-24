@@ -9,7 +9,7 @@ import { upstreamUnavailable } from '@/services/dwd/dwd-errors.js';
 import { ifReadable } from '@/services/dwd/if-readable.js';
 import { nextTurn } from '@/services/dwd/turns.js';
 import { isReporting, type RecordSpan } from '@/services/stations/inventory.js';
-import type { ClimateInterval, ElementName } from './elements.js';
+import { type ClimateInterval, type ElementName, getClimateLayer } from './elements.js';
 import { readHourlyArchive } from './hourly-archive.js';
 import { emptyRecord, RecordBuilder, type SeriesRecord, sliceRecord } from './series-record.js';
 import { getStationPeriod, getStationRecord } from './station-record.js';
@@ -55,6 +55,8 @@ export async function readSeries(
   { element, interval, now, period, span, stationId, together = [] }: SeriesRequest,
   deadline: Deadline,
 ): Promise<SeriesReading> {
+  const isArchiveOnly = getClimateLayer(element, interval).property === undefined;
+  const defaultSource: SeriesSource = isArchiveOnly ? 'files' : 'wfs';
   // Without the inventory it is not known whether the station still reports.
   const stillReports = span !== undefined && isReporting(span, interval, now);
   const reached = intersectSteps(period, {
@@ -65,7 +67,7 @@ export async function readSeries(
         ? currentStep(now, interval)
         : toStep(span.last, interval),
   });
-  if (countSteps(reached) === 0) return { record: emptyRecord(interval), source: 'wfs' };
+  if (countSteps(reached) === 0) return { record: emptyRecord(interval), source: defaultSource };
 
   if (interval === '10min') {
     const request = { element, now, period: reached, stationId, stillReports };
@@ -75,7 +77,7 @@ export async function readSeries(
     const record = await getStationRecord({ element, interval, stationId }, deadline);
     return { record, source: 'wfs' };
   }
-  if (countSteps(reached) <= MOST_HOURS) {
+  if (!isArchiveOnly && countSteps(reached) <= MOST_HOURS) {
     const record = await getStationPeriod({ element, interval, stationId }, reached, deadline);
     return { record, source: 'wfs' };
   }
@@ -86,7 +88,10 @@ export async function readSeries(
   }
   const series = { element, stationId };
   const archived = await readHourlyArchive({ ...series, together }, { period, span }, deadline);
-  if (!archived) return { record: await readYearByYear(series, reached, deadline), source: 'wfs' };
+  if (!archived) {
+    if (isArchiveOnly) return { record: emptyRecord(interval), source: 'files' };
+    return { record: await readYearByYear(series, reached, deadline), source: 'wfs' };
+  }
   const { outsideRecord, record } = archived;
   return { record, source: 'files', ...(outsideRecord > 0 && { outsideRecord }) };
 }

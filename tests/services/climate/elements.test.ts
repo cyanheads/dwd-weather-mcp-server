@@ -13,6 +13,7 @@ import {
   ELEMENT_SPELLINGS,
   type ElementName,
   getClimateLayer,
+  getWfsClimateLayer,
   meanOfExtremesNotice,
   SERIES_BY_PROPERTY,
 } from '@/services/climate/elements.js';
@@ -30,11 +31,11 @@ const DESIGN: readonly (readonly [ElementName, string, ...(string | null)[]])[] 
   ['snow_water_equivalent', 'mm', 'WA-SH', null, null, null],
   ['sunshine', 'h', 'SD', 'SD_S', 'SD', 'SD'],
   ['wind_speed', 'km/h', 'F', null, 'F', 'F'],
-  ['wind_gust_max', 'km/h', 'F_X', null, null, 'F_X'],
+  ['wind_gust_max', 'km/h', 'F_X', null, 'archive', 'F_X'],
   ['wind_force', 'Bft', null, 'F-K', null, null],
   ['wind_direction', '°', null, null, 'D', 'D'],
   ['humidity', '%', 'RF', 'RF', 'RF', 'RF'],
-  ['vapor_pressure', 'hPa', 'VP', 'VP', null, null],
+  ['vapor_pressure', 'hPa', 'VP', 'VP', 'archive', null],
   ['dew_point', '°C', null, null, 'TD', 'TD'],
   ['pressure_station', 'hPa', 'P0', 'P0', 'P0', 'PP'],
   ['pressure_sea_level', 'hPa', null, null, 'P', null],
@@ -77,11 +78,15 @@ describe('the element table', () => {
       ];
       const series = codes
         .filter(([, , code]) => code)
-        .map(([interval, period, code]) => `${interval} OBS_DEU_${period}_${code}`);
+        .map(([interval, period, code]) =>
+          code === 'archive' ? `${interval} archive` : `${interval} OBS_DEU_${period}_${code}`,
+        );
       return [name, unit, series];
     });
     const actual = CLIMATE_ELEMENTS.map(({ layers, name, unit }) => {
-      const series = Object.entries(layers).map(([key, { property }]) => `${key} ${property}`);
+      const series = Object.entries(layers).map(
+        ([key, { property }]) => `${key} ${property ?? 'archive'}`,
+      );
       return [name, unit, series];
     });
     expect(actual).toEqual(expected);
@@ -112,12 +117,14 @@ describe('the element table', () => {
     ['wind_speed', 'hour', 'm/s'],
     ['wind_speed', 'day', 'm/s'],
     ['wind_gust_max', '10min', 'm/s'],
+    ['wind_gust_max', 'hour', 'm/s'],
     ['wind_gust_max', 'day', 'm/s'],
     ['wind_force', 'month', 'Bft'],
     ['wind_force', 'year', 'Bft'],
     ['wind_direction', '10min', 'm/s'],
     ['wind_direction', 'hour', 'Grad'],
     ['humidity', 'hour', '%'],
+    ['vapor_pressure', 'hour', 'hPa'],
     ['vapor_pressure', 'day', 'hPa'],
     ['dew_point', '10min', '°C'],
     ['pressure_station', '10min', 'hPa'],
@@ -188,14 +195,35 @@ describe('getClimateLayer', () => {
           hint: 'Choose an interval or period that DWD has for this element. dwd_get_observations serves all of them, and dwd_list_reference with topic elements lists them.',
         },
       },
-      message: `DWD has no ${interval} values of ${name}. Intervals it has: ${available.join(', ')}.`,
+      message: `This server has no ${interval} values of ${name}. Intervals it has: ${available.join(', ')}.`,
     });
+  });
+  it.each([
+    ['wind_gust_max', ['10min', 'day']],
+    ['vapor_pressure', ['day', 'month', 'year']],
+  ] as const)('getWfsClimateLayer refuses archive-only hourly %s', (name, available) => {
+    expect(thrownBy(() => getWfsClimateLayer(name, 'hour'))).toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      data: {
+        available,
+        element: name,
+        interval: 'hour',
+        reason: 'element_not_in_interval',
+      },
+      message: expect.stringContaining('archive files'),
+    });
+  });
+
+  it('getWfsClimateLayer returns WFS layers with their OBS_DEU_ property', () => {
+    expect(getWfsClimateLayer('wind_gust_max', 'day').property).toBe('OBS_DEU_P1D_F_X');
+    expect(getWfsClimateLayer('vapor_pressure', 'day').property).toBe('OBS_DEU_P1D_VP');
   });
 });
 
 describe('convertValue', () => {
   it.each([
     // 3.6 km/h to the m/s, to 0.1.
+    ['wind_gust_max', 'hour', 11.7, 42.1],
     ['wind_gust_max', 'day', 11.9, 42.8],
     ['wind_gust_max', 'day', 7.6, 27.4],
     ['wind_speed', 'hour', 5.4, 19.4],
@@ -216,6 +244,7 @@ describe('convertValue', () => {
     ['wind_force', 'month', 3.19, 3.19],
     ['temperature', 'hour', -12.3, -12.3],
     ['pressure_station', 'day', 986.56, 986.56],
+    ['vapor_pressure', 'hour', 12.3, 12.3],
     ['cloud_cover', 'day', 7.1, 7.1],
   ] as const)('serves %s by %s: %d becomes %d', (name, interval, value, served) => {
     expect(convertValue(value, getClimateLayer(name, interval))).toBe(served);
@@ -264,11 +293,11 @@ describe('the spellings', () => {
     ['snow_water_equivalent', 'WASH_6'],
     ['sunshine', 'SDK SD_SO SD_10 MO_SD_S JA_SD_S'],
     ['wind_speed', 'FM FF_10'],
-    ['wind_gust_max', 'FXK FX FX_10'],
+    ['wind_gust_max', 'FXK FX FX_10 FX_911'],
     ['wind_force', 'FMK MO_FK JA_FK'],
     ['wind_direction', 'DD DD_10'],
     ['humidity', 'UPM RF_TU RF_10 UP_10 JA_RF'],
-    ['vapor_pressure', 'VPM JA_VPM'],
+    ['vapor_pressure', 'VPM JA_VPM VP_STD'],
     ['dew_point', 'TD_10'],
     ['pressure_station', 'PM P0 PP_TER PP_10 JA_P0'],
     ['cloud_cover', 'NM MO_N JA_N'],

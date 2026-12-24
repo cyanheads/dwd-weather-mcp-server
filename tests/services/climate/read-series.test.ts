@@ -370,6 +370,78 @@ describe('hours', () => {
     });
     expect(ended).toEqual({ outsideRecord: 1, source: 'files', values: [] });
   });
+
+  describe('archive-only hourly series (wind_gust_max and vapor_pressure)', () => {
+    const FX_SPAN = ['1990-06-02T00:00:00Z', '2026-12-23T23:00:00Z'] as const;
+
+    it('route short windows directly to archive files without any WFS request', async () => {
+      dwd.answer(
+        recentFile('FX', '1443'),
+        zipAnswer(
+          hourlyArchive({
+            clock: [{ column: 'FX_911', from: '19900602', info: 'in UTC' }],
+            group: 'FX',
+            rows: [
+              ['2025062200', 3, 4.0],
+              ['2026122322', 1, 10.0],
+              ['2026122323', 1, 11.7],
+            ],
+            station: '1443',
+          }),
+        ),
+      );
+      const reading = await read({
+        element: 'wind_gust_max',
+        interval: 'hour',
+        period: ['2026-12-23T22:00:00Z', '2026-12-23T23:00:00Z'],
+        span: FX_SPAN,
+      });
+      expect(reading).toEqual({
+        source: 'files',
+        values: [
+          { level: 1, time: '2026-12-23T22:00:00Z', value: 36 },
+          { level: 1, time: '2026-12-23T23:00:00Z', value: 42.1 },
+        ],
+      });
+      expect(dwd.sent.filter(({ url }) => url.host === 'cdc.dwd.de')).toEqual([]);
+    });
+
+    it('return source files with no requests when the period is outside the span', async () => {
+      expect(
+        await read({
+          element: 'vapor_pressure',
+          interval: 'hour',
+          period: ['1950-01-01T00:00:00Z', '1950-01-02T23:00:00Z'],
+          span: FX_SPAN,
+        }),
+      ).toEqual({ source: 'files', values: [] });
+      expect(dwd.sent).toEqual([]);
+    });
+
+    it('never fall back to WFS when archive files are absent', async () => {
+      dwd.answer(pastFolder('FX'), pastListing('FX', [pastFileName('FX', '3987', '19900602')]));
+      dwd.answer(recentFile('FX', '1443'), notFound());
+      const reading = await read({
+        element: 'wind_gust_max',
+        interval: 'hour',
+        period: ['2026-12-23T22:00:00Z', '2026-12-23T23:00:00Z'],
+        span: FX_SPAN,
+      });
+      expect(reading).toEqual({ source: 'files', values: [] });
+      expect(dwd.sent.filter(({ url }) => url.host === 'cdc.dwd.de')).toEqual([]);
+    });
+
+    it('fail with upstream_unavailable when the inventory span is absent', async () => {
+      await expect(
+        read({
+          element: 'wind_gust_max',
+          interval: 'hour',
+          period: ['2026-12-23T22:00:00Z', '2026-12-23T23:00:00Z'],
+        }),
+      ).rejects.toMatchObject({ data: { reason: 'upstream_unavailable' } });
+      expect(dwd.sent).toEqual([]);
+    });
+  });
 });
 
 const TEN = 10;

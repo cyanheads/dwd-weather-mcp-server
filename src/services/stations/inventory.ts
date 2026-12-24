@@ -5,13 +5,23 @@
  */
 
 import {
+  CLIMATE_ELEMENTS,
+  CLIMATE_INTERVALS,
   type ClimateInterval,
+  type ClimateSeries,
   type ElementName,
   getClimateLayer,
   SERIES_BY_PROPERTY,
 } from '@/services/climate/elements.js';
+import {
+  getHourlyArchiveGroup,
+  getHourlyArchiveStations,
+  HOURLY_ARCHIVE_ROOT,
+} from '@/services/climate/hourly-archive-index.js';
 import type { Deadline } from '@/services/dwd/deadline.js';
+import { fetchDwd } from '@/services/dwd/dwd-client.js';
 import { upstreamChanged } from '@/services/dwd/dwd-errors.js';
+import { ifReadable } from '@/services/dwd/if-readable.js';
 import { SharedLoad } from '@/services/dwd/shared-load.js';
 import { allOf, equals, fetchRows, oneOf } from '@/services/dwd/wfs.js';
 import { addDays, daysInMonth, isCalendarDate } from '@/services/time/calendar-date.js';
@@ -109,6 +119,92 @@ const inventories = new SharedLoad<Inventory>({
   source: 'inventory',
 });
 
+const ARCHIVE_ONLY_SERIES: readonly ClimateSeries[] = CLIMATE_ELEMENTS.flatMap(({ layers, name }) =>
+  CLIMATE_INTERVALS.flatMap((interval): ClimateSeries[] => {
+    const layer = layers[interval];
+    return layer && layer.property === undefined ? [{ element: name, interval }] : [];
+  }),
+);
+
+/** Fixed-width row of `{FX,TF}_Stundenwerte_Beschreibung_Stationen.txt`. Linear-time regex. */
+const ARCHIVE_STATION_ROW =
+  /^(\d{5})\s+(\d{8})\s+(\d{8})\s+-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+(.+)$/;
+const RULE_LINE = /^-[-\s]+$/;
+
+function parseArchiveDate(raw: string): string {
+  const date = `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`;
+  if (!isCalendarDate(date)) {
+    throw upstreamChanged(`the archive station list has the unknown date "${raw}".`);
+  }
+  return date;
+}
+
+/**
+ * Parses `recent/{FX,TF}_Stundenwerte_Beschreibung_Stationen.txt` (decoded as Latin-1). Keeps only
+ * `Abgabe = Frei` rows that have a zip in `historical/` or `recent/`, expanding `YYYYMMDD` bounds
+ * to full UTC days (`T00:00:00Z`..`T23:00:00Z`) so hours `01:00`–`23:00` of `bis_datum` are kept.
+ */
+function parseArchiveStationList(
+  text: string,
+  zipStations: ReadonlySet<string>,
+  path: string,
+): Inventory {
+  const lines = text.replaceAll('\r\n', '\n').split('\n');
+  const [header = '', rule = '', ...body] = lines;
+  if (
+    !header.includes('Stations_id') ||
+    !header.includes('von_datum') ||
+    !header.includes('bis_datum') ||
+    !header.includes('Abgabe') ||
+    !RULE_LINE.test(rule.trimEnd())
+  ) {
+    throw upstreamChanged(`${path} has an unexpected header.`);
+  }
+  const spans = new Map<string, RecordSpan>();
+  for (const line of body) {
+    const trimmed = line.trimEnd();
+    if (trimmed === '') continue;
+    const match = ARCHIVE_STATION_ROW.exec(trimmed);
+    if (!match) {
+      throw upstreamChanged(`${path} has a station row in an unknown form.`);
+    }
+    const [, station = '', fromRaw = '', toRaw = '', tail = ''] = match;
+    const fromDate = parseArchiveDate(fromRaw);
+    const toDate = parseArchiveDate(toRaw);
+    if (fromDate > toDate) {
+      throw upstreamChanged(`${path} has a station row whose start ${fromRaw} is after ${toRaw}.`);
+    }
+    const parts = tail.trim().split(/\s{2,}/);
+    const isFree = parts.length >= 2 && parts.at(-1) === 'Frei';
+    if (!isFree || !zipStations.has(station)) continue;
+    spans.set(climateStationId(station), {
+      first: `${fromDate}T00:00:00Z`,
+      last: `${toDate}T23:00:00Z`,
+    });
+  }
+  if (spans.size === 0) throw upstreamChanged(`${path} has no usable station.`);
+  return spans;
+}
+
+const archiveInventories = new SharedLoad<Inventory>({
+  ...CLIMATE_INDEX,
+  load: async (element, deadline) => {
+    const group = getHourlyArchiveGroup(element as ElementName);
+    if (!group) throw new Error(`${element} has no hourly archive group.`);
+    const path = `${HOURLY_ARCHIVE_ROOT}/${group.folder}/recent/${group.code}_Stundenwerte_Beschreibung_Stationen.txt`;
+    const [text, zipStations] = await Promise.all([
+      fetchDwd(
+        { limit: 'text_file', parse: (body) => body.latin1(), path, source: 'hourly_archive' },
+        deadline,
+      ),
+      getHourlyArchiveStations(group.folder, deadline),
+    ]);
+    return parseArchiveStationList(text, zipStations, path);
+  },
+  maxEntries: Math.max(1, ARCHIVE_ONLY_SERIES.length),
+  source: 'hourly_archive',
+});
+
 /**
  * Which stations have an element in an interval, and since when.
  * @throws McpError `element_not_in_interval` when DWD has no such series
@@ -118,44 +214,72 @@ export async function getInventory(
   interval: ClimateInterval,
   deadline: Deadline,
 ): Promise<Inventory> {
-  const { value } = await inventories.get(getClimateLayer(element, interval).property, deadline);
+  const { property } = getClimateLayer(element, interval);
+  if (property === undefined) {
+    const { value } = await archiveInventories.get(element, deadline);
+    return value;
+  }
+  const { value } = await inventories.get(property, deadline);
   return value;
 }
 
 /**
  * Everything the given stations measured of the elements this server knows, by `cdc:` id, in the order of the element
- * table. Read from DWD on every call, so ask for a few stations only.
+ * table. Read from DWD on every call, so ask for a few stations only. Archive-only hourly series are merged via
+ * `ifReadable` when `includeArchive` is true (default), so an `opendata.dwd.de` failure never blocks WFS-only callers.
  */
-export function fetchStationInventories(
+export async function fetchStationInventories(
   ids: readonly string[],
   deadline: Deadline,
+  { includeArchive = true }: { readonly includeArchive?: boolean } = {},
 ): Promise<ReadonlyMap<string, readonly SeriesSpan[]>> {
-  return fetchRows(
-    {
-      columns: [...COLUMNS, 'OBSERVED_PROPERTY_CODE'],
-      filter: allOf(ENGLISH, oneOf('OBSERVING_FACILITY_CODE', ids.map(stationCode))),
-      layer: LAYER,
-      source: 'inventory',
-    },
-    (rows) => {
-      const spans = new Map<string, Map<string, GrowingSpan>>(ids.map((id) => [id, new Map()]));
-      for (const row of rows) {
-        const property = row.OBSERVED_PROPERTY_CODE;
-        const interval = SERIES_BY_PROPERTY.get(property)?.interval;
-        const ofStation = spans.get(climateStationId(row.OBSERVING_FACILITY_CODE));
-        if (interval && ofStation) addRow(ofStation, property, row, interval);
-      }
-      return new Map(
-        [...spans].map(([id, ofStation]) => [
-          id,
-          [...SERIES_BY_PROPERTY].flatMap(([property, series]): SeriesSpan[] => {
-            const span = ofStation.get(property);
-            return span ? [{ ...series, ...span }] : [];
-          }),
-        ]),
-      );
-    },
-    deadline,
+  const [wfsSpans, archiveMaps] = await Promise.all([
+    fetchRows(
+      {
+        columns: [...COLUMNS, 'OBSERVED_PROPERTY_CODE'],
+        filter: allOf(ENGLISH, oneOf('OBSERVING_FACILITY_CODE', ids.map(stationCode))),
+        layer: LAYER,
+        source: 'inventory',
+      },
+      (rows) => {
+        const spans = new Map<string, Map<string, GrowingSpan>>(ids.map((id) => [id, new Map()]));
+        for (const row of rows) {
+          const property = row.OBSERVED_PROPERTY_CODE;
+          const interval = SERIES_BY_PROPERTY.get(property)?.interval;
+          const ofStation = spans.get(climateStationId(row.OBSERVING_FACILITY_CODE));
+          if (interval && ofStation) addRow(ofStation, property, row, interval);
+        }
+        return spans;
+      },
+      deadline,
+    ),
+    includeArchive
+      ? Promise.all(
+          ARCHIVE_ONLY_SERIES.map(
+            async (series): Promise<[string, Inventory | undefined]> => [
+              `${series.element}:${series.interval}`,
+              await ifReadable(getInventory(series.element, series.interval, deadline)),
+            ],
+          ),
+        )
+      : Promise.resolve<[string, Inventory | undefined][]>([]),
+  ]);
+
+  const archiveByKey = new Map(archiveMaps);
+  return new Map(
+    [...wfsSpans].map(([id, ofStation]) => [
+      id,
+      CLIMATE_ELEMENTS.flatMap(({ layers, name }) =>
+        CLIMATE_INTERVALS.flatMap((interval): SeriesSpan[] => {
+          const layer = layers[interval];
+          if (!layer) return [];
+          const span = layer.property
+            ? ofStation.get(layer.property)
+            : archiveByKey.get(`${name}:${interval}`)?.get(id);
+          return span ? [{ element: name, interval, ...span }] : [];
+        }),
+      ),
+    ]),
   );
 }
 

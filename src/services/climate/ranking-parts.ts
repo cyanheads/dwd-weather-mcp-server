@@ -31,7 +31,7 @@ import { climateStationId, stationCode } from '@/services/stations/station-ids.j
 import { getClimateStations } from '@/services/stations/station-index.js';
 import { findUnplaced } from '@/services/stations/unplaced-stations.js';
 import { daysInMonth } from '@/services/time/calendar-date.js';
-import { ELEMENT_NAMES, getClimateLayer } from './elements.js';
+import { ELEMENT_NAMES, getWfsClimateLayer } from './elements.js';
 import { parseQualityCode } from './quality.js';
 
 export const RANK_ORDERS = ['highest', 'lowest'] as const;
@@ -174,7 +174,7 @@ async function loadPart(part: RankingPart, deadline: Deadline): Promise<PartRows
   if (without) filters.push(noneOf('SDO_CODE', without.map(stationCode)));
   if (bound !== undefined) filters.push((order === 'lowest' ? atMost : atLeast)('WERT', bound));
 
-  const { property, sourceUnit } = getClimateLayer(element, layer);
+  const { property, sourceUnit } = getWfsClimateLayer(element, layer);
   return fetchRows(
     {
       columns: [

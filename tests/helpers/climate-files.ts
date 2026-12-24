@@ -18,11 +18,16 @@ const HOURLY_GROUPS = {
     header: 'QN_2;V_TE002;V_TE005;V_TE010;V_TE020;V_TE050;V_TE100',
   },
   FF: { folder: 'wind', header: 'QN_3;   F;   D' },
+  FX: { folder: 'extreme_wind', header: 'QN_8;FX_911' },
   N: { folder: 'cloudiness', header: 'QN_8;V_N_I; V_N' },
   P0: { folder: 'pressure', header: 'QN_8;   P;  P0' },
   RR: { folder: 'precipitation', header: 'QN_8;  R1;RS_IND;WRTR' },
   SD: { folder: 'sun', header: 'QN_7;SD_SO' },
   TD: { folder: 'dew_point', header: 'QN_8;  TT;  TD' },
+  TF: {
+    folder: 'moisture',
+    header: 'QN_8;ABSF_STD;VP_STD;TF_STD;P_STD;TT_STD;RF_STD;TD_STD',
+  },
   TU: { folder: 'air_temperature', header: 'QN_9;TT_TU;RF_TU' },
 } as const;
 export type HourlyGroup = keyof typeof HOURLY_GROUPS;
@@ -37,8 +42,19 @@ export const pastFileName = (group: HourlyGroup, station: string, from = '195101
 export const pastFolder = (group: HourlyGroup): string =>
   `${HOST}${HOURLY}/${HOURLY_GROUPS[group].folder}/historical/`;
 
+export const recentFileName = (group: HourlyGroup, station: string): string =>
+  `stundenwerte_${group}_${padded(station)}_akt.zip`;
+
+/** Host and path of the folder with the archives of the last ~500 days. */
+export const recentFolder = (group: HourlyGroup): string =>
+  `${HOST}${HOURLY}/${HOURLY_GROUPS[group].folder}/recent/`;
+
 export const recentFile = (group: HourlyGroup, station: string): string =>
-  `${HOST}${HOURLY}/${HOURLY_GROUPS[group].folder}/recent/stundenwerte_${group}_${padded(station)}_akt.zip`;
+  `${recentFolder(group)}${recentFileName(group, station)}`;
+
+/** Host and path of the Latin-1 station description file in the `recent/` folder of a group. */
+export const stationDescriptionFile = (group: HourlyGroup): string =>
+  `${recentFolder(group)}${group}_Stundenwerte_Beschreibung_Stationen.txt`;
 
 /** The listing of a folder of past archives, with the two lists of stations that lie beside them. */
 export const pastListing = (group: HourlyGroup, names: readonly string[]): Response =>
@@ -50,6 +66,46 @@ export const pastListing = (group: HourlyGroup, names: readonly string[]): Respo
     ]),
     { headers: { 'Content-Type': 'text/html' } },
   );
+
+/** The listing of a folder of recent archives, with the station description file beside them. */
+export const recentListing = (group: HourlyGroup, names: readonly string[]): Response =>
+  new Response(
+    directoryListing(`${HOURLY}/${HOURLY_GROUPS[group].folder}/recent/`, [
+      `${group}_Stundenwerte_Beschreibung_Stationen.txt`,
+      ...names,
+    ]),
+    { headers: { 'Content-Type': 'text/html' } },
+  );
+
+/** One row of `{FX,TF}_Stundenwerte_Beschreibung_Stationen.txt`, fixed-width Latin-1. */
+export type ArchiveStationRow = readonly [
+  station: string,
+  from: string,
+  to: string,
+  name: string,
+  state: string,
+  abgabe?: string,
+];
+
+const STATION_LIST_HEADER = [
+  'Stations_id von_datum bis_datum Stationshoehe geoBreite geoLaenge Stationsname Bundesland Abgabe',
+  '----------- --------- --------- ------------- --------- --------- ----------------------------------------- ---------- ------',
+];
+
+/** Builds a Latin-1 `{group}_Stundenwerte_Beschreibung_Stationen.txt` response in DWD's fixed-width layout. */
+export const stationDescriptionAnswer = (
+  rows: readonly ArchiveStationRow[],
+  header: readonly string[] = STATION_LIST_HEADER,
+): Response => {
+  const lines = rows.map(([station, from, to, name, state, abgabe = 'Frei']) =>
+    `${padded(station)} ${from} ${to}            200     50.0000    8.0000 ${name.padEnd(40)} ${state.padEnd(40)} ${abgabe}`.padEnd(
+      1000,
+    ),
+  );
+  return new Response(Buffer.from(crlf(...header, ...lines), 'latin1'), {
+    headers: { 'Content-Type': 'text/plain' },
+  });
+};
 
 /** One row of `Metadaten_Parameter_*.txt`, which says from when to when a column was recorded in which clock. */
 export interface ClockRow {

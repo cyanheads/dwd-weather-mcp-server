@@ -14,7 +14,7 @@ import {
   type ClimateLayer,
   convertValue,
   type ElementName,
-  getClimateLayer,
+  getWfsClimateLayer,
   SERIES_BY_PROPERTY,
 } from './elements.js';
 import { parseQualityCode } from './quality.js';
@@ -71,7 +71,7 @@ const records = new SharedLoad<SeriesRecord>({
     const series = SERIES_BY_PROPERTY.get(property);
     if (!series) throw new Error(`${property} is not a series of the element table.`);
     const { element, interval } = series;
-    const layer = getClimateLayer(element, interval);
+    const layer = getWfsClimateLayer(element, interval);
     const ofStation = equals('SDO_CODE', code);
     return fetchRows(
       {
@@ -109,7 +109,7 @@ export async function getStationRecord(
   { element, interval, stationId }: StationSeries<'day' | 'month' | 'year'>,
   deadline: Deadline,
 ): Promise<SeriesRecord> {
-  const { property } = getClimateLayer(element, interval);
+  const { property } = getWfsClimateLayer(element, interval);
   const { value } = await records.get(`${stationCode(stationId)} ${property}`, deadline);
   return value;
 }
@@ -123,7 +123,7 @@ export async function getStationPeriod(
   period: StepRange,
   deadline: Deadline,
 ): Promise<SeriesRecord> {
-  const { property } = getClimateLayer(element, interval);
+  const { property } = getWfsClimateLayer(element, interval);
   const from = stepText(period.from, interval);
   const to = stepText(period.to, interval);
   const key = `${stationCode(stationId)} ${property} ${from} ${to}`;

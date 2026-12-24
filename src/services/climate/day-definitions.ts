@@ -12,7 +12,7 @@ import { CLIMATE_INDEX } from '@/services/stations/index-lifetimes.js';
 import { stationCode } from '@/services/stations/station-ids.js';
 import { isCalendarDate } from '@/services/time/calendar-date.js';
 import { REMARK_HEADING } from './data-remarks.js';
-import { type ElementName, getClimateLayer } from './elements.js';
+import { type ElementName, getWfsClimateLayer } from './elements.js';
 
 /** One definition, in the field names of results. Dates are `YYYY-MM-DD`, both included. */
 export interface DayDefinition {
@@ -158,7 +158,7 @@ export async function getDayDefinitions(
   { first, last }: { first: string; last: string },
   deadline: Deadline,
 ): Promise<DayDefinition[]> {
-  const { property } = getClimateLayer(element, 'day');
+  const { property } = getWfsClimateLayer(element, 'day');
   const { value } = await definitions.get(`${stationCode(stationId)} ${property}`, deadline);
   return value.filter(({ from, to }) => from <= last && to >= first);
 }
@@ -178,7 +178,7 @@ export async function findSolarTimeEnd(
   { first, last }: { first: string; last: string },
   deadline: Deadline,
 ): Promise<string | null> {
-  const { property } = getClimateLayer('sunshine', 'hour');
+  const { property } = getWfsClimateLayer('sunshine', 'hour');
   const { value } = await definitions.get(`${stationCode(stationId)} ${property}`, deadline);
   const latest = value.findLast(
     (definition) => isSolarTime(definition) && definition.from <= last && definition.to >= first,
