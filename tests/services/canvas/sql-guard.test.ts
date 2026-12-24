@@ -233,7 +233,6 @@ describe('a statement that is not one SELECT', () => {
     'FROM {days}',
     'VALUES (1)',
     'TABLE {days}',
-    'PIVOT {days} ON station_id IN (1) USING count(*)',
     'EXPLAIN SELECT 1',
     'DESCRIBE {days}',
     'SHOW TABLES',
@@ -253,6 +252,17 @@ describe('a statement that is not one SELECT', () => {
   ])('is refused by its first word: %s', async (text) => {
     expect(await failure(text)).toMatchObject({
       code: JsonRpcErrorCode.ValidationError,
+      message: 'The SQL has to start with SELECT or WITH.',
+      reason: 'invalid_sql',
+    });
+  });
+
+  it.each([
+    'PIVOT {days} ON station_id IN (1) USING count(*)',
+    '-- by station\n (pivot {days} ON station_id IN (1) USING count(*))',
+    'UNPIVOT {days} ON temperature_max INTO NAME element VALUE v',
+  ])('is refused by its first word, and told where a PIVOT goes: %s', async (text) => {
+    expect(await failure(text)).toMatchObject({
       message:
         'The SQL has to start with SELECT or WITH. A PIVOT goes in FROM: SELECT * FROM (PIVOT … ON … IN (…) USING …).',
       reason: 'invalid_sql',
@@ -451,6 +461,22 @@ describe('an error of the engine', () => {
       code: JsonRpcErrorCode.ValidationError,
       reason: 'invalid_sql',
     });
+  });
+
+  it.each([
+    ['SELECT 1; SELECT 2', 'The SQL must contain exactly one SQL statement.'],
+    ['SELECT * FROM information_schema.tables', /^The SQL references a system catalog: /],
+    ["SELECT * FROM read_csv('x')", /^The SQL references disallowed table function: read_csv\./],
+    ["SELECT current_setting('x')", /^The SQL references disallowed function: current_setting\./],
+    [
+      'SELECT current_schema',
+      /^The SQL references current_schema unqualified\. .*this server refuses it/,
+    ],
+  ])('has no word for the store behind the tables: %s', async (text, words) => {
+    const { message, reason } = await failure(text);
+    expect(reason).toBe('invalid_sql');
+    expect(message).toMatch(words);
+    expect(message).not.toMatch(/canvas/i);
   });
 
   it('says how a PIVOT has to be written', async () => {

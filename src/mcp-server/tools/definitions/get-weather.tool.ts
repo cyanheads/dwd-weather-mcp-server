@@ -36,8 +36,10 @@ import type { ClimateStation } from '@/services/stations/station-index.js';
 import { parseDateRange } from '@/services/time/date-input.js';
 import { getWarningSummary, type WarningSummary } from '@/services/warnings/warning-summary.js';
 import { fact, factList, inline, joinBlocks, renderTable } from '../render/markdown.js';
+import { addNotice, noticeTrailer } from '../render/notice.js';
 import { renderAttribution, renderResolved } from '../render/result-blocks.js';
-import { ATTRIBUTION, attributionOutput } from '../schemas/attribution.js';
+import { attributionOutput, dataAttribution } from '../schemas/attribution.js';
+import { elevation } from '../schemas/climate-output.js';
 import { applyLimit, limitInput } from '../schemas/limit-input.js';
 import { locationInput, readLocation, stationIdInput } from '../schemas/location-input.js';
 import { resolvedOutput } from '../schemas/resolved-output.js';
@@ -49,8 +51,6 @@ const MOST_DAYS = 10;
 const NOTABLE_METRES = 300;
 
 const DETAILS = ['daily', 'hourly'] as const;
-
-const elevation = z.number().describe('Height above sea level in metres.');
 
 /** A value DWD does not always give. */
 const value = (description: string) => z.number().optional().describe(description);
@@ -203,7 +203,11 @@ const outputSchema = z.object({
     .describe("DWD's forecast (MOSMIX)."),
   warnings: z
     .object({
-      count: z.number().describe('Warnings in force. 0 means that there is none.'),
+      count: z
+        .number()
+        .describe(
+          'Warnings in force, among them those already issued that begin later. 0 means that there is none.',
+        ),
       highest_level: value(
         'Highest level in force, 1 to 4. Absent when none is in force or DWD gave no level.',
       ),
@@ -243,7 +247,7 @@ export const getWeather = tool(NAME, {
       'First hour wanted, only with detail hourly: today, tomorrow, a date, or a date and time such as 2026-07-01T15:00. A date is a day at the forecast point, a time without an offset German time. Default: now.',
     ),
     end: optionalText.describe(
-      'Last hour wanted, only with detail hourly, in the same forms as start. A date includes the whole day. Default: 24 hours after start.',
+      'Last hour wanted, only with detail hourly, in the same forms as start. A date includes the whole day. Default: 24 hours after start, or the end of a month or year sent as start.',
     ),
   }),
 
@@ -252,9 +256,7 @@ export const getWeather = tool(NAME, {
   enrichment: {
     notice: z.string().optional().describe('What to know about this result.'),
   },
-  enrichmentTrailer: {
-    notice: { render: (notice) => `> ${inline(notice)}` },
-  },
+  enrichmentTrailer: noticeTrailer,
 
   errors: [
     {
@@ -330,7 +332,8 @@ export const getWeather = tool(NAME, {
       reason: 'invalid_date',
       code: JsonRpcErrorCode.ValidationError,
       when: 'start or end is no date that exists, or start is after end.',
-      recovery: 'Send dates as YYYY-MM-DD, YYYY-MM or YYYY, with start on or before end.',
+      recovery:
+        'Correct the date as the message says. Dates are YYYY-MM-DD, YYYY-MM or YYYY; a time such as 2026-07-01T17:00 is German time, and 2026-07-01T15:00Z is UTC.',
       thrownBy: 'service',
     },
     {
@@ -423,9 +426,13 @@ export const getWeather = tool(NAME, {
     const window = readWindow(range, calendar, now);
     const hourly = isHourly ? selectHours(steps, window, calendar) : [];
     if (isHourly && hourly.length === 0) {
+      const reason =
+        window.from > window.to
+          ? `end ${input.end} is before now, where the hours begin when start is left out.`
+          : `No forecast hour falls between ${calendar.toIso(window.from)} and ${calendar.toIso(window.to)}.`;
       throw ctx.fail(
         'window_outside_forecast',
-        `No forecast hour falls between ${calendar.toIso(window.from)} and ${calendar.toIso(window.to)}. The forecast runs from ${firstTime} to ${lastTime}.`,
+        `${reason} The forecast runs from ${firstTime} to ${lastTime}.`,
         { first_time: firstTime, last_time: lastTime },
       );
     }
@@ -433,7 +440,7 @@ export const getWeather = tool(NAME, {
     const { lowestGroundM, resolved } = location;
     const metresAbove =
       lowestGroundM === undefined ? 0 : Math.round(point.elevationM - lowestGroundM);
-    const notice = [
+    addNotice(ctx, [
       limit.notice?.(daily.length),
       ...daily
         .filter((day) => day.hours_covered !== day.hours_in_day)
@@ -454,8 +461,7 @@ export const getWeather = tool(NAME, {
       !isHourly && (input.start !== undefined || input.end !== undefined)
         ? 'start and end were not used: they choose hours, with detail hourly.'
         : undefined,
-    ].filter((sentence) => sentence !== undefined);
-    if (notice.length > 0) ctx.enrich.notice(notice.join(' '));
+    ]);
 
     return {
       resolved,
@@ -504,7 +510,7 @@ export const getWeather = tool(NAME, {
               snapshot_time: calendar.toIso(warnings.snapshotTime),
             },
           }),
-      attribution: [...new Set([ATTRIBUTION.data, ...location.attribution])],
+      attribution: dataAttribution({ place: location }),
     };
   },
 

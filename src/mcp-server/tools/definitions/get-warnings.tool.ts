@@ -5,14 +5,12 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode, type McpError } from '@cyanheads/mcp-ts-core/errors';
-import { markdown } from '@cyanheads/mcp-ts-core/utils';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { ATTRIBUTION } from '@/services/dwd/attribution.js';
 import { startDeadline } from '@/services/dwd/deadline.js';
-import { hasReason } from '@/services/dwd/dwd-errors.js';
 import { GERMANY } from '@/services/places/regions.js';
 import { resolveArea } from '@/services/places/resolve-location.js';
 import { toBerlinIso } from '@/services/time/berlin-time.js';
-import { type DateValue, parseDateInput } from '@/services/time/date-input.js';
 import { nameAreas } from '@/services/warnings/warning-areas.js';
 import {
   HAZARDS,
@@ -38,11 +36,13 @@ import {
   warningsFor,
 } from '@/services/warnings/warning-match.js';
 import { highestLevelOf } from '@/services/warnings/warning-summary.js';
-import { fact, factList, inline, joinBlocks, renderTable, tableCell } from '../render/markdown.js';
-import { renderAttribution, renderResolved } from '../render/result-blocks.js';
-import { ATTRIBUTION, attributionOutput } from '../schemas/attribution.js';
+import { codeBlock, fact, factList, inline, joinBlocks, renderTable } from '../render/markdown.js';
+import { addNotice, noticeTrailer } from '../render/notice.js';
+import { renderAttribution, renderNextOffset, renderResolved } from '../render/result-blocks.js';
+import { attributionOutput } from '../schemas/attribution.js';
 import { applyLimit, limitInput, offsetInput } from '../schemas/limit-input.js';
 import { locationInput, readLocation } from '../schemas/location-input.js';
+import { readPastTime } from '../schemas/past-time-input.js';
 import { resolvedOutput } from '../schemas/resolved-output.js';
 import { enumText, optionalText } from '../schemas/text-input.js';
 
@@ -240,9 +240,7 @@ export const getWarnings = tool(NAME, {
     shown: z.number().optional().describe('Warnings, or names of areas, on this page.'),
     cap: z.number().optional().describe('The limit this page was served with.'),
   },
-  enrichmentTrailer: {
-    notice: { render: (notice) => `> ${inline(notice)}` },
-  },
+  enrichmentTrailer: noticeTrailer,
 
   errors: [
     {
@@ -367,7 +365,11 @@ export const getWarnings = tool(NAME, {
     const moment =
       input.past_time === undefined
         ? undefined
-        : readMoment(input.past_time, (message) => ctx.fail('invalid_date', message));
+        : readPastTime(input.past_time, {
+            now: new Date(),
+            refuse: (message) => ctx.fail('invalid_date', message),
+            withoutTime: (sent) => `past_time has no time of day: ${sent}.`,
+          });
 
     const [place, snapshot] = await Promise.all([
       resolveArea(location, deadline),
@@ -431,7 +433,7 @@ export const getWarnings = tool(NAME, {
     const { name } = place.resolved;
     const file = toBerlinIso(snapshot.writtenAt);
     const asOf = moment ? toBerlinIso(moment) : file;
-    const notice = [
+    addNotice(ctx, [
       ...place.notices,
       limit.notice?.(shown),
       inForce.length === 0
@@ -456,8 +458,7 @@ export const getWarnings = tool(NAME, {
       warnings.some(({ unknown_codes }) => unknown_codes)
         ? 'A warning here has codes this server does not know, listed in its unknown_codes. Go by its text.'
         : undefined,
-    ].filter((sentence) => sentence !== undefined);
-    if (notice.length > 0) ctx.enrich.notice(notice.join(' '));
+    ]);
     ctx.enrich.total(total);
     if (hasMore) ctx.enrich({ truncated: true, shown, cap: limit.value });
 
@@ -502,26 +503,12 @@ export const getWarnings = tool(NAME, {
             { heading: 'Warnings', show: ({ count }) => count },
           ]),
       ...(warnings.length === 0 ? ['No warning on this page.'] : warnings.map(renderWarning)),
-      next_offset === undefined ? undefined : `**Next offset:** ${next_offset}`,
+      renderNextOffset(next_offset),
       renderAttribution(attribution),
     ]);
     return [{ type: 'text', text }];
   },
 });
-
-/** @param refuse makes the tool's own error, whose advice fits a moment better than the one for dates */
-function readMoment(text: string, refuse: (message: string) => McpError): Date {
-  let value: DateValue;
-  try {
-    value = parseDateInput(text, { field: 'past_time', now: new Date() });
-  } catch (error) {
-    throw hasReason(error, 'invalid_date') ? refuse(error.message) : error;
-  }
-  if (value.precision !== 'instant') {
-    throw refuse(`past_time has no time of day: ${JSON.stringify(text)}.`);
-  }
-  return value.instant;
-}
 
 /** Everything of a warning but the names of its areas. */
 function toRow(
@@ -587,7 +574,7 @@ function renderWarning(row: WarningRow): string {
   const names = row.area_names.map(inline).join('; ');
   const omitted = row.area_names_omitted;
   return joinBlocks([
-    `### ${tableCell(row.event)}`,
+    `### ${inline(row.event)}`,
     factList([
       fact('Level', row.level),
       fact('Severity', row.severity),
@@ -617,10 +604,10 @@ function renderWarning(row: WarningRow): string {
       fact('Id', row.id),
     ]),
     'Headline:',
-    fence(row.headline),
+    codeBlock(row.headline),
     'Description:',
-    fence(row.description),
-    ...(row.instruction === undefined ? [] : ['Instruction:', fence(row.instruction)]),
+    codeBlock(row.description),
+    ...(row.instruction === undefined ? [] : ['Instruction:', codeBlock(row.instruction)]),
     row.parameters.length === 0
       ? undefined
       : renderTable(row.parameters, [
@@ -629,6 +616,3 @@ function renderWarning(row: WarningRow): string {
         ]),
   ]);
 }
-
-/** DWD's words, unchanged to the last space. */
-const fence = (text: string): string => markdown().codeBlock(text).build().trimEnd();

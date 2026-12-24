@@ -490,13 +490,13 @@ describe('pages', () => {
       const more = await get({ ...HUMIDITY, limit: 101 });
       expect(more.data).toMatchObject({ cap: 100, next_offset: 100, shown: 100 });
       expect(more.data.notice).toContain(
-        "limit 101 is above this tool's maximum; 100 were returned.",
+        "limit 101 is above this tool's maximum of 100; 100 were returned.",
       );
       expect(more.data.ranking).toEqual(most.data.ranking);
       const last = await get({ ...HUMIDITY, limit: 5000, offset: 100 });
       expect(rowsOf(last.data)).toEqual([[101, '2026-09-14', 0.1]]);
       expect(last.data.notice).toContain(
-        "limit 5000 is above this tool's maximum; 1 were returned.",
+        "limit 5000 is above this tool's maximum of 100; 1 were returned.",
       );
     });
 
@@ -1230,7 +1230,7 @@ describe('the notice says', () => {
 
   it('that DWD withdrew a value at Lingen, which is in no ranking', async () => {
     const WITHDRAWN =
-      "DWD withdrew the 42.6 °C reported at Lingen on 2019-07-25 and that station's data from 2017 on, so it is not in this record: https://www.dwd.de/DE/presse/pressemitteilungen/DE/2020/20201217_annulierung_lingen_news.html";
+      "DWD withdrew the 42.6 °C reported at Lingen (cdc:3023) on 2019-07-25 and that station's data from 2017 on, because plants east of the site had made it read too high, so it is not in this record. dwd_list_reference with topic quality has the details. DWD's announcement: https://www.dwd.de/DE/presse/pressemitteilungen/DE/2020/20201217_annulierung_lingen_news.html";
     const lingen = { code: '3023' };
     serve({
       values: { P1D_T2M_X: [at('2003-08-07', 38.4, lingen), at('2016-12-31', 3, lingen)] },
@@ -1245,6 +1245,25 @@ describe('the notice says', () => {
       [2, '2016-12-31', 3],
     ]);
     expect(askedForToday()).toEqual([]);
+  });
+
+  it('that DWD names a lower temperature at Hüll than its daily data has', async () => {
+    const NAMED =
+      'DWD names -37.8 °C at Wolnzach-Hüll on 1929-02-12 as the lowest temperature ever measured in its network (as of November 2025). Its daily data for that station starts in 1936, so the value is not in this list: https://www.dwd.de/DE/wetter/thema_des_tages/2025/11/20.html';
+    serve({
+      series: [...RECORDS, ['2360', 'P1D_T2M_N', '1936-01-01T00:00:00', '1978-04-30T00:00:00']],
+      sites: [
+        ...STATIONS,
+        ['2360', 'Hüll', '1926-07-01', '1978-04-30', '11.6769', '48.6018', '438'],
+      ],
+      values: { P1D_T2M_N: [at('1956-02-10', -30.1, { code: '2360' })] },
+    });
+    const HULL = { element: 'temperature_min', station_id: 'cdc:2360' } as const;
+    const lowest = await get({ ...HULL, order: 'lowest', target: '1929-02-12' });
+    expect(lowest.data.target).toEqual({ date: '1929-02-12', status: 'before_record_start' });
+    expect(lowest.data.notice.endsWith(` ${NAMED}`)).toBe(true);
+    const warmest = await get({ ...HULL, order: 'highest' });
+    expect(warmest.data.notice).not.toContain('DWD names');
   });
 });
 

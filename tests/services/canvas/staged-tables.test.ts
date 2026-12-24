@@ -4,7 +4,6 @@
  * @module tests/services/canvas/staged-tables.test
  */
 
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { requireSqlTables } from '@/services/canvas/canvas-accessor.js';
 import { stageTable } from '@/services/canvas/stage-table.js';
@@ -24,7 +23,6 @@ const DAY = 24 * HOUR;
 
 /** The bounds of § SQL tables. */
 const MOST_TABLES = 50;
-const MOST_ROWS = 5_000_000;
 
 useFakeClock('2026-12-24T09:00:00Z');
 
@@ -293,36 +291,22 @@ describe('the room for all callers together', () => {
     expect(JSON.stringify(calls)).not.toContain(first?.name);
   });
 
-  it('is 5,000,000 rows, those of a table that is still being written among them', async () => {
-    // These announce all but ten of the rows there is room for, and go on until they are told to stop.
-    let isWriting = true;
-    const announced = [...Array<number>(16).fill(300_000), MOST_ROWS - 16 * 300_000 - 10];
-    const large = announced.map((rowCount) => {
-      const rows = (function* () {
-        while (isWriting) yield { flag: 3 };
-      })();
-      return failureOf(stage(flags(rows, rowCount)));
-    });
-    try {
-      expect(await stage(flags(some(11), 11))).toEqual(FULL);
-      expect(await staged(flags(some(10), 10))).toBeDefined();
-      expect(await stage(flags(some(1), 1))).toEqual(FULL);
-    } finally {
-      isWriting = false;
+  it('comes from the tables that were not used for 10 minutes, the longest unused first', async () => {
+    const names: string[] = [];
+    for (let index = 0; index < MOST_TABLES; index++) {
+      names.push((await sql.stage(dailyValues(1))).name);
+      await pass(SECOND);
     }
-    // They gave another number of rows than they had announced, so none of them stays.
-    for (const { code } of await Promise.all(large)) {
-      expect(code).toBe(JsonRpcErrorCode.InternalError);
-    }
-    expect(await staged(flags(some(11), 11))).toBeDefined();
-  });
-
-  it('is there again after an hour', async () => {
-    await Promise.all(Array.from({ length: MOST_TABLES }, () => sql.stage(dailyValues(1))));
-    await pass(HOUR - 1);
+    const [first = '', second = '', third = ''] = names;
+    expect(await isThere(first)).toBe(true);
+    // The second one was made 49 seconds before the last.
+    await pass(10 * MINUTE - (MOST_TABLES - 1) * SECOND - 1);
     expect(await stage(dailyValues(1))).toEqual(FULL);
     await pass(1);
     expect(await staged(dailyValues(1))).toBeDefined();
+    expect(await sql.tablesInEngine()).toHaveLength(MOST_TABLES);
+    expect(await sql.tablesInEngine()).not.toContain(second);
+    expect(await Promise.all([first, second, third].map(isThere))).toEqual([true, false, true]);
   });
 });
 

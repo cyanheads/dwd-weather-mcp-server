@@ -1,6 +1,6 @@
 /**
  * @fileoverview The work of reading and showing a long text of DWD's forecasters: it grows in step with the length,
- * whatever the text is made of. The texts come from outside, and a file of up to 5 MB is read.
+ * whatever the text is made of.
  * @module tests/integration/outlook.int.test
  */
 

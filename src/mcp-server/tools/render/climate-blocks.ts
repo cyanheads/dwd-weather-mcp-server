@@ -14,6 +14,7 @@ import type {
 } from '../schemas/climate-output.js';
 import { type Column, fact, factList, joinBlocks, renderTable } from './markdown.js';
 
+type DayDefinition = z.infer<typeof dayDefinitionsOutput>[number];
 type DoubtfulValue = z.infer<typeof doubtfulValueOutput>;
 
 export function renderStation(station: z.infer<typeof stationOutput>): string {
@@ -114,16 +115,27 @@ export function renderRelocations(locations: z.infer<typeof relocationsOutput>):
   ]);
 }
 
-export function renderDayDefinitions(definitions: z.infer<typeof dayDefinitionsOutput>): string {
+/**
+ * @param columns more columns, shown last, for definitions that name their stations
+ * @param empty what to say when there is no definition
+ */
+export function renderDayDefinitions<Definition extends DayDefinition>(
+  definitions: readonly Definition[],
+  {
+    columns = [],
+    empty = 'DWD gives no definition for this period.',
+  }: { columns?: readonly Column<Definition>[]; empty?: string } = {},
+): string {
   return joinBlocks([
     '### What a day covers',
     definitions.length === 0
-      ? 'DWD gives no definition for this period.'
+      ? empty
       : renderTable(definitions, [
           { heading: 'From', show: ({ from }) => from },
           { heading: 'To', show: ({ to }) => to },
           { heading: 'Covers', show: ({ covers }) => covers },
           { heading: 'As DWD gives it', show: ({ text }) => text },
+          ...columns,
         ]),
   ]);
 }

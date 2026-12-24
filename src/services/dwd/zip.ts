@@ -1,8 +1,9 @@
 /**
  * @fileoverview Reader for DWD's zip and KMZ files, held in memory and limited in size.
- * @module src/services/dwd/zip
+ * @module services/dwd/zip
  */
 
+import { createInflateRaw } from 'node:zlib';
 import { Inflate } from 'fflate';
 import { BODY_LIMITS, type BodyLimit } from './dwd-client.js';
 import { upstreamChanged } from './dwd-errors.js';
@@ -12,6 +13,16 @@ export type ArchiveLimit = Extract<BodyLimit, 'forecast_kmz' | 'hourly_zip' | 'w
 export interface ZipEntry {
   readonly bytes: Uint8Array;
   readonly name: string;
+}
+
+/** A file that is still packed. */
+export interface PackedFile {
+  readonly name: string;
+  /**
+   * Expands the file outside the main thread and yields it in pieces of up to 64 KB. Its size is checked on the way.
+   * @throws McpError `upstream_changed` when the archive is damaged or cut off
+   */
+  pieces(): AsyncGenerator<Uint8Array>;
 }
 
 interface DirectoryEntry {
@@ -29,8 +40,9 @@ const DIRECTORY_END_BYTES = 22;
 const LONGEST_COMMENT = 0xffff;
 const STORED = 0;
 const DEFLATED = 8;
-/** Input per step while expanding. Deflate grows by at most 1,032 times, so a step stays under 17 MB. */
+/** A step expands to under 17 MB. */
 const STEP_BYTES = 16 * 1024;
+const PIECE_BYTES = 64 * 1024;
 
 /**
  * Yields the files of an archive one at a time, so that only one is held expanded. Go through them
@@ -44,11 +56,32 @@ const STEP_BYTES = 16 * 1024;
 export function* readZip(
   archive: Uint8Array,
   limit: ArchiveLimit,
-  wanted: (name: string) => boolean = () => true,
+  wanted?: (name: string) => boolean,
 ): Generator<ZipEntry> {
+  for (const entry of chooseEntries(archive, limit, wanted)) {
+    yield { bytes: expand(archive, entry), name: entry.name };
+  }
+}
+
+/** For files too large to be held expanded. `wanted` and the checks are those of {@link readZip}. */
+export function openZip(
+  archive: Uint8Array,
+  limit: ArchiveLimit,
+  wanted?: (name: string) => boolean,
+): PackedFile[] {
+  return chooseEntries(archive, limit, wanted).map((entry) => ({
+    name: entry.name,
+    pieces: () => expandInPieces(archive, entry),
+  }));
+}
+
+function chooseEntries(
+  archive: Uint8Array,
+  limit: ArchiveLimit,
+  wanted: (name: string) => boolean = () => true,
+): DirectoryEntry[] {
   const { expandedBytes, maxEntries } = BODY_LIMITS[limit];
-  const view = new DataView(archive.buffer, archive.byteOffset, archive.byteLength);
-  const entries = readDirectory(archive, view, maxEntries).filter(
+  const entries = readDirectory(archive, maxEntries).filter(
     ({ name }) => !name.endsWith('/') && wanted(name),
   );
   const total = entries.reduce((sum, entry) => sum + entry.expandedBytes, 0);
@@ -57,12 +90,11 @@ export function* readZip(
       `the archive expands to ${total} bytes, over the ${expandedBytes} allowed.`,
     );
   }
-  for (const entry of entries) {
-    yield { bytes: expand(archive, view, entry), name: entry.name };
-  }
+  return entries;
 }
 
-function readDirectory(archive: Uint8Array, view: DataView, maxEntries: number): DirectoryEntry[] {
+function readDirectory(archive: Uint8Array, maxEntries: number): DirectoryEntry[] {
+  const view = viewOf(archive);
   const end = findDirectoryEnd(view);
   const count = view.getUint16(end + 10, true);
   if (count > maxEntries) {
@@ -86,6 +118,9 @@ function readDirectory(archive: Uint8Array, view: DataView, maxEntries: number):
   return entries;
 }
 
+const viewOf = ({ buffer, byteLength, byteOffset }: Uint8Array): DataView =>
+  new DataView(buffer, byteOffset, byteLength);
+
 /** The directory's end record is the last thing in the file, before an optional comment. */
 function findDirectoryEnd(view: DataView): number {
   const last = view.byteLength - DIRECTORY_END_BYTES;
@@ -95,8 +130,12 @@ function findDirectoryEnd(view: DataView): number {
   throw damaged();
 }
 
-function expand(archive: Uint8Array, view: DataView, entry: DirectoryEntry): Uint8Array {
-  const { compressedBytes, expandedBytes, headerOffset, method } = entry;
+/** The content of an entry as it stands in the archive. */
+function findPacked(
+  archive: Uint8Array,
+  { compressedBytes, expandedBytes, headerOffset, method }: DirectoryEntry,
+): Uint8Array {
+  const view = viewOf(archive);
   if (headerOffset + 30 > view.byteLength || view.getUint32(headerOffset, true) !== LOCAL_HEADER) {
     throw damaged();
   }
@@ -106,10 +145,17 @@ function expand(archive: Uint8Array, view: DataView, entry: DirectoryEntry): Uin
     view.getUint16(headerOffset + 26, true) +
     view.getUint16(headerOffset + 28, true);
   const packed = archive.subarray(start, start + compressedBytes);
-  if (method === STORED && packed.byteLength === expandedBytes) return packed;
-  if (method !== DEFLATED) throw damaged();
+  if (method !== DEFLATED && (method !== STORED || packed.byteLength !== expandedBytes)) {
+    throw damaged();
+  }
+  return packed;
+}
 
-  const expanded = new Uint8Array(expandedBytes);
+function expand(archive: Uint8Array, entry: DirectoryEntry): Uint8Array {
+  const packed = findPacked(archive, entry);
+  if (entry.method === STORED) return packed;
+
+  const expanded = new Uint8Array(entry.expandedBytes);
   let size = 0;
   const inflate = new Inflate((chunk) => {
     // `set` throws once the chunks together are larger than the directory said.
@@ -123,8 +169,34 @@ function expand(archive: Uint8Array, view: DataView, entry: DirectoryEntry): Uin
   } catch (cause) {
     throw damaged(cause);
   }
-  if (size !== expandedBytes) throw damaged();
+  if (size !== entry.expandedBytes) throw damaged();
   return expanded;
+}
+
+async function* expandInPieces(
+  archive: Uint8Array,
+  entry: DirectoryEntry,
+): AsyncGenerator<Uint8Array> {
+  const packed = findPacked(archive, entry);
+  if (entry.method === STORED) {
+    for (let at = 0; at < packed.byteLength; at += PIECE_BYTES) {
+      yield packed.subarray(at, at + PIECE_BYTES);
+    }
+    return;
+  }
+  const inflate = createInflateRaw({ chunkSize: PIECE_BYTES });
+  inflate.end(packed);
+  let size = 0;
+  try {
+    for await (const piece of inflate) {
+      size += piece.byteLength;
+      if (size > entry.expandedBytes) throw new RangeError('more than the directory says');
+      yield piece;
+    }
+  } catch (cause) {
+    throw damaged(cause);
+  }
+  if (size !== entry.expandedBytes) throw damaged();
 }
 
 const damaged = (cause?: unknown) =>

@@ -159,13 +159,29 @@ describe('a row that cannot be read', () => {
     ['a height with a comma', '7.8343,48.0232,"236,46"', 'elevation'],
     ['no longitude', ',48.0232,236.46', 'position'],
     ['a latitude off the globe', '7.8343,480.232,236.46', 'position'],
-  ])('fails as a changed layout and names the station: %s', async (_, values, what) => {
-    const row = `x,de,STATION,1443,Freiburg,2006-11-23,2026-12-31,${values}`;
-    expect(await failWith(HEADER, row)).toMatchObject({
-      data: { reason: 'upstream_changed', station: 'cdc:1443' },
-      message: expect.stringContaining(`the ${what} of cdc:1443 cannot be read.`),
-    });
-  });
+    ['no first day', '7.8343,48.0232,236.46', 'first day of a site', ',2026-12-31'],
+    [
+      'a last day that does not exist',
+      '7.8343,48.0232,236.46',
+      'last day of a site',
+      '2006-11-23,2026-02-30',
+    ],
+    [
+      'a date in German form',
+      '7.8343,48.0232,236.46',
+      'last day of a site',
+      '2006-11-23,31.12.2026',
+    ],
+  ])(
+    'fails as a changed layout and names the station: %s',
+    async (_, values, what, dates = '2006-11-23,2026-12-31') => {
+      const row = `x,de,STATION,1443,Freiburg,${dates},${values}`;
+      expect(await failWith(HEADER, row)).toMatchObject({
+        data: { reason: 'upstream_changed', station: 'cdc:1443' },
+        message: expect.stringContaining(`the ${what} of cdc:1443 cannot be read.`),
+      });
+    },
+  );
 
   it('fails as a changed layout when a column is gone', async () => {
     const error = await failWith(HEADER.replace(',ALTITUDE', ''));

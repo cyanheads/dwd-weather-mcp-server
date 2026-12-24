@@ -6,6 +6,7 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { listSourceStatus } from '@/services/dwd/source-status.js';
 import { findCells } from '@/services/places/cell-map.js';
 import type { GeoPoint } from '@/services/places/geo-point.js';
 import { getPlaceIndex } from '@/services/places/place-index.js';
@@ -167,6 +168,19 @@ describe('an answer that is kept', () => {
     expect(await municipalitiesAt(KIEL)).toEqual([]);
   });
 
+  it.each([
+    ['municipalities', 'places'],
+    ['lakes', 'waters'],
+    ['coasts', 'waters'],
+  ] as const)('counts for its own source: %s for %s', async (layer, source) => {
+    dwd.answer(MAPS, cellsAnswer({}));
+    await findCells(layer, KIEL, startCall().deadline);
+    const dueInAWeek = listSourceStatus().filter(
+      ({ nextUpdateAt }) => nextUpdateAt?.getTime() === Date.now() + 7 * DAY_MS,
+    );
+    expect(dueInAWeek.map((status) => status.source)).toEqual([source]);
+  });
+
   it('stands in for up to 30 days while DWD fails', async () => {
     dwd.answer(MAPS, cellsAnswer({ Gemeinden: [ROW] }), mapFailure(), mapFailure());
     await municipalitiesAt(KIEL);
@@ -206,6 +220,17 @@ describe('a question that DWD does not answer', () => {
     dwd.answer(MAPS, csvAnswer('FID,WARNCELLID', 'Warngebiete_Gemeinden.805314000,805314000'));
     await expect(municipalitiesAt(BONN)).rejects.toMatchObject({
       data: { column: 'NAME', reason: 'upstream_changed' },
+    });
+  });
+
+  it('that takes too long is named by its own source', async () => {
+    dwd.answer(MAPS, never);
+    dwd.answer(BACKUP_MAPS, never);
+    const call = track(findCells('lakes', BONN, startCall().deadline));
+    await pass(120_000);
+    expect(call.error).toMatchObject({
+      data: { reason: 'upstream_timeout', source: 'waters' },
+      message: expect.stringContaining('Coastal and lake warning areas'),
     });
   });
 

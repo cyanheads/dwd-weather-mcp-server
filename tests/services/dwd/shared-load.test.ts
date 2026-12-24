@@ -360,6 +360,27 @@ describe('a kept value', () => {
     expect(dropped.call.value?.value).toBe('again');
   });
 
+  it('makes room when all together are too large, and a value too large alone is served and not kept', async () => {
+    dwd.answer('opendata.dwd.de/a', text('aaaa'), text('aaaa'));
+    dwd.answer('opendata.dwd.de/b', text('bbbb'));
+    dwd.answer('opendata.dwd.de/c', text('cccc'));
+    dwd.answer('opendata.dwd.de/d', text('d'.repeat(11)), text('d'.repeat(11)));
+    const files = sharedFiles({ maxSize: { bytes: 10, sizeOf: (value) => value.length } });
+    const askAll = async (...keys: string[]) => {
+      for (const key of keys) {
+        const { call } = files.ask(key);
+        await pass(0);
+        expect(call.status).toBe('resolved');
+      }
+      return dwd.sent.length;
+    };
+    expect(await askAll('a', 'b', 'a', 'b')).toBe(2);
+    // The first one was used longest ago.
+    expect(await askAll('c', 'b', 'c')).toBe(3);
+    expect(await askAll('a')).toBe(4);
+    expect(await askAll('d', 'd')).toBe(6);
+  });
+
   it('is handed to its refresh, which may give it back as unchanged', async () => {
     const etag = '"5270c-65812a8a1d3c0"';
     dwd.answer(

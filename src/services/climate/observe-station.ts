@@ -6,10 +6,14 @@
 
 import type { Deadline } from '@/services/dwd/deadline.js';
 import { hasReason, isUpstreamFailure, upstreamUnavailable } from '@/services/dwd/dwd-errors.js';
+import { ifReadable } from '@/services/dwd/if-readable.js';
+import { nextTurn } from '@/services/dwd/turns.js';
 import { distanceKm } from '@/services/places/geo-point.js';
-import { roundKm } from '@/services/stations/choose-station.js';
-import type { ChosenClimateStation } from '@/services/stations/climate-station-choice.js';
-import { ifReadable } from '@/services/stations/if-readable.js';
+import {
+  type ChosenClimateStation,
+  type OtherStation,
+  toOtherStation,
+} from '@/services/stations/climate-station-choice.js';
 import { getClimateStations } from '@/services/stations/station-index.js';
 import { describeCoverage, type SeriesCoverage } from './coverage.js';
 import { type DayDefinition, getDayDefinitions } from './day-definitions.js';
@@ -18,16 +22,6 @@ import { findNewestStep, readSeries, type SeriesReading } from './read-series.js
 import { emptyRecord, sliceRecord } from './series-record.js';
 import { currentStep, datesOfSteps, INTERVAL_WORDS, type StepRange, toStep } from './time-steps.js';
 
-/** A station that has what the one used never measured, in the field names of results. */
-export interface NearestStation {
-  distance_km: number;
-  elevation_m: number;
-  first: string;
-  id: string;
-  last: string;
-  name: string;
-}
-
 /** One element that was read. */
 export interface ElementObservation {
   /** Absent when the inventory could not be read. */
@@ -35,8 +29,8 @@ export interface ElementObservation {
   /** Absent for other intervals than days, and when DWD's definitions could not be read. */
   readonly dayDefinitions?: DayDefinition[];
   readonly element: ElementName;
-  /** Only for an element the station never measured. */
-  readonly nearest?: NearestStation;
+  /** Only for an element the station never measured: the nearest station that has it. */
+  readonly nearest?: OtherStation;
   readonly reading: SeriesReading;
 }
 
@@ -83,16 +77,17 @@ export async function observeStation(
 
 async function observeElement(
   element: ElementName,
-  { chosen, interval, now, period }: ObservationRequest,
+  { chosen, elements, interval, now, period }: ObservationRequest,
   deadline: Deadline,
 ): Promise<ElementObservation> {
   const stationId = chosen.choice.station.id;
   const inventory = chosen.inventories.get(element);
   const series = { element, interval, now, period, span: inventory?.get(stationId), stationId };
   const isMeasured = !inventory || series.span !== undefined;
+  const together = elements.filter((name) => chosen.inventories.get(name)?.has(stationId));
   const [reading, dayDefinitions] = await Promise.all([
     isMeasured
-      ? readSeries(series, deadline)
+      ? readSeries({ ...series, together }, deadline)
       : ({ record: emptyRecord(interval), source: 'wfs' } as const),
     interval === 'day' && isMeasured
       ? ifReadable(
@@ -105,6 +100,8 @@ async function observeElement(
       `DWD has no values of ${element} for this period, and its inventory, which tells the reason, could not be read.`,
     );
   }
+  // Hours of a long period are many, and the elements of all calls can come at the same moment.
+  if (interval === 'hour') await nextTurn(deadline);
   const nearest = isMeasured ? undefined : await findNearest(element, chosen, series, deadline);
   return {
     element,
@@ -121,9 +118,9 @@ async function findNearest(
   { choice, inventories }: ChosenClimateStation,
   { interval, period }: { interval: ClimateInterval; period: StepRange },
   deadline: Deadline,
-): Promise<NearestStation | undefined> {
+): Promise<OtherStation | undefined> {
   const stations = await getClimateStations(deadline);
-  let nearest: NearestStation | undefined;
+  let nearest: OtherStation | undefined;
   let nearestKm = Infinity;
   for (const [id, span] of inventories.get(element) ?? []) {
     const station = stations.get(id);
@@ -133,13 +130,7 @@ async function findNearest(
     const km = distanceKm(choice.station.point, station.point);
     if (km >= nearestKm) continue;
     nearestKm = km;
-    nearest = {
-      id,
-      name: station.name,
-      distance_km: roundKm(km),
-      elevation_m: station.elevationM,
-      ...span,
-    };
+    nearest = toOtherStation(station, km, span);
   }
   return nearest;
 }

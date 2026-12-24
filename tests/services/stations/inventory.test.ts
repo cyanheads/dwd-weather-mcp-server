@@ -129,6 +129,18 @@ describe('the inventory of an element', () => {
       message: expect.stringContaining('the inventory has the unknown time "1990-10-01".'),
     });
   });
+
+  it('takes a day that does not exist for a changed layout', async () => {
+    const last = '2026-02-30T00:00:00';
+    dwd.answer(
+      CLIMATE,
+      climateAnswer({ series: [['757', 'P1D_T2M', '1990-10-01T00:00:00', last]] }),
+    );
+    await expect(read('temperature')).rejects.toMatchObject({
+      data: { reason: 'upstream_changed' },
+      message: expect.stringContaining(`the inventory has the unknown time "${last}".`),
+    });
+  });
 });
 
 describe('a copy of the inventory', () => {

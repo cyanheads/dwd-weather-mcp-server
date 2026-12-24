@@ -38,7 +38,8 @@ export interface HourWindow {
 
 /**
  * The window that `start` and `end` mean. A date covers the steps that belong to its day, 01:00 to midnight, and a clock
- * time its own step too. Without `start` the window begins now, without `end` it is 24 hours long.
+ * time its own step too. Without `start` the window begins now. Without `end` it is 24 hours long, or ends with the month
+ * or year that `start` names.
  */
 export function readWindow(
   { end, start }: { end?: DateValue; start?: DateValue },
@@ -47,7 +48,9 @@ export function readWindow(
 ): HourWindow {
   // The step at an instant covers the hour before it, so the hour under way ends at the first step after now.
   const from = start ? firstMoment(start, calendar) : now.getTime() + 1;
-  const to = end ? lastMoment(end, calendar) : from + DAY_MS - 1;
+  const isLong = start?.precision === 'month' || start?.precision === 'year';
+  const last = end ?? (isLong ? start : undefined);
+  const to = last ? lastMoment(last, calendar) : from + DAY_MS - 1;
   return { from: new Date(from), to: new Date(to) };
 }
 

@@ -820,7 +820,7 @@ describe('the days of a result', () => {
     const more = await ask({ ...FREIBURG, days: 11 }, long());
     expect(datesOf(more)).toEqual(datesOf(most));
     expect(more.data.notice).toBe(
-      "days 11 is above this tool's maximum; 10 were returned. 2026-12-24 covers 20 of 24 hours.",
+      "days 11 is above this tool's maximum of 10; 10 were returned. 2026-12-24 covers 20 of 24 hours.",
     );
   });
 
@@ -912,6 +912,15 @@ describe('the hours of a result', () => {
       });
     },
   );
+
+  it('that end before now are refused with the reason, without a window that runs backwards', async () => {
+    const window = { detail: 'hourly', end: '2026-12-24T09:00' } as const;
+    expect(await refusal({ ...FREIBURG, ...window })).toMatchObject({
+      message:
+        'end 2026-12-24T09:00 is before now, where the hours begin when start is left out. The forecast runs from 2026-12-24T05:00:00+01:00 to 2026-12-27T11:00:00+01:00.',
+      reason: 'window_outside_forecast',
+    });
+  });
 });
 
 describe('a place abroad', () => {

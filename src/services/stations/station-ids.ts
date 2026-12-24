@@ -31,6 +31,16 @@ export function stationCode(id: string): string {
   return id.slice(id.indexOf(':') + 1);
 }
 
+/** The number of a climate station as the names of its data files have it, in five digits. */
+export function fileNumber(id: string): string {
+  return stationCode(id).padStart(5, '0');
+}
+
+/** A point's code as its current reports have it, filled up with `_` to five characters. */
+export function reportCode(id: string): string {
+  return stationCode(id).padEnd(5, '_');
+}
+
 /**
  * Reads an id in any case, with or without prefix and padding.
  * @returns `undefined` when the text has the form of neither system

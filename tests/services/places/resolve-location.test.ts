@@ -6,7 +6,7 @@
 
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { ATTRIBUTION } from '@/mcp-server/tools/schemas/attribution.js';
+import { ATTRIBUTION } from '@/services/dwd/attribution.js';
 import { getPlaceIndex } from '@/services/places/place-index.js';
 import {
   type LocationQuery,

@@ -403,6 +403,25 @@ describe('how long a part is kept', () => {
     expect(firstValue(await read(lastOfDecade))).toBe(2);
   });
 
+  it('ends sooner when the parts together take more than 40 MB, which is 80,000 rows', async () => {
+    const dates = ['2019-07-01', '2019-07-02', '2019-07-03'];
+    const rowsOf = (date: string) => Array.from({ length: 30_000 }, () => day(date, 1));
+    const [first = '', second = '', third = ''] = dates;
+    dwd.answer(
+      CLIMATE,
+      ...[first, second, third, first].map((date) => valuesAnswer('P1D_T2M_X', rowsOf(date))),
+    );
+    const ask = (date: string) => read({ from: date, to: date });
+    await ask(first);
+    await ask(second);
+    await ask(first);
+    expect(dwd.sent).toHaveLength(2);
+    await ask(second);
+    await ask(third);
+    await ask(first);
+    expect(dwd.sent).toHaveLength(4);
+  });
+
   it('is until the next update when the period reaches into the current decade', async () => {
     dwd.answer(CLIMATE, answerOf(1, '2020-01-01'), answerOf(2, '2020-01-01'));
     const acrossDecades = { from: '2019-12-31', to: '2020-01-01' };

@@ -31,9 +31,9 @@ import {
 } from '@/services/climate/ranking-parts.js';
 import { findRankingWithdrawals } from '@/services/climate/withdrawals.js';
 import { startDeadline } from '@/services/dwd/deadline.js';
-import { stateNotFound, upstreamChanged } from '@/services/dwd/dwd-errors.js';
-import { findState, type GermanState } from '@/services/places/regions.js';
-import { ifReadable } from '@/services/stations/if-readable.js';
+import { upstreamChanged } from '@/services/dwd/dwd-errors.js';
+import { ifReadable } from '@/services/dwd/if-readable.js';
+import type { GermanState } from '@/services/places/regions.js';
 import { getInventory } from '@/services/stations/inventory.js';
 import { getStateLookup, STATE_UNREAD } from '@/services/stations/state-outlines.js';
 import { getClimateStations } from '@/services/stations/station-index.js';
@@ -42,19 +42,18 @@ import { berlinDate, toBerlinIso } from '@/services/time/berlin-time.js';
 import { addDays, daysBetween } from '@/services/time/calendar-date.js';
 import { datesCovered, parseDateInput, parseDateRange } from '@/services/time/date-input.js';
 import { renderDoubtful } from '../render/climate-blocks.js';
+import { type Column, fact, factList, joinBlocks, renderTable } from '../render/markdown.js';
+import { addNotice, noticeTrailer } from '../render/notice.js';
+import { renderAttribution, renderNextOffset } from '../render/result-blocks.js';
+import { attributionOutput, dataAttribution } from '../schemas/attribution.js';
 import {
-  type Column,
-  fact,
-  factList,
-  inline,
-  joinBlocks,
-  renderTable,
-} from '../render/markdown.js';
-import { renderAttribution } from '../render/result-blocks.js';
-import { ATTRIBUTION, attributionOutput } from '../schemas/attribution.js';
-import { doubtfulCountOutput, doubtfulValueOutput } from '../schemas/climate-output.js';
+  doubtfulCountOutput,
+  doubtfulValueOutput,
+  rankedQualityFields,
+} from '../schemas/climate-output.js';
 import { elementInput } from '../schemas/element-input.js';
 import { applyLimit, limitInput, offsetInput } from '../schemas/limit-input.js';
+import { readState } from '../schemas/state-input.js';
 import { enumText, optionalText } from '../schemas/text-input.js';
 
 const NAME = 'dwd_rank_stations';
@@ -179,18 +178,7 @@ export const rankStations = tool(NAME, {
             station: rankedStation,
             date: z.string().describe('Day, month or year of the value.'),
             value: z.number().describe('The value.'),
-            quality_flag: z
-              .number()
-              .optional()
-              .describe(
-                'DWD quality flag, such as 3 for confirmed; dwd_list_reference with topic quality explains them. Absent when DWD gave none.',
-              ),
-            quality_level: z
-              .number()
-              .optional()
-              .describe(
-                'DWD control level, 1 (formal check only) to 10 (finished). Values up to 1980 reach 5 at best. Absent when DWD gave none.',
-              ),
+            ...rankedQualityFields,
           })
           .describe('One value in the ranking.'),
       )
@@ -228,9 +216,7 @@ export const rankStations = tool(NAME, {
     shown: z.number().optional().describe('Rows on this page.'),
     cap: z.number().optional().describe('The limit this page was served with.'),
   },
-  enrichmentTrailer: {
-    notice: { render: (notice) => `> ${inline(notice)}` },
-  },
+  enrichmentTrailer: noticeTrailer,
 
   errors: [
     {
@@ -265,14 +251,15 @@ export const rankStations = tool(NAME, {
       code: JsonRpcErrorCode.ValidationError,
       when: 'DWD has no daily, monthly or yearly values of the element.',
       recovery:
-        'Choose an interval or period that DWD has for this element; dwd_list_reference with topic elements lists them.',
+        'Choose an interval or period that DWD has for this element. dwd_get_observations serves all of them, and dwd_list_reference with topic elements lists them.',
       thrownBy: 'service',
     },
     {
       reason: 'invalid_date',
       code: JsonRpcErrorCode.ValidationError,
       when: 'A date does not exist or cannot be read, or start is after end.',
-      recovery: 'Send dates as YYYY-MM-DD, YYYY-MM or YYYY, with start on or before end.',
+      recovery:
+        'Correct the date as the message says. Dates are YYYY-MM-DD, YYYY-MM or YYYY; a time such as 2026-07-01T17:00 is German time, and 2026-07-01T15:00Z is UTC.',
       thrownBy: 'service',
     },
     {
@@ -450,7 +437,7 @@ export const rankStations = tool(NAME, {
       latest !== undefined &&
       span !== undefined &&
       span.last > latest;
-    const notice = [
+    addNotice(ctx, [
       limit.notice?.(rows.length),
       isUnpublished
         ? `Values for ${span.last} are not published yet; the latest ${layer} is ${latest}.`
@@ -480,8 +467,7 @@ export const rankStations = tool(NAME, {
       ]
         .filter(({ stationId }) => !state || stateOfStation(stationId) === state)
         .map(({ notice }) => notice),
-    ].filter((sentence) => sentence !== undefined);
-    if (notice.length > 0) ctx.enrich.notice(notice.join(' '));
+    ]);
     if (ranking.total !== undefined) ctx.enrich.total(ranking.total);
     if (hasMore) ctx.enrich({ truncated: true, shown: rows.length, cap: limit.value });
 
@@ -507,7 +493,7 @@ export const rankStations = tool(NAME, {
       computed_at: toBerlinIso(ranking.computedAt),
       ...(end && { complete_down_to: convertValue(end.value, series) }),
       ...(hasMore && { next_offset: offset + rows.length }),
-      attribution: [ATTRIBUTION.data, ...(usesBoundaries ? [ATTRIBUTION.places] : [])],
+      attribution: dataAttribution({ usesBoundaries }),
     };
   },
 
@@ -543,18 +529,12 @@ export const rankStations = tool(NAME, {
             { heading: 'Quality level', show: ({ quality_level }) => quality_level },
           ]),
       renderDoubtful(doubtful, { columns: STATION_COLUMNS, count: result.doubtful_count, unit }),
-      result.next_offset === undefined ? undefined : `**Next offset:** ${result.next_offset}`,
+      renderNextOffset(result.next_offset),
       renderAttribution(result.attribution),
     ]);
     return [{ type: 'text', text }];
   },
 });
-
-function readState(text: string): GermanState {
-  const state = findState(text);
-  if (!state) throw stateNotFound(text);
-  return state;
-}
 
 /** The days from the start of `start` to the end of `end`, when both were sent. */
 function readRange(

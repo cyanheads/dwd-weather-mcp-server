@@ -8,11 +8,15 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ClimateStationRequest } from '@/services/stations/climate-station-choice.js';
 import { never, useFakeDwd } from '../../helpers/fake-dwd.js';
+import { STATION_LIST, stationListAnswer } from '../../helpers/station-list.js';
 import {
+  CATALOGUE,
   CLIMATE,
   type ClimateLists,
+  catalogueAnswer,
   climateAnswer,
   listAsked,
+  PAIRS,
   times,
 } from '../../helpers/station-server.js';
 import { startCall } from '../../helpers/test-deadline.js';
@@ -162,6 +166,24 @@ describe('a requested station', () => {
     expect(block).not.toHaveProperty('distance_km');
     expect(block.alternatives).toEqual([]);
   });
+
+  it.each([
+    ['mosmix:10803', 'mosmix:10803', 'cdc:1443'],
+    [' MOSMIX:q811 ', 'mosmix:Q811', 'cdc:757'],
+    ['q811', 'mosmix:Q811', 'cdc:757'],
+  ])(
+    'is not called the requested one where %j named a forecast point',
+    async (stationId, point, id) => {
+      answer(3);
+      dwd.answer(STATION_LIST, stationListAnswer(PAIRS));
+      if (stationId === 'q811') dwd.answer(CATALOGUE, catalogueAnswer());
+      const block = await blockFor({ ...TEMPERATURE, stationId });
+      expect(block).toMatchObject({
+        chosen_because: `DWD pairs this climate station with the requested forecast point ${point}.`,
+        id,
+      });
+    },
+  );
 
   it('has its distance from the place sent with it', async () => {
     answer(3);

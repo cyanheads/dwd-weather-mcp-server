@@ -60,11 +60,16 @@ export function findGaps(
   series: ClimateSeries,
 ): StepRange[] {
   const { from, to } = slotsIn(period, series);
+  const lacksNights = mayLackNights(series);
   const gaps: StepRange[] = [];
   let next = from;
   for (const step of steps) {
-    if (isNight(step, series)) continue;
-    const slot = slotUpTo(step, series);
+    if (lacksNights && isNight(step, series)) continue;
+    const slot = lacksNights ? slotUpTo(step, series) : step;
+    if (slot === next && slot <= to) {
+      next++;
+      continue;
+    }
     if (slot > to) break;
     if (slot > next) gaps.push({ from: next, to: slot - 1 });
     next = Math.max(next, slot + 1);

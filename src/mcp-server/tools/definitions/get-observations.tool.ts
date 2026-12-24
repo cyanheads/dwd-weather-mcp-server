@@ -7,7 +7,9 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { stagedTableOutput, stageTable } from '@/services/canvas/stage-table.js';
+import { describeAbsentValues } from '@/services/climate/absent-values.js';
 import { SERIES_STATUSES } from '@/services/climate/coverage.js';
+import { hasRemarkOn, REMARK_HEADING } from '@/services/climate/data-remarks.js';
 import {
   findSolarTimeEnd,
   hasDayChanged,
@@ -35,12 +37,7 @@ import {
   findNewestOf,
   observeStation,
 } from '@/services/climate/observe-station.js';
-import {
-  isDoubtful,
-  qualityFlagText,
-  qualityLevelText,
-  TEN_MINUTE_FLAGS_NOTICE,
-} from '@/services/climate/quality.js';
+import { TEN_MINUTE_FLAGS_NOTICE } from '@/services/climate/quality.js';
 import { SERIES_SOURCES } from '@/services/climate/read-series.js';
 import { sliceRecord } from '@/services/climate/series-record.js';
 import {
@@ -49,19 +46,20 @@ import {
   datesOfSteps,
   INTERVAL_WORDS,
   isClockTime,
+  noValueBetween,
   type StepRange,
   stepsCovered,
   stepText,
 } from '@/services/climate/time-steps.js';
-import { findStationWithdrawals } from '@/services/climate/withdrawals.js';
 import { startDeadline } from '@/services/dwd/deadline.js';
-import { invalidDate, locationMissing } from '@/services/dwd/dwd-errors.js';
+import { locationMissing } from '@/services/dwd/dwd-errors.js';
+import { ifReadable } from '@/services/dwd/if-readable.js';
+import { nextTurn } from '@/services/dwd/turns.js';
 import { resolvePoint } from '@/services/places/resolve-location.js';
 import {
   chooseClimateStation,
   describeChoice,
 } from '@/services/stations/climate-station-choice.js';
-import { ifReadable } from '@/services/stations/if-readable.js';
 import { findRelocations } from '@/services/stations/relocations.js';
 import { type DateValue, datesCovered, parseDateRange } from '@/services/time/date-input.js';
 import {
@@ -78,8 +76,14 @@ import {
   joinBlocks,
   renderTable,
 } from '../render/markdown.js';
-import { renderAttribution, renderResolved, renderStagedTable } from '../render/result-blocks.js';
-import { ATTRIBUTION, attributionOutput } from '../schemas/attribution.js';
+import { addNotice, noticeTrailer } from '../render/notice.js';
+import {
+  renderAttribution,
+  renderNextOffset,
+  renderResolved,
+  renderStagedTable,
+} from '../render/result-blocks.js';
+import { attributionOutput, dataAttribution } from '../schemas/attribution.js';
 import {
   coverageOutput,
   dayDefinitionsOutput,
@@ -90,6 +94,7 @@ import {
 import { elementInput } from '../schemas/element-input.js';
 import { applyLimit, limitInput, offsetInput } from '../schemas/limit-input.js';
 import { locationInput, readLocation, stationIdInput } from '../schemas/location-input.js';
+import { QUALITY_CHOICES, shownQuality } from '../schemas/quality.js';
 import { resolvedOutput } from '../schemas/resolved-output.js';
 import { enumText, optionalText } from '../schemas/text-input.js';
 
@@ -109,7 +114,6 @@ const DEFAULT_STEPS: Record<ClimateInterval, number> = {
 const MOST_TEN_MINUTES = (31 * 24 + 1) * 6;
 
 const ORDERS = ['oldest_first', 'newest_first'] as const;
-const QUALITY_CHOICES = ['doubtful', 'all'] as const;
 
 /** `not_checked` stands for a record without its inventory, which alone tells why values are missing. */
 const STATUSES = [...SERIES_STATUSES, 'not_checked'] as const;
@@ -266,9 +270,7 @@ export const getObservations = tool(NAME, {
     shown: z.number().optional().describe('Rows on this page.'),
     cap: z.number().optional().describe('The limit this page was served with.'),
   },
-  enrichmentTrailer: {
-    notice: { render: (notice) => `> ${inline(notice)}` },
-  },
+  enrichmentTrailer: noticeTrailer,
 
   errors: [
     {
@@ -354,14 +356,15 @@ export const getObservations = tool(NAME, {
       code: JsonRpcErrorCode.ValidationError,
       when: 'DWD has no values of an element for the interval.',
       recovery:
-        'Choose an interval or period that DWD has for this element; dwd_list_reference with topic elements lists them.',
+        'Choose an interval or period that DWD has for this element. dwd_get_observations serves all of them, and dwd_list_reference with topic elements lists them.',
       thrownBy: 'service',
     },
     {
       reason: 'invalid_date',
       code: JsonRpcErrorCode.ValidationError,
       when: 'start or end is no date that exists, start is after end, or no value ends between them.',
-      recovery: 'Send dates as YYYY-MM-DD, YYYY-MM or YYYY, with start on or before end.',
+      recovery:
+        'Correct the date as the message says. Dates are YYYY-MM-DD, YYYY-MM or YYYY; a time such as 2026-07-01T17:00 is German time, and 2026-07-01T15:00Z is UTC.',
       thrownBy: 'service',
     },
     {
@@ -462,6 +465,7 @@ export const getObservations = tool(NAME, {
       preliminaryFrom: reading.preliminaryFrom,
       record: sliceRecord(reading.record, period),
     }));
+    if (interval === 'hour') await nextTurn();
     const steps = unionOfSteps(records);
     const pageSteps =
       order === 'oldest_first'
@@ -488,7 +492,7 @@ export const getObservations = tool(NAME, {
     const nextOffset = offset + rows.length;
     const hasMore = rows.length > 0 && nextOffset < steps.length;
 
-    const notices = [
+    addNotice(ctx, [
       ...(place?.notices ?? []),
       limit.notice?.(rows.length),
       offset > 0 && offset >= steps.length
@@ -499,6 +503,11 @@ export const getObservations = tool(NAME, {
       observed.some(({ dayDefinitions }) => dayDefinitions && hasDayChanged(dayDefinitions))
         ? 'What counts as a day changed within this period; see day_definitions.'
         : undefined,
+      ...observed.map(({ dayDefinitions = [], element }) =>
+        dayDefinitions.some((definition) => hasRemarkOn(definition, dates))
+          ? `DWD has a remark on the ${element} of this station that may concern this period; it follows "${REMARK_HEADING}" in day_definitions.`
+          : undefined,
+      ),
       ...observed.map(({ element }) => meanOfExtremesNotice(element, interval)),
       interval === '10min' ? TEN_MINUTE_FLAGS_NOTICE : undefined,
       observed.some(({ reading }) => interval === 'hour' && reading.source === 'files')
@@ -508,12 +517,11 @@ export const getObservations = tool(NAME, {
       solarTimeEnd == null
         ? undefined
         : `Hours of sunshine up to ${solarTimeEnd} are stamped in true solar time, 25 to 60 minutes ahead of UTC.`,
-      ...findStationWithdrawals(station.id, dates.last).map(({ notice }) => notice),
       ...describeUnread(observations, interval),
       ...lost,
       staged && !staged.isStaged ? staged.notice : undefined,
-    ].filter((sentence) => sentence !== undefined);
-    if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
+      ...describeAbsentValues({ ...dates, elements, interval, place, stationId: station.id }),
+    ]);
     ctx.enrich.total(steps.length);
     if (hasMore) ctx.enrich({ truncated: true, shown: rows.length, cap: limit.value });
 
@@ -533,13 +541,7 @@ export const getObservations = tool(NAME, {
       relocations,
       ...(staged?.isStaged && { table: staged.table }),
       ...(hasMore && { next_offset: nextOffset }),
-      attribution: [
-        ...new Set([
-          ATTRIBUTION.data,
-          ...(usesBoundaries ? [ATTRIBUTION.places] : []),
-          ...(place?.attribution ?? []),
-        ]),
-      ],
+      attribution: dataAttribution({ place, usesBoundaries }),
     };
   },
 
@@ -559,7 +561,7 @@ export const getObservations = tool(NAME, {
       ...elements.map(renderElement),
       '### Values',
       result.rows.length === 0 ? 'No value on this page.' : renderRows(result.rows, elements),
-      next_offset === undefined ? undefined : `**Next offset:** ${next_offset}`,
+      renderNextOffset(next_offset),
       renderRelocations(result.relocations),
       table && renderStagedTable(table),
       renderAttribution(result.attribution),
@@ -585,9 +587,7 @@ function toAskedPeriod(
     ? stepsCovered(end, interval).to
     : Math.max(currentStep(now, interval), from ?? -Infinity);
   const period = { from: from ?? to - DEFAULT_STEPS[interval] + 1, to };
-  if (countSteps(period) === 0) {
-    throw invalidDate(`No ${INTERVAL_WORDS[interval]} value ends between start and end.`);
-  }
+  if (countSteps(period) === 0 && isClockTime(interval)) throw noValueBetween(interval);
   return period;
 }
 
@@ -637,12 +637,9 @@ function toRow(
   shown: (typeof QUALITY_CHOICES)[number],
 ): ObservationRow {
   const quality: NonNullable<ObservationRow['quality']> = {};
-  for (const [element, { flag, level }] of values) {
-    if (shown === 'doubtful' ? !isDoubtful(flag) : (flag ?? level) === undefined) continue;
-    quality[element] = {
-      ...(flag !== undefined && { flag, flag_text: qualityFlagText(flag) }),
-      ...(level !== undefined && { level, level_text: qualityLevelText(level) }),
-    };
+  for (const [element, value] of values) {
+    const rating = shownQuality(value, shown);
+    if (rating) quality[element] = rating;
   }
   return {
     time: stepText(step, interval),

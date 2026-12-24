@@ -6,7 +6,7 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { markdown } from '@cyanheads/mcp-ts-core/utils';
+import { ATTRIBUTION } from '@/services/dwd/attribution.js';
 import { startDeadline } from '@/services/dwd/deadline.js';
 import { locationMissing } from '@/services/dwd/dwd-errors.js';
 import {
@@ -23,9 +23,10 @@ import {
 } from '@/services/outlook/outlook-texts.js';
 import { resolveState } from '@/services/places/resolve-location.js';
 import { toBerlinIso } from '@/services/time/berlin-time.js';
-import { fact, factList, inline, joinBlocks, tableCell } from '../render/markdown.js';
+import { codeBlock, fact, factList, inline, joinBlocks } from '../render/markdown.js';
+import { addNotice, noticeTrailer } from '../render/notice.js';
 import { renderAttribution, renderResolved } from '../render/result-blocks.js';
-import { ATTRIBUTION, attributionOutput } from '../schemas/attribution.js';
+import { attributionOutput } from '../schemas/attribution.js';
 import { locationInput, readLocation } from '../schemas/location-input.js';
 import { resolvedOutput } from '../schemas/resolved-output.js';
 import { enumText } from '../schemas/text-input.js';
@@ -124,9 +125,7 @@ export const getOutlook = tool(NAME, {
   enrichment: {
     notice: z.string().optional().describe('What to know about this result.'),
   },
-  enrichmentTrailer: {
-    notice: { render: (notice) => `> ${inline(notice)}` },
-  },
+  enrichmentTrailer: noticeTrailer,
 
   errors: [
     {
@@ -230,8 +229,7 @@ export const getOutlook = tool(NAME, {
       }
       const outlook = await readBulletin(scope, language, deadline);
       const chosen = chooseSections(scope, sections);
-      const notice = noticesOn([outlook], { chosen, scope });
-      if (notice.length > 0) ctx.enrich.notice(notice.join(' '));
+      addNotice(ctx, noticesOn([outlook], { chosen, scope }));
       return { outlooks: [toRow(outlook, chosen)], attribution: [ATTRIBUTION.texts] };
     }
 
@@ -240,15 +238,14 @@ export const getOutlook = tool(NAME, {
     const { attribution, notices, resolved, state } = await resolveState(location, deadline);
     const { outlooks, unread } = await readStateOutlooks(state, deadline);
     const chosen = chooseSections(scope, sections);
-    const notice = [
+    addNotice(ctx, [
       ...notices,
       ...noticesOn(outlooks, { chosen, scope }),
       ...unread.map(
         (region) =>
           `DWD's outlook for ${region} could not be read just now, so only the other half of ${state.name} is here.`,
       ),
-    ];
-    if (notice.length > 0) ctx.enrich.notice(notice.join(' '));
+    ]);
     return {
       resolved,
       outlooks: outlooks.map((outlook) => toRow(outlook, chosen)),
@@ -356,7 +353,7 @@ const toSectionRow = ({
 
 function renderOutlook(row: OutlookRow): string {
   return joinBlocks([
-    `### ${tableCell(row.region)}`,
+    `### ${inline(row.region)}`,
     factList([
       row.office === undefined ? undefined : fact('Office', row.office),
       fact('Issued', row.issued_at),
@@ -373,13 +370,13 @@ function renderOutlook(row: OutlookRow): string {
 
 function renderSection({ from, id, source_id, text, title, to }: OutlookRow['sections'][number]) {
   return joinBlocks([
-    `#### ${tableCell(title)}`,
+    `#### ${inline(title)}`,
     factList([
       fact('Section', id),
       fact("DWD's id", source_id),
       from === undefined ? undefined : fact('From', from),
       to === undefined ? undefined : fact('To', to),
     ]),
-    markdown().codeBlock(text).build().trimEnd(),
+    codeBlock(text),
   ]);
 }

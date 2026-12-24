@@ -4,7 +4,8 @@
  * @module services/climate/time-steps
  */
 
-import { upstreamChanged } from '@/services/dwd/dwd-errors.js';
+import type { McpError } from '@cyanheads/mcp-ts-core/errors';
+import { invalidDate, upstreamChanged } from '@/services/dwd/dwd-errors.js';
 import { firstDay, lastDay } from '@/services/stations/inventory.js';
 import { type DateValue, datesCovered, instantsCovered } from '@/services/time/date-input.js';
 import type { ClimateInterval } from './elements.js';
@@ -23,6 +24,12 @@ export const INTERVAL_WORDS: Record<ClimateInterval, string> = {
   month: 'monthly',
   year: 'yearly',
 };
+
+/** When the values of an interval end. Any other interval has a value for every date. */
+const VALUES_END = {
+  '10min': 'every ten minutes, on the hour and at 10, 20, 30, 40 and 50 minutes past',
+  hour: 'on the full hour',
+} as const;
 
 const HOUR_MS = 3_600_000;
 
@@ -141,6 +148,13 @@ export function datesOfSteps(
 /** The day, month or year that holds a date, `YYYY-MM-DD`. */
 export function dateToStep(date: string, interval: 'day' | 'month' | 'year'): number {
   return toStep(interval === 'year' ? date.slice(0, 4) : date, interval);
+}
+
+/** The error for a period of minutes in which no value ends. */
+export function noValueBetween(interval: '10min' | 'hour'): McpError {
+  return invalidDate(
+    `No ${INTERVAL_WORDS[interval]} value ends between start and end. They end ${VALUES_END[interval]}.`,
+  );
 }
 
 export function countSteps({ from, to }: StepRange): number {

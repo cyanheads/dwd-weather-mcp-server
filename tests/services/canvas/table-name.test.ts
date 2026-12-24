@@ -95,7 +95,7 @@ describe('a text for a caller', () => {
   });
 
   it('is not cut before the names in it are taken out', () => {
-    // The cut at 500 characters goes through the name, which would leave most of it.
+    // The name stands across the cut at 500 characters.
     const thrown = validationError(`${'x'.repeat(480)} ${OTHER}`, { reason: 'invalid_sql' });
     const { message } = toSqlError(thrown, 'SELECT 1') as McpError;
     expect(message).toBe(`${'x'.repeat(480)} (another table)`);

@@ -10,9 +10,9 @@ import {
   renderResolved,
   renderStagedTable,
 } from '@/mcp-server/tools/render/result-blocks.js';
-import { ATTRIBUTION } from '@/mcp-server/tools/schemas/attribution.js';
 import { resolvedOutput } from '@/mcp-server/tools/schemas/resolved-output.js';
 import { stagedTableOutput } from '@/services/canvas/stage-table.js';
+import { ATTRIBUTION } from '@/services/dwd/attribution.js';
 import { type ReadBlock, readMarkdown } from '../../helpers/read-markdown.js';
 
 function read(markdown: string): ReadBlock[] {

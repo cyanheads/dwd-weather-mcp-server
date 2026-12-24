@@ -8,9 +8,9 @@ import { z } from '@cyanheads/mcp-ts-core';
 import type { Deadline } from '@/services/dwd/deadline.js';
 import { type DwdRequest, type FileFacts, fetchDwdIfChanged } from '@/services/dwd/dwd-client.js';
 import { upstreamChanged } from '@/services/dwd/dwd-errors.js';
+import { ifReadable } from '@/services/dwd/if-readable.js';
 import { freshFor, SharedLoad } from '@/services/dwd/shared-load.js';
 import { GERMANY, type GermanState } from '@/services/places/regions.js';
-import { ifReadable } from '@/services/stations/if-readable.js';
 
 export const OUTLOOK_SCOPES = [
   'state',

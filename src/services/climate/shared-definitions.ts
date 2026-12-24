@@ -12,6 +12,7 @@ import {
   type DayDefinition,
   DEFINITION_COLUMNS,
   DEFINITION_LAYER,
+  isSolarTime,
   toDefinition,
 } from './day-definitions.js';
 import { type ClimateSeries, type ElementName, getClimateLayer } from './elements.js';
@@ -103,7 +104,7 @@ export async function findSolarTimeStations(
 ): Promise<{ last: string; stationIds: string[] } | null> {
   const series = { element: 'sunshine', interval: 'hour' } as const;
   const rows = await fetchDefinitions(series, stationIds, period, deadline);
-  const solar = rows.filter(({ definition }) => definition.text.includes('WOZ'));
+  const solar = rows.filter(({ definition }) => isSolarTime(definition));
   const last = solar
     .map(({ definition }) => definition.to)
     .sort()

@@ -1,6 +1,5 @@
 /**
- * @fileoverview Queries that keep the engine busy: the time limit, cancelling, the two turns, and the largest table
- * there may be. The clock of the limit is moved by hand while the engine works in real time, so no test waits 20 seconds.
+ * @fileoverview The time limit of a query, cancelling, the two turns, and the largest table there may be. The clock of the limit is moved by hand while the engine works in real time, so no test waits 20 seconds.
  * @module tests/integration/sql-queries.int.test
  */
 

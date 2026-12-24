@@ -7,16 +7,16 @@
 import type { Deadline } from '@/services/dwd/deadline.js';
 import { fetchDwd, fetchDwdDirectory } from '@/services/dwd/dwd-client.js';
 import { upstreamChanged } from '@/services/dwd/dwd-errors.js';
+import { ifReadable } from '@/services/dwd/if-readable.js';
 import { SharedLoad } from '@/services/dwd/shared-load.js';
 import {
   distanceKm,
   type GeoPoint,
   parseDegreesMinutesPoint,
 } from '@/services/places/geo-point.js';
-import { ifReadable } from './if-readable.js';
 import { DAILY_LIST } from './index-lifetimes.js';
 import { readElevation, readPosition } from './site-values.js';
-import { forecastPointId, stationCode } from './station-ids.js';
+import { forecastPointId, reportCode } from './station-ids.js';
 import { getSynopticStations, type SynopticStation } from './synoptic-stations.js';
 
 export interface ForecastPoint {
@@ -123,5 +123,5 @@ export async function getReportPointIds(deadline: Deadline): Promise<ReadonlySet
 
 /** Path of a point's current reports on `opendata.dwd.de`. */
 export function reportFilePath(forecastId: string): string {
-  return `/weather/weather_reports/poi/${stationCode(forecastId).padEnd(5, '_')}-BEOB.csv`;
+  return `/weather/weather_reports/poi/${reportCode(forecastId)}-BEOB.csv`;
 }

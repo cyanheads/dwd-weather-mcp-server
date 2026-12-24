@@ -1,7 +1,7 @@
 /**
  * @fileoverview The clock of one tool call: how long the call and a single request may take, and
  * the caller's cancellation. It is passed to every function that can reach DWD.
- * @module src/services/dwd/deadline
+ * @module services/dwd/deadline
  */
 
 import type { Context } from '@cyanheads/mcp-ts-core';

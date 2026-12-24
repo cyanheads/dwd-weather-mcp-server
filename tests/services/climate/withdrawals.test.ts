@@ -31,13 +31,13 @@ describe('the withdrawal at Lingen', () => {
 
   it('has the texts of the design', () => {
     expect(WITHDRAWALS[0]).toMatchObject({
-      notice: `DWD withdrew the 42.6 °C reported at Lingen on 2019-07-25 and that station's data from 2017 on, so it is not in this record: ${ANNOUNCEMENT}`,
+      notice: `DWD withdrew the 42.6 °C reported at Lingen (cdc:3023) on 2019-07-25 and that station's data from 2017 on, because plants east of the site had made it read too high, so it is not in this record. dwd_list_reference with topic quality has the details. DWD's announcement: ${ANNOUNCEMENT}`,
       reason:
         'Parallel measurements showed that the site read too high in some weather, because vegetation east of it had grown and blocked the air flow.',
       replacedBy: '41.2 °C at Duisburg-Baerl and Tönisvorst on the same day',
     });
-    expect(WITHDRAWALS[0]?.stillFoundIn).toMatch(
-      /^10minutenwerte_extrema_temp_03023_20100101_20191231_hist\.zip .*10-minute archive, at 15:00 UTC$/,
+    expect(WITHDRAWALS[0]?.stillFoundIn).toBe(
+      'DWD’s 10-minute archive: 10minutenwerte_extrema_temp_03023_20100101_20191231_hist.zip (42.6 °C at 15:00 UTC) and 10minutenwerte_TU_03023_20100101_20191231_hist.zip (42.0 °C at 14:50 UTC)',
     );
   });
 });

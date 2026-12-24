@@ -10,6 +10,8 @@ import { SharedLoad } from '@/services/dwd/shared-load.js';
 import { allOf, equals, fetchRows } from '@/services/dwd/wfs.js';
 import { CLIMATE_INDEX } from '@/services/stations/index-lifetimes.js';
 import { stationCode } from '@/services/stations/station-ids.js';
+import { isCalendarDate } from '@/services/time/calendar-date.js';
+import { REMARK_HEADING } from './data-remarks.js';
 import { type ElementName, getClimateLayer } from './elements.js';
 
 /** One definition, in the field names of results. Dates are `YYYY-MM-DD`, both included. */
@@ -92,16 +94,19 @@ export const DEFINITION_COLUMNS = [
 ] as const;
 export const DEFINITION_LAYER = 'CDC:WMDR_REPORT_DATAGENERATION_I18N';
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
+/** The one kind of markup in these texts. */
+const LINK = /<a href="([^"]+)">([^<]*)<\/a>/g;
 
-/** @throws McpError `upstream_changed` when a date has another form */
+/** @throws McpError `upstream_changed` for a date in another form or one that does not exist */
 export function toDefinition(
   row: Record<(typeof DEFINITION_COLUMNS)[number], string>,
 ): DayDefinition {
   for (const date of [row.VALID_PERIOD_BEGIN, row.VALID_PERIOD_END]) {
-    if (!DATE.test(date)) throw upstreamChanged(`a definition has the date "${date}".`);
+    if (!isCalendarDate(date)) throw upstreamChanged(`a definition has the date "${date}".`);
   }
-  const parts = row.ADDITIONAL_INFO.split(HEADINGS).map((part) => part.replace(/\s+/g, ' ').trim());
+  const parts = row.ADDITIONAL_INFO.replace(LINK, ' $2 ($1)')
+    .split(HEADINGS)
+    .map((part) => part.replace(/\s+/g, ' ').trim());
   const [, hours = '', remark, reference] = parts;
   const covers = COVERS.get(hours);
   const lines = [
@@ -109,7 +114,7 @@ export function toDefinition(
     // Without the headings the text is a single part.
     parts[0],
     hours,
-    remark && `Considerations: ${remark}`,
+    remark && `${REMARK_HEADING} ${remark}`,
     reference && `References: ${reference}`,
   ];
   return {
@@ -159,8 +164,13 @@ export async function getDayDefinitions(
 }
 
 /**
- * The last date of a period on which a station's hours of sunshine are stamped in true solar time (`WOZ`), as those of
- * older instruments are, and not in UTC. True solar time is 25 to 60 minutes ahead of UTC in Germany.
+ * Whether a definition of hours of sunshine says that they are stamped in true solar time (`WOZ`), as those of older
+ * instruments are, and not in UTC. True solar time is 25 to 60 minutes ahead of UTC in Germany.
+ */
+export const isSolarTime = ({ text }: DayDefinition): boolean => text.includes('WOZ');
+
+/**
+ * The last date of a period on which a station's hours of sunshine are stamped in true solar time.
  * @returns `null` when all of the period is in UTC
  */
 export async function findSolarTimeEnd(
@@ -171,7 +181,7 @@ export async function findSolarTimeEnd(
   const { property } = getClimateLayer('sunshine', 'hour');
   const { value } = await definitions.get(`${stationCode(stationId)} ${property}`, deadline);
   const latest = value.findLast(
-    ({ from, text, to }) => text.includes('WOZ') && from <= last && to >= first,
+    (definition) => isSolarTime(definition) && definition.from <= last && definition.to >= first,
   );
   if (!latest) return null;
   return latest.to > last ? last : latest.to;

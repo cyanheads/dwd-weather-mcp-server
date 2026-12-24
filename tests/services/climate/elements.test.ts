@@ -185,7 +185,7 @@ describe('getClimateLayer', () => {
         interval,
         reason: 'element_not_in_interval',
         recovery: {
-          hint: 'Choose an interval or period that DWD has for this element; dwd_list_reference with topic elements lists them.',
+          hint: 'Choose an interval or period that DWD has for this element. dwd_get_observations serves all of them, and dwd_list_reference with topic elements lists them.',
         },
       },
       message: `DWD has no ${interval} values of ${name}. Intervals it has: ${available.join(', ')}.`,

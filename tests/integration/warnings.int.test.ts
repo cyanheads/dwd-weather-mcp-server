@@ -1,6 +1,5 @@
 /**
- * @fileoverview The work of reading large warnings: it grows in step with the text and with the number of areas. The
- * documents come from outside, and a storm over all of Germany makes them largest when they are needed most.
+ * @fileoverview The work of reading large warnings: it grows in step with the text and with the number of areas.
  * @module tests/integration/warnings.int.test
  */
 

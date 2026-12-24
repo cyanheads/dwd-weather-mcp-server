@@ -4,7 +4,7 @@
  * @module services/warnings/warning-match
  */
 
-import type { WarningCell } from '@/services/places/resolve-location.js';
+import type { WarningCell } from '@/services/places/place-index.js';
 import type { CapArea, CapWarning } from './cap-parser.js';
 import {
   type Hazard,

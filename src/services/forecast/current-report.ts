@@ -19,7 +19,7 @@ import {
   getReportPointIds,
   reportFilePath,
 } from '@/services/stations/forecast-points.js';
-import { stationCode } from '@/services/stations/station-ids.js';
+import { reportCode } from '@/services/stations/station-ids.js';
 import { leaveOutAbsent } from './row-values.js';
 import { type Conditions, reportConditions } from './weather-codes.js';
 
@@ -79,8 +79,7 @@ const NAMES = [DATE, TIME, ...Object.values(COLUMNS).map(([name]) => name)] as c
 /** Three rows come before the reports: the header, the units with the station's code, and the names in German. */
 function parseReports(id: string, text: string): StationReport | undefined {
   const [units, , ...rows] = readDelimited(text, ';', NAMES);
-  // Codes are filled up with `_` to five characters, as in the names of the files.
-  const code = stationCode(id).padEnd(5, '_');
+  const code = reportCode(id);
   if (units?.[DATE] !== code) {
     throw upstreamChanged(`the report is from ${units?.[DATE]}, not from ${code}.`);
   }
@@ -208,10 +207,9 @@ export async function findCurrentReport(
     let candidates = points.filter(({ id }) => reporting.has(id));
     for (let tried = 0; tried < MOST_STATIONS_TRIED; tried++) {
       const choice = chooseStation(place, candidates, REPORT_POINT_RULES);
-      const farthestKm = Math.min(
-        FARTHEST_KM,
-        nearest ? nearest.distanceKm + MOST_KM_FARTHER : FARTHEST_KM,
-      );
+      const farthestKm = nearest
+        ? Math.min(FARTHEST_KM, nearest.distanceKm + MOST_KM_FARTHER)
+        : FARTHEST_KM;
       if (!choice || choice.distanceKm > farthestKm) break;
       const { distanceKm, station } = choice;
       const report = await getReport(station.id, deadline);

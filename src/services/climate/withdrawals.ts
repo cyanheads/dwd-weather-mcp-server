@@ -5,33 +5,32 @@
  */
 
 import type { ElementName } from './elements.js';
+import type { MissingRecord } from './missing-records.js';
 
-export interface Withdrawal {
+/** A record that DWD's data lacks because DWD took it out. */
+export interface Withdrawal extends MissingRecord {
   /** Date of DWD's announcement. */
   announced: string;
-  element: ElementName;
-  /** The sentence added to results. */
-  notice: string;
   reason: string;
   /** The station's data of every element is gone from this date on. */
   removedFrom: string;
   /** What holds instead of the withdrawn value. */
   replacedBy: string;
-  stationId: string;
   stationName: string;
   /** Where DWD's servers still hold the value. */
   stillFoundIn: string;
   unit: string;
   url: string;
   value: number;
-  valueDate: string;
 }
 
 export const WITHDRAWALS: readonly Withdrawal[] = [
   {
     stationId: 'cdc:3023',
     stationName: 'Lingen',
+    point: { latitude: 52.5181, longitude: 7.3081 },
     element: 'temperature_max',
+    order: 'highest',
     value: 42.6,
     unit: '°C',
     valueDate: '2019-07-25',
@@ -41,10 +40,10 @@ export const WITHDRAWALS: readonly Withdrawal[] = [
       'Parallel measurements showed that the site read too high in some weather, because vegetation east of it had grown and blocked the air flow.',
     replacedBy: '41.2 °C at Duisburg-Baerl and Tönisvorst on the same day',
     stillFoundIn:
-      '10minutenwerte_extrema_temp_03023_20100101_20191231_hist.zip in DWD’s 10-minute archive, at 15:00 UTC',
+      'DWD’s 10-minute archive: 10minutenwerte_extrema_temp_03023_20100101_20191231_hist.zip (42.6 °C at 15:00 UTC) and 10minutenwerte_TU_03023_20100101_20191231_hist.zip (42.0 °C at 14:50 UTC)',
     url: 'https://www.dwd.de/DE/presse/pressemitteilungen/DE/2020/20201217_annulierung_lingen_news.html',
     notice:
-      "DWD withdrew the 42.6 °C reported at Lingen on 2019-07-25 and that station's data from 2017 on, so it is not in this record: https://www.dwd.de/DE/presse/pressemitteilungen/DE/2020/20201217_annulierung_lingen_news.html",
+      "DWD withdrew the 42.6 °C reported at Lingen (cdc:3023) on 2019-07-25 and that station's data from 2017 on, because plants east of the site had made it read too high, so it is not in this record. dwd_list_reference with topic quality has the details. DWD's announcement: https://www.dwd.de/DE/presse/pressemitteilungen/DE/2020/20201217_annulierung_lingen_news.html",
   },
 ];
 

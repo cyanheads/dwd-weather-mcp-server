@@ -4,7 +4,6 @@
  * @module services/reference/reference-topics
  */
 
-import { ATTRIBUTION } from '@/mcp-server/tools/schemas/attribution.js';
 import { CLIMATE_ELEMENTS, CLIMATE_INTERVALS } from '@/services/climate/elements.js';
 import {
   DOUBTFUL_FLAGS,
@@ -14,6 +13,7 @@ import {
   UNEXPLAINED_CODE,
 } from '@/services/climate/quality.js';
 import { WITHDRAWALS } from '@/services/climate/withdrawals.js';
+import { ATTRIBUTION } from '@/services/dwd/attribution.js';
 import {
   FORECAST_CODES,
   forecastConditions,
@@ -270,9 +270,7 @@ function listWarningEvents(): Row[] {
 
 const COLUMN_NAMES = new Map(REGIONAL_COLUMNS.map(({ header, name }) => [header, name]));
 
-const STATES_BY_CODE = new Map(GERMAN_STATES.map((state) => [state.code, state]));
-
-const WATER_AREAS: Record<WaterArea['kind'], string> = {
+const WATER_DESCRIPTIONS: Record<WaterArea['kind'], string> = {
   coast: 'Coast with warnings of its own.',
   lake: 'Lake with warnings of its own.',
   sea: 'Area of the open sea.',
@@ -308,7 +306,7 @@ function listRegions(): Row[] {
       entry: {
         code: name,
         name: nameEn,
-        description: WATER_AREAS[kind],
+        description: WATER_DESCRIPTIONS[kind],
         ...withDetails({ kind, located_in: state }),
       },
       spellings: [...spellings, ...namesOfState(state)],
@@ -335,7 +333,7 @@ function listRegions(): Row[] {
 }
 
 function namesOfState(code: StateCode | undefined): string[] {
-  const state = code && STATES_BY_CODE.get(code);
+  const state = code && findState(code);
   return state ? [state.name, state.nameEn] : [];
 }
 

@@ -27,6 +27,9 @@ beforeAll(async () => {
 });
 afterAll(() => sql.stop());
 
+const fields = (count: number) =>
+  Array.from({ length: count }, (_, index) => `f${100_000_000 + index}: 1`).join();
+
 /** The canvas itself, with a note of how many bytes each of its answers brings into the server. */
 async function watchedCanvas() {
   const canvas = await requireSqlTables().tables.open(sql.context());
@@ -55,6 +58,28 @@ describe('readRows', () => {
     expect((await failureOf(work)).reason).toBe('result_too_large');
     expect(bytes.length).toBeGreaterThan(0);
     expect(Math.max(...bytes)).toBeLessThan(10_000);
+  });
+
+  it.each([
+    ['one column', (count: number) => `{${fields(count)}} AS a`],
+    [
+      'several columns together',
+      (count: number) => `{${fields(count / 2)}} AS a, [{${fields(count / 2)}}] AS b`,
+    ],
+  ])('reads types up to 4,000 characters, in %s', async (_, columns) => {
+    const { bytes, canvas } = await watchedCanvas();
+    // Each field takes 20 characters: `f100000000 INTEGER, `.
+    const { rows } = await readRows(canvas, `SELECT ${columns(190)}`, 1, signal);
+    expect(rows).toHaveLength(1);
+    const answers = bytes.length;
+    const work = readRows(canvas, `SELECT ${columns(202)}`, 1, signal);
+    expect(await failureOf(work)).toMatchObject({
+      message:
+        'The lists and records in the result have more fields than can be returned. Take out the ones you need, as in x.name.',
+      reason: 'result_too_large',
+    });
+    // Only what the columns are was asked for.
+    expect(bytes).toHaveLength(answers + 1);
   });
 
   it('reads one row more than it gives, and none of its values', async () => {

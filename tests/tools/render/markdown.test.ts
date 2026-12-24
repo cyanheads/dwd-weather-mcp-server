@@ -13,7 +13,6 @@ import {
   joinBlocks,
   renderTable,
   type Scalar,
-  tableCell,
 } from '@/mcp-server/tools/render/markdown.js';
 import { readMarkdown } from '../../helpers/read-markdown.js';
 
@@ -78,6 +77,7 @@ const MULTI_LINE = [
   'a|b\n--|--',
   'one  \ntwo',
   'one\\\ntwo',
+  'one\r\ntwo\rthree',
 ];
 
 /** 400 short texts made mostly of characters that mean something in Markdown. The seed keeps them the same. */
@@ -121,37 +121,36 @@ const tableWith = (text: string) => [
   },
 ];
 
-describe('a text in a list of facts', () => {
-  const texts = [...ONE_LINE, ...MULTI_LINE, ...RANDOM];
+const texts = [...ONE_LINE, ...MULTI_LINE, ...RANDOM];
 
-  it('reads back as it was', () => {
+describe('a text in a list of facts', () => {
+  it('reads back as it was, line breaks included', () => {
     expect(readMarkdown(texts.map(inList))).toEqual(texts.map(listWith));
   });
 
-  it('reads a carriage return back as a line break', () => {
-    expect(readMarkdown([inList('one\r\ntwo\rthree')])).toEqual([listWith('one\ntwo\nthree')]);
+  it('stays on the line of its label', () => {
+    const lines = texts.map((text) => inline(text).split(/[\r\n]/).length);
+    expect(new Set(lines)).toEqual(new Set([1]));
   });
 });
 
 describe('a text in a table', () => {
-  const texts = [...ONE_LINE, ...MULTI_LINE, 'one\r\ntwo\rthree', ...RANDOM];
-
   it('reads back as it was, line breaks included, and the row stays one row', () => {
     expect(readMarkdown(texts.map(inTable))).toEqual(texts.map(tableWith));
   });
 
   it('can be the heading of a column', () => {
     const table = (heading: string) => renderTable([1], [{ heading, show: () => 'x' }]);
-    expect(readMarkdown(ONE_LINE.map(table))).toEqual(
-      ONE_LINE.map((heading) => [{ header: [heading], kind: 'table', rows: [['x']] }]),
+    expect(readMarkdown(texts.map(table))).toEqual(
+      texts.map((heading) => [{ header: [heading], kind: 'table', rows: [['x']] }]),
     );
   });
 });
 
 describe('a text in a heading', () => {
   it('reads back as it was', () => {
-    expect(readMarkdown(ONE_LINE.map((text) => `### ${inline(text)}`))).toEqual(
-      ONE_LINE.map((text) => [{ kind: 'heading', level: 3, text }]),
+    expect(readMarkdown(texts.map((text) => `### ${inline(text)}`))).toEqual(
+      texts.map((text) => [{ kind: 'heading', level: 3, text }]),
     );
   });
 });
@@ -170,7 +169,6 @@ describe('numbers, truth values and values that are absent', () => {
     expect(readMarkdown([inline(value)])).toEqual([[{ kind: 'paragraph', text }]]);
     const table = renderTable([0], [{ heading: 'A', show: () => value }]);
     expect(readMarkdown([table])).toEqual([[{ header: ['A'], kind: 'table', rows: [[text]] }]]);
-    expect(tableCell(value)).toBe(inline(value));
   });
 });
 

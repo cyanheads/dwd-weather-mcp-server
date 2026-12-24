@@ -79,7 +79,7 @@ export function parseDateInput(
     : berlinClockToInstant(clockTime);
   if (!instant) {
     throw invalidDate(
-      `${field} names a time that does not exist in Germany, because clocks were put forward over it: ${JSON.stringify(text)}.`,
+      `${field} names a time that does not exist in Germany, because clocks were put forward over it: ${JSON.stringify(text)}. Send a time one hour later, or give its offset, such as Z for UTC.`,
     );
   }
   return { precision: 'instant', instant };

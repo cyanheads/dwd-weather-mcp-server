@@ -25,29 +25,31 @@ const KIND_BY_LAYER = {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Id and name of the cells at a point, by `layer latitude longitude`. */
-const cellsAtPoint = new SharedLoad<readonly { readonly id: string; readonly name: string }[]>({
-  freshUntil: freshFor(7 * DAY_MS),
-  keepOldForMs: 30 * DAY_MS,
-  load: (key, deadline) => {
-    const [layer, latitude, longitude] = key.split(' ') as [CellLayer, string, string];
-    return fetchRows(
-      {
-        ...LAYERS[layer],
-        columns: ['WARNCELLID', 'NAME'],
-        filter: containsPoint('SHAPE', Number(latitude), Number(longitude)),
-      },
-      (rows) =>
-        Array.from(rows, ({ NAME, WARNCELLID }) => ({ id: WARNCELLID, name: NAME })).sort((a, b) =>
-          a.id.localeCompare(b.id),
-        ),
-      deadline,
-    );
-  },
-  maxEntries: 1000,
-  refresh: 'wait',
-  source: 'places',
-});
+/** Id and name of the cells at a point, by `layer latitude longitude`, for the layers of one source. */
+const cellsAtPoint = (source: (typeof LAYERS)[CellLayer]['source']) =>
+  new SharedLoad<readonly { readonly id: string; readonly name: string }[]>({
+    freshUntil: freshFor(7 * DAY_MS),
+    keepOldForMs: 30 * DAY_MS,
+    load: (key, deadline) => {
+      const [layer, latitude, longitude] = key.split(' ') as [CellLayer, string, string];
+      return fetchRows(
+        {
+          ...LAYERS[layer],
+          columns: ['WARNCELLID', 'NAME'],
+          filter: containsPoint('SHAPE', Number(latitude), Number(longitude)),
+        },
+        (rows) =>
+          Array.from(rows, ({ NAME, WARNCELLID }) => ({ id: WARNCELLID, name: NAME })).sort(
+            (a, b) => a.id.localeCompare(b.id),
+          ),
+        deadline,
+      );
+    },
+    maxEntries: 1000,
+    refresh: 'wait',
+    source,
+  });
+const cellsBySource = { places: cellsAtPoint('places'), waters: cellsAtPoint('waters') };
 
 /**
  * The cells a point lies in: none abroad, more than one only on a boundary. Coordinates count to five decimals, which
@@ -61,7 +63,7 @@ export async function findCells(
   const key = `${layer} ${latitude.toFixed(5)} ${longitude.toFixed(5)}`;
   const [{ cells }, { value: found }] = await Promise.all([
     getPlaceIndex(),
-    cellsAtPoint.get(key, deadline),
+    cellsBySource[LAYERS[layer].source].get(key, deadline),
   ]);
   // A municipality formed since `data/` was written has a cell of its own, which only the map knows.
   return found.map(

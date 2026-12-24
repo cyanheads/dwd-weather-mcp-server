@@ -2,7 +2,7 @@
  * @fileoverview Typed requests to DWD's two map servers. They ignore a parameter they don't know and
  * answer unfiltered, so requests are put together only here, and every row that comes back is
  * checked against what was asked for.
- * @module src/services/dwd/wfs
+ * @module services/dwd/wfs
  */
 
 import { z } from '@cyanheads/mcp-ts-core';

@@ -6,7 +6,12 @@
  */
 
 import { ELEMENT_SPELLINGS } from '@/services/climate/elements.js';
-import { compareValues, type RankOrder } from '@/services/climate/ranking-parts.js';
+import {
+  addRanks,
+  compareValues,
+  type Ranked,
+  type RankOrder,
+} from '@/services/climate/ranking-parts.js';
 import {
   REFERENCE_PERIODS,
   type ReferencePeriod,
@@ -346,12 +351,7 @@ function toRegion({ name, regionalColumn }: { name: string; regionalColumn: stri
   return { column, name };
 }
 
-export interface RankedYear {
-  /** Equal values share a rank, and the next one counts all before it: 1, 2, 2, 4. */
-  rank: number;
-  value: number;
-  year: number;
-}
+export type RankedYear = Ranked<{ readonly value: number; readonly year: number }>;
 
 /** The values of a region, one for each year from `firstYear` on. */
 export function valuesOf(
@@ -371,13 +371,9 @@ export function rankYears(
 ): RankedYear[] {
   const compare = compareValues[order];
   const years = valuesOf(series, column)
-    .map((value, index) => ({ rank: 0, value, year: series.firstYear + index }))
+    .map((value, index) => ({ value, year: series.firstYear + index }))
     .sort((a, b) => compare(a.value, b.value) || a.year - b.year);
-  for (const [index, year] of years.entries()) {
-    const before = years[index - 1];
-    year.rank = before?.value === year.value ? before.rank : index + 1;
-  }
-  return years;
+  return addRanks(years);
 }
 
 /**

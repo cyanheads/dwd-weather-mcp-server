@@ -5,8 +5,8 @@
 
 import type { Deadline } from '@/services/dwd/deadline.js';
 import { stationIdAmbiguous, stationNotFound } from '@/services/dwd/dwd-errors.js';
+import { ifReadable } from '@/services/dwd/if-readable.js';
 import { type ForecastPoint, getForecastPoints } from './forecast-points.js';
-import { ifReadable } from './if-readable.js';
 import {
   climateStationId,
   forecastPointId,

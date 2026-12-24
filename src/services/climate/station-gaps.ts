@@ -5,8 +5,8 @@
  */
 
 import type { Deadline } from '@/services/dwd/deadline.js';
+import { ifReadable } from '@/services/dwd/if-readable.js';
 import { allOf, type WfsFilter } from '@/services/dwd/wfs.js';
-import { ifReadable } from '@/services/stations/if-readable.js';
 import type { RecordSpan } from '@/services/stations/inventory.js';
 import { addDays } from '@/services/time/calendar-date.js';
 import { hourOfDay, isNight, type Slot, slotsIn, slotToStep, slotUpTo } from './slots.js';

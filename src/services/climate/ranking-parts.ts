@@ -25,7 +25,7 @@ import {
   oneOf,
   type WfsFilter,
 } from '@/services/dwd/wfs.js';
-import { firstDay, getInventory, lastDay } from '@/services/stations/inventory.js';
+import { firstDay, getInventory, lastDay, type RecordSpan } from '@/services/stations/inventory.js';
 import { getStateLookup } from '@/services/stations/state-outlines.js';
 import { climateStationId, stationCode } from '@/services/stations/station-ids.js';
 import { getClimateStations } from '@/services/stations/station-index.js';
@@ -90,6 +90,18 @@ export interface PartRows {
   readonly rows: readonly StationValue[];
 }
 
+/** A value with its place in a ranking. Equal values share a rank, and the next one counts all before it: 1, 2, 2, 4. */
+export type Ranked<T> = T & { readonly rank: number };
+
+/** Ranks values that are in order, best first. */
+export function addRanks<T extends { readonly value: number }>(sorted: readonly T[]): Ranked<T>[] {
+  let rank = 1;
+  return sorted.map((row, index) => {
+    if (row.value !== sorted[index - 1]?.value) rank = index + 1;
+    return { ...row, rank };
+  });
+}
+
 /** For sorting values, best first. */
 export const compareValues: Record<RankOrder, (a: number, b: number) => number> = {
   highest: (a, b) => b - a,
@@ -114,13 +126,24 @@ const LIFETIME = {
   source: 'measurements',
 } as const satisfies Partial<SharedLoadOptions<PartRows>>;
 
+const MB = 1_000_000;
+/** What a row takes in memory at most, its share of DWD's answer included. */
+const BYTES_PER_ROW = 500;
+const sizeOf = ({ rows }: PartRows): number => rows.length * BYTES_PER_ROW;
+
 /** About a second each, so a caller waits for the newest values. */
-const periodParts = new SharedLoad<PartRows>({ ...LIFETIME, maxEntries: 200, refresh: 'wait' });
+const periodParts = new SharedLoad<PartRows>({
+  ...LIFETIME,
+  maxEntries: 200,
+  maxSize: { bytes: 40 * MB, sizeOf },
+  refresh: 'wait',
+});
 
 /** Up to half a minute each, so a caller gets the old list while the new one loads. */
 const recordParts = new SharedLoad<PartRows>({
   ...LIFETIME,
   maxEntries: 500,
+  maxSize: { bytes: 60 * MB, sizeOf },
   refresh: 'background',
 });
 
@@ -185,35 +208,38 @@ async function loadPart(part: RankingPart, deadline: Deadline): Promise<PartRows
   );
 }
 
+/** Whether a record reaches into the days of a part. */
+const reaches = (span: RecordSpan, { from, to }: Pick<RankingPart, 'from' | 'to'>): boolean =>
+  firstDay(span) <= to && lastDay(span) >= from;
+
 /** The stations of a state whose record of the element reaches into the days of a part. */
 async function findStationsWithValues(
-  { element, from, layer, to }: RankingPart,
+  part: RankingPart,
   state: string,
   deadline: Deadline,
 ): Promise<string[]> {
   const [inventory, stations, stateOf] = await Promise.all([
-    getInventory(element, layer, deadline),
+    getInventory(part.element, part.layer, deadline),
     getClimateStations(deadline),
     getStateLookup(deadline),
   ]);
   return [...inventory].flatMap(([id, span]) => {
     const station = stations.get(id);
-    const isWanted =
-      station && firstDay(span) <= to && lastDay(span) >= from && stateOf(station)?.code === state;
+    const isWanted = station && reaches(span, part) && stateOf(station)?.code === state;
     return isWanted ? [id] : [];
   });
 }
 
 /** Ids of the stations with values in the days of a part that DWD gives no location for. */
 export async function findUnplacedStations(
-  { element, from, layer, to }: RankingPart,
+  part: RankingPart,
   deadline: Deadline,
 ): Promise<string[]> {
   const [inventory, stations] = await Promise.all([
-    getInventory(element, layer, deadline),
+    getInventory(part.element, part.layer, deadline),
     getClimateStations(deadline),
   ]);
-  return findUnplaced(inventory, stations, (span) => firstDay(span) <= to && lastDay(span) >= from);
+  return findUnplaced(inventory, stations, (span) => reaches(span, part));
 }
 
 /** Whole days, because snow is stamped 06:00 or 07:00 and everything else 00:00. */

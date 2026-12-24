@@ -5,7 +5,7 @@
  * @module tests/services/climate/hourly-archive.test
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CLIMATE_ELEMENTS, type ElementName } from '@/services/climate/elements.js';
 import { readValues } from '@/services/climate/series-record.js';
 import { stepText, toStep } from '@/services/climate/time-steps.js';
@@ -25,6 +25,18 @@ import { htmlPage } from '../../helpers/dwd-answers.js';
 import { type Answer, delayed, useFakeDwd } from '../../helpers/fake-dwd.js';
 import { startCall } from '../../helpers/test-deadline.js';
 import { pass, track, useFakeClock } from '../../helpers/tracked-call.js';
+import { type DecodingWatch, watchDecoding } from '../../helpers/watch-decoding.js';
+
+/** How many archives are being unpacked, by the streams of zlib that are open. */
+const unpacking = vi.hoisted(() => ({ most: 0, open: 0 }));
+vi.mock('node:zlib', async (importActual) => {
+  const zlib = await importActual<typeof import('node:zlib')>();
+  const createInflateRaw: typeof zlib.createInflateRaw = (options) => {
+    unpacking.most = Math.max(unpacking.most, ++unpacking.open);
+    return zlib.createInflateRaw(options).once('close', () => unpacking.open--);
+  };
+  return { ...zlib, createInflateRaw };
+});
 
 useFakeClock('2026-12-24T09:00:00Z');
 const dwd = useFakeDwd();
@@ -486,5 +498,123 @@ describe('files that DWD does not deliver', () => {
     dwd.answer(pastFolder('TU'), pastListing('TU', []));
     dwd.answer(recentFile('TU', STATION), temperatures(['2026010112', 1]));
     await expect(read('temperature')).rejects.toEqual(CHANGED);
+  });
+});
+
+describe('a long file', () => {
+  const ROWS = 10_000;
+  /** What one file of so many rows holds at least: 44 bytes a row. */
+  const FILE_BYTES = ROWS * 44;
+  const HOUR_MS = 3_600_000;
+  const longRows = (...fields: readonly number[]) =>
+    Array.from({ length: ROWS }, (_, hour) => {
+      const time = new Date(Date.UTC(2000, 0, 1) + hour * HOUR_MS).toISOString().slice(0, 13);
+      return [time.replaceAll(/[-T]/g, ''), 3, ...fields] as const;
+    });
+  const inUtc = (...columns: readonly string[]) =>
+    columns.map((column) => ({ column, from: '19510101' }));
+  const serveLong = (): void => {
+    serve('TU', {
+      past: zipOf({ clock: inUtc('TT_TU', 'RF_TU'), group: 'TU', rows: longRows(1.5, 80) }),
+    });
+    serve('FF', { past: zipOf({ clock: inUtc('F', 'D'), group: 'FF', rows: longRows(5, 270) }) });
+  };
+  const PERIOD = {
+    from: toStep('1951-01-01T00:00:00Z', 'hour'),
+    to: toStep('2025-12-31T23:00:00Z', 'hour'),
+  };
+  const FOUR = ['temperature', 'humidity', 'wind_speed', 'wind_direction'] as const;
+  const ask = (element: ElementName, call = startCall({ requestMs: 50_000, totalMs: 52_000 })) =>
+    archive.readHourlyArchive(
+      { element, stationId: `cdc:${STATION}`, together: FOUR },
+      { period: PERIOD, span: FROM_THEN_ON },
+      call.deadline,
+    );
+
+  let decoded: DecodingWatch;
+  beforeEach(async () => {
+    await vi.waitFor(() => expect(unpacking.open).toBe(0));
+    unpacking.most = 0;
+    decoded = watchDecoding();
+  });
+  afterEach(() => decoded.stop());
+
+  it('is read in small steps and one at a time, once for all series and callers', async () => {
+    serveLong();
+    const series = await Promise.all([...FOUR, ...FOUR].map((element) => ask(element)));
+    expect(series.map((one) => one?.record.steps.length)).toEqual(Array(8).fill(ROWS));
+    expect(decoded.total).toBeGreaterThan(2 * FILE_BYTES);
+    expect(decoded.total).toBeLessThan(2.5 * FILE_BYTES);
+    // A step has 64 KB and the line that began before it.
+    expect(decoded.mostInOneTurn).toBeLessThan(70_000);
+    expect(unpacking).toMatchObject({ most: 1, open: 0 });
+  });
+
+  it('is not read again for the next page', async () => {
+    serveLong();
+    await Promise.all(FOUR.map((element) => ask(element)));
+    const { total } = decoded;
+    const again = await Promise.all(FOUR.map((element) => ask(element)));
+    expect(again.map((one) => one?.record.steps.length)).toEqual(Array(4).fill(ROWS));
+    expect(decoded.total).toBe(total);
+  });
+
+  it('is late for a caller whose time runs out while it is read, and is there for the next call', async () => {
+    serveLong();
+    const call = track(ask('temperature'));
+    await decoded.reaches(200_000);
+    await pass(50_000);
+    expect(call).toMatchObject({
+      error: { data: { reason: 'upstream_timeout' } },
+      status: 'rejected',
+    });
+    expect(decoded.total).toBeLessThan(FILE_BYTES);
+    const requests = dwd.sent.length;
+    expect((await ask('temperature'))?.record.steps).toHaveLength(ROWS);
+    expect(dwd.sent).toHaveLength(requests);
+    expect(decoded.total).toBeLessThan(1.5 * FILE_BYTES);
+  });
+
+  it('is read no further once the three minutes of a load are over', async () => {
+    serveLong();
+    const call = track(ask('temperature'));
+    await decoded.reaches(200_000);
+    await pass(3 * 60_000);
+    const { total } = decoded;
+    await vi.waitFor(() => expect(unpacking.open).toBe(0));
+    expect(call.status).toBe('rejected');
+    expect(decoded.total - total).toBeLessThan(70_000);
+  });
+});
+
+describe('a file that cannot be read', () => {
+  const clock = [{ column: 'TT_TU', from: '18930101' }];
+  const good = () => zipOf({ clock, group: 'TU', rows: [['2026010112', 3, 1, 50]] });
+
+  it.each([
+    ['is damaged', () => zipAnswer(new Uint8Array(5000).fill(80))],
+    ['has a row in another form', () => zipOf({ clock, group: 'TU', rows: [['x', 3, 1, 50]] })],
+  ])('because it %s is not kept: the next caller gets a new one', async (_, bad) => {
+    const { listSourceStatus } = await import('@/services/dwd/source-status.js');
+    serve('TU', { recent: bad() });
+    await expect(read('temperature')).rejects.toEqual(CHANGED);
+    expect(listSourceStatus().find(({ source }) => source === 'hourly_archive')).toMatchObject({
+      lastFailure: { reason: 'upstream_changed' },
+    });
+    dwd.answer(recentFile('TU', STATION), good());
+    expect(await hours('temperature')).toEqual([['2026-01-01T12:00:00Z', 1]]);
+  });
+
+  it('for one column leaves the other one readable', async () => {
+    serve('TU', { recent: good() });
+    const ask = (element: ElementName) =>
+      archive.readHourlyArchive(
+        { element, stationId: `cdc:${STATION}`, together: ['temperature', 'humidity'] },
+        { period: { from: 0, to: 600_000 }, span: FROM_THEN_ON },
+        startCall({ requestMs: 50_000, totalMs: 52_000 }).deadline,
+      );
+    const [humidity, temperature] = await Promise.allSettled([ask('humidity'), ask('temperature')]);
+    expect(humidity).toMatchObject({ reason: CHANGED, status: 'rejected' });
+    expect(temperature).toMatchObject({ status: 'fulfilled', value: { outsideRecord: 0 } });
   });
 });

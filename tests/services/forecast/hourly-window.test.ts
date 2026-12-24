@@ -106,6 +106,14 @@ describe('the hours of a forecast', () => {
       '2026-12-26T00:00:00+01:00',
     ],
     [
+      'a month: all of its hours, as far as the run has them',
+      { start: '2026-12' },
+      188,
+      '2026-12-24T05:00:00+01:00',
+      '2027-01-01T00:00:00+01:00',
+    ],
+    ['a year', { start: '2027' }, 59, '2027-01-01T01:00:00+01:00', '2027-01-03T11:00:00+01:00'],
+    [
       'a clock time without offset: German time',
       { start: '2026-12-25T15:00' },
       24,

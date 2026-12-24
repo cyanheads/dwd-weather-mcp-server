@@ -6,7 +6,6 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { markdown } from '@cyanheads/mcp-ts-core/utils';
 import {
   CLIMATE_INTERVALS,
   type ClimateInterval,
@@ -15,21 +14,23 @@ import {
   getClimateLayer,
 } from '@/services/climate/elements.js';
 import { type Deadline, startDeadline } from '@/services/dwd/deadline.js';
-import { locationConflict, stateNotFound } from '@/services/dwd/dwd-errors.js';
-import { findState, type GermanState } from '@/services/places/regions.js';
+import { locationConflict } from '@/services/dwd/dwd-errors.js';
+import { ifReadable } from '@/services/dwd/if-readable.js';
+import { findState, type GermanState, isGermany } from '@/services/places/regions.js';
 import { resolvePointOrState } from '@/services/places/resolve-location.js';
 import { roundKm } from '@/services/stations/choose-station.js';
 import { findClimateStation, pairedPoint } from '@/services/stations/find-station.js';
 import { getForecastPoints, getReportPointIds } from '@/services/stations/forecast-points.js';
-import { ifReadable } from '@/services/stations/if-readable.js';
 import {
   fetchStationInventories,
   getInventory,
   type SeriesSpan,
 } from '@/services/stations/inventory.js';
 import {
+  type DroppableFilter,
   findNearMiss,
-  type NearMiss,
+  isNamed,
+  MAX_RADIUS_KM,
   type SearchedElement,
   type StationSearch,
   searchStations,
@@ -42,13 +43,16 @@ import {
 } from '@/services/stations/station-index.js';
 import { getSynopticStations } from '@/services/stations/synoptic-stations.js';
 import { datesCovered, parseDateInput } from '@/services/time/date-input.js';
-import { inline, joinBlocks, renderTable } from '../render/markdown.js';
-import { renderAttribution, renderResolved } from '../render/result-blocks.js';
-import { ATTRIBUTION, attributionOutput } from '../schemas/attribution.js';
+import { codeBlock, joinBlocks, renderTable } from '../render/markdown.js';
+import { addNotice, noticeTrailer } from '../render/notice.js';
+import { renderAttribution, renderNextOffset, renderResolved } from '../render/result-blocks.js';
+import { attributionOutput, dataAttribution } from '../schemas/attribution.js';
+import { elevation, latitude, longitude } from '../schemas/climate-output.js';
 import { elementText } from '../schemas/element-input.js';
 import { applyLimit, limitInput, offsetInput } from '../schemas/limit-input.js';
 import { locationInput, readLocation } from '../schemas/location-input.js';
 import { resolvedOutput } from '../schemas/resolved-output.js';
+import { readState } from '../schemas/state-input.js';
 import { enumText, optionalText } from '../schemas/text-input.js';
 
 const NAME = 'dwd_find_stations';
@@ -60,10 +64,6 @@ const MOST_WITH_DETAILS = 5;
 const DEFAULT_ELEMENTS: readonly ElementName[] = ['temperature', 'precipitation'];
 
 const DETAILS = ['inventory', 'history'] as const;
-
-const latitude = z.number().describe('Latitude, decimal degrees.');
-const longitude = z.number().describe('Longitude, decimal degrees.');
-const elevation = z.number().describe('Height above sea level in metres.');
 
 const spanOutput = {
   element: z.enum(ELEMENT_NAMES).describe('Climate element.'),
@@ -161,7 +161,7 @@ export const findStations = tool(NAME, {
     radius_km: z
       .number()
       .min(1)
-      .max(300)
+      .max(MAX_RADIUS_KM)
       .default(30)
       .describe('Largest distance from the place or coordinates, in kilometres.'),
     element: z
@@ -221,9 +221,7 @@ export const findStations = tool(NAME, {
     shown: z.number().optional().describe('Stations on this page.'),
     cap: z.number().optional().describe('The limit this page was served with.'),
   },
-  enrichmentTrailer: {
-    notice: { render: (notice) => `> ${inline(notice)}` },
-  },
+  enrichmentTrailer: noticeTrailer,
 
   errors: [
     {
@@ -306,14 +304,15 @@ export const findStations = tool(NAME, {
       code: JsonRpcErrorCode.ValidationError,
       when: 'DWD has no such values for the interval.',
       recovery:
-        'Choose an interval or period that DWD has for this element; dwd_list_reference with topic elements lists them.',
+        'Choose an interval or period that DWD has for this element. dwd_get_observations serves all of them, and dwd_list_reference with topic elements lists them.',
       thrownBy: 'service',
     },
     {
       reason: 'invalid_date',
       code: JsonRpcErrorCode.ValidationError,
       when: 'data_before or data_after is no date that exists.',
-      recovery: 'Send dates as YYYY-MM-DD, YYYY-MM or YYYY, with start on or before end.',
+      recovery:
+        'Correct the date as the message says. Dates are YYYY-MM-DD, YYYY-MM or YYYY; a time such as 2026-07-01T17:00 is German time, and 2026-07-01T15:00Z is UTC.',
       thrownBy: 'service',
     },
     {
@@ -363,7 +362,8 @@ export const findStations = tool(NAME, {
 
   async handler(input, ctx) {
     const deadline = startDeadline(NAME, ctx);
-    const { element, include, interval, offset, query, station_id } = input;
+    const { element, include, interval, offset, station_id } = input;
+    const { query, state: stateInQuery } = readQuery(input.query);
     const limit = applyLimit({ cap: MOST_STATIONS, requested: input.limit, tool: NAME }, ctx);
     const location = readLocation(input);
     const namedState = input.state === undefined ? undefined : readState(input.state);
@@ -384,7 +384,12 @@ export const findStations = tool(NAME, {
       ifReadable(Promise.all([getForecastPoints(deadline), getSynopticStations(deadline)])),
       ifReadable(getReportPointIds(deadline)),
     ]);
-    const state = oneState(namedState, place?.kind === 'state' ? place.state : undefined);
+    const stateAsPlace = place?.kind === 'state' ? place.state : undefined;
+    const state = oneState([
+      ['state', namedState],
+      ['place', stateAsPlace],
+      ['The state in query', stateInQuery],
+    ]);
     // As a filter the outlines are needed: this reads them once more and otherwise fails the call.
     const stateOf = outlines ?? (state && (await getStateLookup(deadline)));
 
@@ -452,21 +457,41 @@ export const findStations = tool(NAME, {
       };
     });
 
-    const nearMiss =
-      hits.length === 0
-        ? await findNearMiss(
-            searched,
-            search,
-            stateOf,
-            element && (() => readElements(DEFAULT_ELEMENTS, interval, deadline)),
-          )
-        : undefined;
+    const explainNoMatch = async (): Promise<string> => {
+      if (query !== undefined && !isNamed(searched, query)) {
+        return requested
+          ? `The station ${requested.name} (${requested.id}) does not have all the words of query in its name.`
+          : 'No station has all the words of query in its name.';
+      }
+      const nearMiss = await findNearMiss(
+        searched,
+        search,
+        stateOf,
+        element && (() => readElements(DEFAULT_ELEMENTS, interval, deadline)),
+      );
+      if (!nearMiss) return '';
+      const { filters, hit } = nearMiss;
+      const { id, name } = hit.station;
+      const stateName = filters.includes('state') ? stateOf?.(hit.station)?.name : undefined;
+      const station = `${name} (${stateName === undefined ? id : `${id}, ${stateName}`})`;
+      const away = hit.distanceKm === undefined ? '' : `, ${roundKm(hit.distanceKm)} km away`;
+      if (filters.length === 0) {
+        const lacking = element ?? DEFAULT_ELEMENTS.join(' or ');
+        return `${station}${away} meets the other filters, but has no values of ${lacking} for the interval ${interval}.`;
+      }
+      const inputs: Partial<Record<DroppableFilter, string>> = {
+        ...(stateAsPlace && { state: 'place' }),
+        ...(input.place === undefined && { place: 'latitude and longitude' }),
+      };
+      const names = `${filters.map((filter) => inputs[filter] ?? filter).join(' and ')} filter${filters.length > 1 ? 's' : ''}`;
+      return `${away ? 'The nearest one' : 'One'} without the ${names} is ${station}${away}.`;
+    };
     const nextOffset = offset + rows.length;
     const hasMore = rows.length > 0 && nextOffset < hits.length;
-    const notice = [
+    addNotice(ctx, [
       ...(place?.notices ?? []),
       limit.notice?.(rows.length),
-      hits.length === 0 ? noMatchNotice(nearMiss, interval) : undefined,
+      hits.length === 0 ? `No station matches. ${await explainNoMatch()}`.trimEnd() : undefined,
       hits.length > 0 && rows.length === 0
         ? `offset ${offset} is past the end: ${hits.length} stations match.`
         : undefined,
@@ -486,8 +511,7 @@ export const findStations = tool(NAME, {
       include.includes('history') && ids.length > 0 && !descriptions
         ? 'site_description is missing, because DWD could not be read.'
         : undefined,
-    ].filter((sentence) => sentence !== undefined);
-    if (notice.length > 0) ctx.enrich.notice(notice.join(' '));
+    ]);
     ctx.enrich.total(hits.length);
     if (hasMore) ctx.enrich({ truncated: true, shown: rows.length, cap: limit.value });
 
@@ -496,13 +520,7 @@ export const findStations = tool(NAME, {
       ...(place && { resolved: place.resolved }),
       stations: rows,
       ...(hasMore && { next_offset: nextOffset }),
-      attribution: [
-        ...new Set([
-          ATTRIBUTION.data,
-          ...(usesBoundaries ? [ATTRIBUTION.places] : []),
-          ...(place?.attribution ?? []),
-        ]),
-      ],
+      attribution: dataAttribution({ place, usesBoundaries }),
     };
   },
 
@@ -511,28 +529,38 @@ export const findStations = tool(NAME, {
       '## Climate stations',
       resolved && renderResolved(resolved),
       ...(stations.length === 0 ? ['No station on this page.'] : renderStations(stations)),
-      next_offset === undefined ? undefined : `**Next offset:** ${next_offset}`,
+      renderNextOffset(next_offset),
       renderAttribution(attribution),
     ]);
     return [{ type: 'text', text }];
   },
 });
 
-function readState(text: string): GermanState {
-  const state = findState(text);
-  if (!state) throw stateNotFound(text);
-  return state;
+/** The words of a name, and the state behind a comma. No station has a name that ends with one. */
+function readQuery(text: string | undefined): {
+  readonly query?: string;
+  readonly state?: GermanState | undefined;
+} {
+  if (text === undefined) return {};
+  const parts = text.split(',');
+  if (parts.length > 1 && isGermany(parts.at(-1) ?? '')) parts.pop();
+  const state = parts.length > 1 ? findState(parts.at(-1) ?? '') : undefined;
+  if (state) parts.pop();
+  return { query: parts.join(','), state };
 }
 
-/** A state can be sent as `state` and as `place`. */
+/** The state that all inputs with a state mean. */
 function oneState(
-  named: GermanState | undefined,
-  asPlace: GermanState | undefined,
+  sent: readonly (readonly [input: string, GermanState | undefined])[],
 ): GermanState | undefined {
-  if (named && asPlace && named !== asPlace) {
-    throw locationConflict(`place is ${asPlace.name}, but state is ${named.name}.`);
+  const [first, ...others] = sent.filter(([, state]) => state !== undefined);
+  const other = others.find(([, state]) => state !== first?.[1]);
+  if (first && other) {
+    throw locationConflict(
+      `${other[0]} is ${other[1]?.name}, but ${first[0]} is ${first[1]?.name}.`,
+    );
   }
-  return named ?? asPlace;
+  return first?.[1];
 }
 
 /** A month or year means its last day in "on or before" and its first in "on or after". */
@@ -586,20 +614,6 @@ function toHistory({ sites }: ClimateStation, descriptions?: ReadonlyMap<string,
       ...(description !== undefined && { site_description: description }),
     };
   });
-}
-
-function noMatchNotice(nearMiss: NearMiss | undefined, interval: ClimateInterval): string {
-  if (!nearMiss) return 'No station matches.';
-  const { filters, hit } = nearMiss;
-  const station = `${hit.station.name} (${hit.station.id})`;
-  const away = hit.distanceKm === undefined ? '' : `, ${roundKm(hit.distanceKm)} km away`;
-  if (filters.length === 0) {
-    return `No station matches. ${station}${away} would, but it has no values of temperature or precipitation for the interval ${interval}.`;
-  }
-  const names = `${filters.join(' and ')} filter${filters.length > 1 ? 's' : ''}`;
-  return hit.distanceKm === undefined
-    ? `No station matches. One without the ${names} is ${station}.`
-    : `No station matches. The nearest one without the ${names} is ${station}${away}.`;
 }
 
 function renderStations(stations: readonly StationRow[]): (string | undefined)[] {
@@ -666,10 +680,7 @@ function renderHistory({ history, id }: StationRow): string | undefined {
     ...history.map(({ from, site_description }) =>
       site_description === undefined
         ? undefined
-        : joinBlocks([
-            `Site from ${from}, as DWD describes it:`,
-            markdown().codeBlock(site_description).build().trimEnd(),
-          ]),
+        : joinBlocks([`Site from ${from}, as DWD describes it:`, codeBlock(site_description)]),
     ),
   ]);
 }

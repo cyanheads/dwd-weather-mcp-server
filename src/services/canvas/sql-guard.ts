@@ -10,7 +10,7 @@ import type { CanvasInstance } from '@cyanheads/mcp-ts-core/canvas';
 import { invalidSql } from './sql-errors.js';
 import { checkCall } from './sql-functions.js';
 import { quoteText } from './sql-text.js';
-import { nodesOf } from './sql-tree.js';
+import { nodesOf, type SqlNode } from './sql-tree.js';
 
 /** The most ways a query may group in, in all its parts together. */
 const MAX_GROUPINGS = 64;
@@ -23,25 +23,37 @@ const SHOWS_OWN_TABLE: ReadonlySet<unknown> = new Set(['DESCRIBE', 'SUMMARY']);
 
 /** One comment, or a run of white space and opening parentheses. */
 const LEADING = /--[^\n]*|\/\*[\s\S]*?\*\/|[\s(]+/y;
-const FIRST_WORD = /(?:SELECT|WITH)\b/iy;
+const FIRST_WORD = /[A-Z]+/iy;
 
 /** What `json_serialize_sql` returns. There are no statements when it isn't all SELECT. */
-const treeSchema = z.object({ statements: z.array(z.unknown()).default([]) });
+const treeSchema = z.object({
+  statements: z.array(z.object({ node: z.record(z.string(), z.unknown()) })).default([]),
+});
+
+export interface Statement {
+  /** Its query in the engine's parse. */
+  query: SqlNode;
+  /** The names in its FROM clauses, in lower case. The names of its own WITH are among them. */
+  tables: ReadonlySet<string>;
+}
 
 /**
- * Checks a caller's SQL.
+ * Checks what a caller's SQL does. How large it is comes after, with the tables that it names.
  *
- * @returns The names in its FROM clauses, in lower case. The names of its own WITH are among them.
  * @throws {McpError} `invalid_sql`, naming what is refused, or what the canvas throws for SQL that isn't one SELECT.
  */
 export async function checkStatement(
   canvas: CanvasInstance,
   sql: string,
   signal: AbortSignal,
-): Promise<Set<string>> {
-  if (!startsAsSelect(sql)) {
+): Promise<Statement> {
+  const word = firstWord(sql);
+  if (word !== 'SELECT' && word !== 'WITH') {
+    const message = 'The SQL has to start with SELECT or WITH.';
     throw invalidSql(
-      'The SQL has to start with SELECT or WITH. A PIVOT goes in FROM: SELECT * FROM (PIVOT … ON … IN (…) USING …).',
+      word === 'PIVOT' || word === 'UNPIVOT'
+        ? `${message} A PIVOT goes in FROM: SELECT * FROM (PIVOT … ON … IN (…) USING …).`
+        : message,
     );
   }
   // The engine would read no further, and report an error about SQL the caller didn't send.
@@ -72,19 +84,20 @@ export async function checkStatement(
       );
     }
   }
-  if (statements.length !== 1) {
+  const [statement] = statements;
+  if (!statement || statements.length > 1) {
     // The canvas refuses what isn't one SELECT, and says why.
     await canvas.query(sql, { denySystemCatalogs: true, rowLimit: 1, signal });
     throw invalidSql('The SQL has to be one SELECT.');
   }
-  return tables;
+  return { query: statement.node, tables };
 }
 
-/** Whether the first word is SELECT or WITH, after any comments and opening parentheses. */
-function startsAsSelect(sql: string): boolean {
+/** The first word in capitals, after any comments and opening parentheses. */
+function firstWord(sql: string): string | undefined {
   let start = 0;
   LEADING.lastIndex = 0;
   while (LEADING.test(sql)) start = LEADING.lastIndex;
   FIRST_WORD.lastIndex = start;
-  return FIRST_WORD.test(sql);
+  return FIRST_WORD.exec(sql)?.[0].toUpperCase();
 }

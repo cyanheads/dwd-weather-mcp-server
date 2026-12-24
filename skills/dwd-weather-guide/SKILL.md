@@ -89,7 +89,7 @@ WHERE f.station_id = 'cdc:105' AND (f.value >= 1 OR n.value >= 1)
 GROUP BY ALL ORDER BY mean_abs_diff
 ```
 
-Give the range of the best few as an estimate, never one number as the measurement. For Ahrbrück on 14 July 2021 the best three with a value had 62 to 82 mm.
+Leave out gauges that `notice` says DWD has a remark on: about 125 gave too little rain on some days from March to September 2021. DWD's remarks are shown for daily values only, so check the day before you use hours. Give the range of the best few as an estimate, never one number as the measurement. For Ahrbrück on 14 July 2021 the best three with a value, among the gauges within 30 km, had 62 to 82 mm; a wider circle changes them.
 
 ## SQL over staged tables
 
@@ -99,7 +99,7 @@ Set `stage` to true, take `table.name`, call dwd_dataframe_describe for the colu
 - **Missing days** look different by tool. dwd_get_observations has no row for a day without any value, and NULL where one of several elements is missing. dwd_compare_stations has a row with NULL.
 - **Your own mean is not DWD's normal** where the station moved: DWD's normals of `temperature` are homogenised (`basis`). At Potsdam, which did not move, both agree (June 1991-2020: 17.4 °C). At Freiburg, which moved in 2006, the mean of the raw Junes is 18.9 °C and DWD's normal 18.3 °C, so June 2026 is 3.5 K or 4.1 K too warm. Quote `anomaly` from dwd_get_station_climate, or say which mean you used.
 
-**Hot days per year** (`<daily>`: daily `temperature_max`). Show the missing days instead of dropping their years: 2003, the top year at Freiburg with 55, lacks three days in autumn. A count with missing days is a minimum.
+**Hot days per year** (`<daily>`: daily `temperature_max`). Show the missing days instead of dropping their years: 2003 had 55 at Freiburg but lacks three days in autumn. A count with missing days is a minimum, and the year under way isn't over.
 
 ```sql
 SELECT year(time)::INTEGER AS year, count(*) FILTER (WHERE temperature_max >= 30)::INTEGER AS hot_days,

@@ -37,7 +37,14 @@ const REFUSED_SQL: ReadonlySet<unknown> = new Set([
 const MAX_MESSAGE_LENGTH = 500;
 
 /** What the canvas puts before an engine message. */
-const PREFIX = /^Canvas query failed(?: to prepare)?: (?:Failed to extract statements: )?/;
+const PREFIX =
+  /^Canvas (?:query failed(?: to prepare)?|SQL rejected): (?:Failed to extract statements: )?/;
+
+/** What the canvas calls itself in its own messages, and the words a caller knows. */
+const inCallersWords = (message: string): string =>
+  message
+    .replace(/^Canvas (?:query|SQL) /, 'The SQL ')
+    .replace('so the canvas ', 'so this server ');
 
 /** The line of SQL that an engine message ends with, and the marks under it. It can be a line of this server's own. */
 const EXCERPT = /\nLINE \d+: [^\n]*\n *\^+$/;
@@ -80,7 +87,7 @@ export function toSqlError(error: unknown, sql: string): unknown {
     return resultTooLarge('The query needs more memory than one query may use.');
   }
 
-  const text = error.message.replace(PREFIX, '').replace(EXCERPT, '').trimEnd();
+  const text = inCallersWords(error.message.replace(PREFIX, '').replace(EXCERPT, '').trimEnd());
   const message = shorten(hideOtherTables(text, sql));
   // What the engine can't do with these arguments is for the caller to change as well.
   if (!REFUSED_SQL.has(cause) && !text.startsWith('Not implemented Error')) {

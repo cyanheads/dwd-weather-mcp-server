@@ -364,6 +364,32 @@ describe('a name that no place has', () => {
     });
   });
 
+  it.each([
+    ['Hamburg HafenCity', ['Hamburg']],
+    ['Hamburg-HafenCity', ['Hamburg']],
+    ['HafenCity Hamburg', ['Hamburg']],
+    ['Hamburg \u2013 HafenCity', ['Hamburg']],
+    ['Frankfurt Höchst', ['Frankfurt am Main', 'Höchst i. Odw.']],
+    ['Flughafen Mu\u0308nchen', ['München']],
+    ['Universität Heidelberg', ['Heidelberg']],
+    ['Flughafen Köln/Bonn', ['Bonn']],
+    ['Köln Messe Düsseldorf', ['Köln', 'Düsseldorf']],
+  ])('is not found, with the town that the text begins or ends with: %s', async (text, towns) => {
+    answerStations();
+    const error = await failureOf(text);
+    expect(error.message).toBe(
+      `No place in Germany is called "${text}". Towns named in it: ${towns.join('; ')}.`,
+    );
+    expect(error.data).toMatchObject({ reason: 'place_not_found', suggestions: towns });
+  });
+
+  it('names no town for a word that many towns share, a sea, or a text without a town', async () => {
+    for (const text of ['Neustadt Hinterhof', 'Nordsee Plattform', 'Atlantis Mitte Süd']) {
+      answerStations();
+      expect((await failureOf(text)).message).toBe(`No place in Germany is called "${text}".`);
+    }
+  });
+
   it('names the part that fits nothing, and is never a German town', async () => {
     answerStations();
     const error = await failureOf('Freiburg, Schweiz');

@@ -6,21 +6,23 @@
  */
 
 import type { Deadline } from '@/services/dwd/deadline.js';
+import { ifReadable } from '@/services/dwd/if-readable.js';
 import type { SharedValue } from '@/services/dwd/shared-load.js';
 import type { GermanState } from '@/services/places/regions.js';
-import { ifReadable } from '@/services/stations/if-readable.js';
 import { getInventory, type RecordSpan } from '@/services/stations/inventory.js';
 import { getStateLookup } from '@/services/stations/state-outlines.js';
 import { getClimateStations } from '@/services/stations/station-index.js';
 import type { ElementName } from './elements.js';
-import { isDoubtful } from './quality.js';
+import { isObjectedTo } from './quality.js';
 import {
+  addRanks,
   compareValues,
   findUnplacedStations,
   getPeriodPart,
   getRecordPart,
   type ListEnd,
   type PartRows,
+  type Ranked,
   type RankingLayer,
   type RankingPart,
   type RankOrder,
@@ -53,15 +55,10 @@ export interface RankingRequest {
   readonly state?: GermanState | undefined;
 }
 
-export interface RankedValue extends StationValue {
-  /** Equal values share a rank, and the next one counts all before it: 1, 2, 2, 4. */
-  readonly rank: number;
-}
+export type RankedValue = Ranked<StationValue>;
 
 /** A value that is not ranked, because of its flag. */
 export type DoubtfulValue = StationValue & { readonly flag: number };
-
-const isObjectedTo = (row: StationValue): row is DoubtfulValue => isDoubtful(row.flag);
 
 export interface NationalRanking {
   /** When the oldest part of the list was read from DWD. */
@@ -419,14 +416,6 @@ function bestOfEach<Row extends StationValue>(sorted: readonly Row[]): Map<strin
   const best = new Map<string, Row>();
   for (const row of sorted) if (!best.has(row.stationId)) best.set(row.stationId, row);
   return best;
-}
-
-function addRanks(sorted: readonly StationValue[]): RankedValue[] {
-  let rank = 1;
-  return sorted.map((row, index) => {
-    if (row.value !== sorted[index - 1]?.value) rank = index + 1;
-    return { ...row, rank };
-  });
 }
 
 function toPage(

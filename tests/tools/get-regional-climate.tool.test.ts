@@ -817,11 +817,11 @@ describe('the ranking', () => {
       expect(more).toMatchObject({
         cap: 200,
         next_offset: 200,
-        notice: "limit 201 is above this tool's maximum; 200 were returned.",
+        notice: "limit 201 is above this tool's maximum of 200; 200 were returned.",
       });
       const rest = (await get({ limit: 5000, offset: 200 })).data;
       expect(rest.ranking).toHaveLength(11);
-      expect(rest.notice).toBe("limit 5000 is above this tool's maximum; 11 were returned.");
+      expect(rest.notice).toBe("limit 5000 is above this tool's maximum of 200; 11 were returned.");
     });
 
     it('is refused above it when limits are not clamped', async () => {

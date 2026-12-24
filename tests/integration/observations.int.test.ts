@@ -4,6 +4,8 @@
  * @module tests/integration/observations.int.test
  */
 
+import { setImmediate } from 'node:timers/promises';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { readHourlyArchive } from '@/services/climate/hourly-archive.js';
 import { toStep } from '@/services/climate/time-steps.js';
@@ -22,6 +24,7 @@ import { measurementAnswer } from '../helpers/measurement-server.js';
 import { type SqlServer, startSqlTables } from '../helpers/sql-tables.js';
 import { CLIMATE, times } from '../helpers/station-server.js';
 import { startCall } from '../helpers/test-deadline.js';
+import { watchDecoding } from '../helpers/watch-decoding.js';
 
 const dwd = useFakeDwd();
 const HOUR_MS = 3_600_000;
@@ -59,32 +62,37 @@ const read = (station: string, call = startCall({ requestMs: 50_000, totalMs: 52
 describe('a long archive of hours', () => {
   it('is read with work in step with its length, and stops when the caller leaves', async () => {
     const SMALL = 40_000;
-    const [small, large] = ['1443', '3987'];
-    const names = [small, large].map((station) => pastFileName('TU', station));
+    const [small, large, left] = ['1443', '3987', '403'];
+    const names = [small, large, left].map((station) => pastFileName('TU', station));
     dwd.answer(pastFolder('TU'), pastListing('TU', names));
     serveHours(small, SMALL);
     serveHours(large, SMALL * GROWTH_FACTOR);
+    serveHours(left, SMALL);
 
-    /** The least of three readings. The files are kept packed after the first, so no request is in it. */
     const cpuOf = async (station: string, count: number): Promise<number> => {
-      const micros: number[] = [];
-      for (let round = 0; round < 4; round++) {
-        const before = process.threadCpuUsage();
-        const { record = null } = (await read(station)) ?? {};
-        const { system, user } = process.threadCpuUsage(before);
-        expect(record?.steps).toHaveLength(count);
-        if (round > 0) micros.push(system + user);
-      }
-      return Math.min(...micros);
+      const before = process.threadCpuUsage();
+      const { record = null } = (await read(station)) ?? {};
+      const { system, user } = process.threadCpuUsage(before);
+      expect(record?.steps).toHaveLength(count);
+      return system + user;
     };
     const smallMicros = await cpuOf(small, SMALL);
     expect((await cpuOf(large, SMALL * GROWTH_FACTOR)) / smallMicros).toBeLessThan(IN_STEP);
 
     // Other work gets a turn before the last row, so a caller can leave in the middle.
     const call = startCall({ requestMs: 50_000, totalMs: 52_000 });
-    const reading = read(large, call);
-    setImmediate(call.cancel);
-    await expect(reading).rejects.toMatchObject({ name: 'AbortError' });
+    const decoded = watchDecoding();
+    const reading = expect(read(left, call)).rejects.toMatchObject({
+      code: JsonRpcErrorCode.RequestCancelled,
+    });
+    await decoded.reaches(100_000);
+    call.cancel();
+    await reading;
+    const { total } = decoded;
+    for (let turn = 0; turn < 20; turn++) await setImmediate();
+    decoded.stop();
+    // One piece can be under way. The whole file has 1.9 MB.
+    expect(decoded.total - total).toBeLessThan(70_000);
   });
 });
 

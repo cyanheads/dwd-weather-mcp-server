@@ -8,6 +8,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { getReferenceList, REFERENCE_TOPICS } from '@/services/reference/reference-topics.js';
 import { toUtc } from '@/services/reference/source-entries.js';
 import { fact, inline, joinBlocks } from '../render/markdown.js';
+import { noticeTrailer } from '../render/notice.js';
 import { enumText, optionalText } from '../schemas/text-input.js';
 
 const referenceEntry = z
@@ -65,9 +66,7 @@ export const listReference = tool('dwd_list_reference', {
   enrichment: {
     notice: z.string().optional().describe('Says so when the filter matches nothing.'),
   },
-  enrichmentTrailer: {
-    notice: { render: (notice) => `> ${inline(notice)}` },
-  },
+  enrichmentTrailer: noticeTrailer,
 
   handler({ filter, topic }, ctx) {
     const now = new Date();

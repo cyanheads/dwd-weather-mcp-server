@@ -571,6 +571,32 @@ describe('the dates of a record', () => {
   });
 });
 
+describe('a name with its state behind a comma', () => {
+  it.each([
+    'Buchenbach, Baden-Württemberg',
+    'Buchenbach, BW',
+    'Buchenbach , Baden-Wuerttemberg',
+    'Buchenbach, Baden-Württemberg, Germany',
+    'Buchenbach, Deutschland',
+  ])('is found: %s', async (query) => {
+    expect(idsOf(await find({ query }))).toEqual(['cdc:757']);
+  });
+
+  it('is searched in that state only', async () => {
+    const { data } = await find({ query: 'Buchenbach, Hessen' });
+    expect(data.notice).toBe(
+      'No station matches. One without the state filter is Buchenbach (cdc:757, Baden-Württemberg).',
+    );
+  });
+
+  it('may not go with another state', async () => {
+    expect(await errorOf({ query: 'Buchenbach, Bayern', state: 'Hessen' })).toMatchObject({
+      message: 'The state in query is Bayern, but state is Hessen.',
+      reason: 'location_conflict',
+    });
+  });
+});
+
 describe('when no station matches', () => {
   const noticeOf = async (input: Input) => {
     const result = await find(input);
@@ -622,12 +648,51 @@ describe('when no station matches', () => {
 
   it('names one that measures neither temperature nor rain', async () => {
     expect(await noticeOf({ query: 'Winterbach' })).toBe(
-      'No station matches. Winterbach/Remstal (cdc:10510) would, but it has no values of temperature or precipitation for the interval day.',
+      'No station matches. Winterbach/Remstal (cdc:10510) meets the other filters, but has no values of temperature or precipitation for the interval day.',
     );
   });
 
-  it('says only that when no station has the name', async () => {
-    expect(await noticeOf({ query: 'Atlantis' })).toBe('No station matches.');
+  it('names the element that the one asked for never measured', async () => {
+    expect(await noticeOf({ element: 'snow_depth', station_id: 'cdc:10510' })).toBe(
+      'No station matches. Winterbach/Remstal (cdc:10510) meets the other filters, but has no values of snow_depth for the interval day.',
+    );
+  });
+
+  it('names one in another state, and which', async () => {
+    const elsewhere = 'No station matches. One without the state filter is';
+    expect(await noticeOf({ query: 'Buchenbach', state: 'Hessen' })).toBe(
+      `${elsewhere} Buchenbach (cdc:757, Baden-Württemberg).`,
+    );
+    expect(await noticeOf({ state: 'Bayern', station_id: 'cdc:1443' })).toBe(
+      `${elsewhere} Freiburg (cdc:1443, Baden-Württemberg).`,
+    );
+    expect(await noticeOf({ place: 'Hessen', query: 'Buchenbach' })).toBe(
+      'No station matches. One without the place filter is Buchenbach (cdc:757, Baden-Württemberg).',
+    );
+  });
+
+  it('names one farther away than any radius reaches as one without the place', async () => {
+    expect(await noticeOf({ place: 'Kiel', query: 'Buchenbach' })).toMatch(
+      /^No station matches\. The nearest one without the place filter is Buchenbach \(cdc:757\), 7\d\d(\.\d)? km away\.$/,
+    );
+    dwd.answer(MAPS, cellsAnswer({ Gemeinden: ['708311002,Freiburg-Ost mit Schwarzwald'] }));
+    expect(await noticeOf({ latitude: 47.995, longitude: 7.85, query: 'Helgoland' })).toContain(
+      'without the latitude and longitude filter is Helgoland (cdc:2115), ',
+    );
+    expect(await noticeOf({ place: 'Kiel', query: 'Buchenbach', radius_km: 300 })).toContain(
+      'without the place filter is Buchenbach (cdc:757), ',
+    );
+  });
+
+  it('says when no station has the name, whatever else was sent', async () => {
+    const unknown = 'No station matches. No station has all the words of query in its name.';
+    expect(await noticeOf({ query: 'Atlantis' })).toBe(unknown);
+    expect(await noticeOf({ ...near, active_only: true, query: 'Atlantis', state: 'BW' })).toBe(
+      unknown,
+    );
+    expect(await noticeOf({ query: 'Hamburg', station_id: 'cdc:1443' })).toBe(
+      'No station matches. The station Freiburg (cdc:1443) does not have all the words of query in its name.',
+    );
   });
 });
 
@@ -703,11 +768,13 @@ describe('the cap of 200 stations', () => {
     expect(above.data).toMatchObject({
       cap: 200,
       next_offset: 200,
-      notice: "limit 201 is above this tool's maximum; 200 were returned.",
+      notice: "limit 201 is above this tool's maximum of 200; 200 were returned.",
     });
     const rest = await run(tool, { limit: 5000, offset: 200, state: 'BW' });
     expect(rest.data.stations).toHaveLength(5);
-    expect(rest.data.notice).toBe("limit 5000 is above this tool's maximum; 5 were returned.");
+    expect(rest.data.notice).toBe(
+      "limit 5000 is above this tool's maximum of 200; 5 were returned.",
+    );
   });
 
   it('is an error above it when limits are not clamped', async () => {

@@ -1,10 +1,11 @@
 /**
- * @fileoverview Position and height of a station as DWD's lists write them, or an error that names the station.
+ * @fileoverview Position, height and dates of a station as DWD's lists write them, or an error that names the station.
  * @module services/stations/site-values
  */
 
 import { upstreamChanged } from '@/services/dwd/dwd-errors.js';
 import type { GeoPoint } from '@/services/places/geo-point.js';
+import { isCalendarDate } from '@/services/time/calendar-date.js';
 
 const METRES = /^-?\d+(?:\.\d+)?$/;
 
@@ -14,6 +15,14 @@ export function readElevation(text: string, station: string): number {
     throw upstreamChanged(`the elevation of ${station} cannot be read.`, { station });
   }
   return Number(text);
+}
+
+/** The first or last day of one of its sites, `YYYY-MM-DD`. */
+export function readSiteDate(text: string, which: 'first' | 'last', station: string): string {
+  if (!isCalendarDate(text)) {
+    throw upstreamChanged(`the ${which} day of a site of ${station} cannot be read.`, { station });
+  }
+  return text;
 }
 
 /** Takes the result of the parser for the list's way of writing coordinates. */

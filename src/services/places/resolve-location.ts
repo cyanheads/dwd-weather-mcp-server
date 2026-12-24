@@ -5,7 +5,7 @@
  * @module services/places/resolve-location
  */
 
-import { ATTRIBUTION } from '@/mcp-server/tools/schemas/attribution.js';
+import { ATTRIBUTION } from '@/services/dwd/attribution.js';
 import type { Deadline } from '@/services/dwd/deadline.js';
 import {
   outsideGermany,
@@ -15,7 +15,7 @@ import {
   placeNotFound,
   placeTooBroad,
 } from '@/services/dwd/dwd-errors.js';
-import { ifReadable } from '@/services/stations/if-readable.js';
+import { ifReadable } from '@/services/dwd/if-readable.js';
 import type { SynopticStation } from '@/services/stations/synoptic-stations.js';
 import { findCells } from './cell-map.js';
 import { findNamed, type Named, type NamedPlace, toCandidates } from './find-named.js';
@@ -25,8 +25,6 @@ import { placeKey } from './normalize-name.js';
 import { getPlaceIndex, type Place, type PlaceIndex, type WarningCell } from './place-index.js';
 import { findState, GERMANY, type GermanState, stateOfKey } from './regions.js';
 import type { ResolvedPlace } from './resolved-place.js';
-
-export type { WarningCell } from './place-index.js';
 
 /** What the caller named: a place still to be looked up, or a point. */
 export type LocationQuery = { by: 'place'; place: string } | { by: 'point'; point: GeoPoint };

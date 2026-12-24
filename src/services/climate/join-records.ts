@@ -34,14 +34,19 @@ export function unionOfSteps(records: readonly NamedRecord[]): Int32Array {
   if (!first) return new Int32Array();
   if (others.length === 0) return first.record.steps;
 
-  const all = new Int32Array(records.reduce((sum, { record }) => sum + record.steps.length, 0));
-  let size = 0;
+  const starts = records.map(({ record }) => record.steps.at(0) ?? Infinity);
+  const start = Math.min(...starts);
+  const end = Math.max(...records.map(({ record }) => record.steps.at(-1) ?? -Infinity));
+  // One mark for each step between the ends takes less time than sorting the steps of all records.
+  const isTaken = new Uint8Array(Math.max(0, end - start + 1));
   for (const { record } of records) {
-    all.set(record.steps, size);
-    size += record.steps.length;
+    const { steps } = record;
+    for (let at = 0; at < steps.length; at++) isTaken[(steps[at] ?? start) - start] = 1;
   }
-  all.sort();
-  return all.filter((step, at) => step !== all[at - 1]);
+  const all = new Int32Array(isTaken.length);
+  let size = 0;
+  for (let at = 0; at < isTaken.length; at++) if (isTaken[at] === 1) all[size++] = start + at;
+  return all.subarray(0, size);
 }
 
 /** Goes through the records together, oldest first. `steps` is an unbroken part of {@link unionOfSteps}. */

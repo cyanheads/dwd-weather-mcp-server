@@ -7,6 +7,7 @@
 import type { ClimateInterval, ElementName } from '@/services/climate/elements.js';
 import { INTERVAL_WORDS } from '@/services/climate/time-steps.js';
 import { distanceKm, type GeoPoint } from '@/services/places/geo-point.js';
+import type { Closure } from './closures.js';
 import {
   firstDay,
   hasYears,
@@ -99,6 +100,8 @@ const FAR_KM = 100;
 const LONG_RECORD_YEARS = 30;
 
 export interface ClimateNeed {
+  /** When a station, by its id, was closed around a date. */
+  readonly closureOf: (id: string, date: string) => Closure | undefined;
   /** Several are looked for at one station. When none has them all, the first one decides. */
   readonly elements: readonly [ElementName, ...ElementName[]];
   readonly interval: ClimateInterval;
@@ -109,21 +112,21 @@ export interface ClimateNeed {
 
 /** For climate stations, by what the inventory says about their series. */
 export function climateStationRules(need: ClimateNeed): ChoiceRules {
-  const { elements, interval, inventories, period } = need;
+  const { closureOf, elements, interval, inventories, period } = need;
   const now = new Date();
   const [first, ...others] = elements;
 
   /** A rule that every one of the elements has to meet. */
   const rule = (
     wanted: readonly ElementName[],
-    test: (span: RecordSpan, element: ElementName) => boolean,
+    test: (span: RecordSpan, element: ElementName, id: string) => boolean,
     rest: Omit<ChoiceRule, 'fits'>,
   ): ChoiceRule => ({
     ...rest,
     fits: (id) =>
       wanted.every((element) => {
         const span = inventories.get(element)?.get(id);
-        return span !== undefined && test(span, element);
+        return span !== undefined && test(span, element, id);
       }),
   });
   const series = (wanted: readonly ElementName[]) => `${INTERVAL_WORDS[interval]} ${list(wanted)}`;
@@ -135,17 +138,23 @@ export function climateStationRules(need: ClimateNeed): ChoiceRules {
   const covering = (wanted: readonly ElementName[]): ChoiceRule[] => {
     if (!period) return [];
     const { from, to } = period;
-    const covers = (span: RecordSpan, element: ElementName) => {
+    const covers = (span: RecordSpan, element: ElementName, id: string) => {
       const published = newest.get(element) ?? to;
       const last = lastDay(span);
-      return firstDay(span) <= from && from <= published && (last >= to || last >= published);
+      return (
+        firstDay(span) <= from &&
+        from <= published &&
+        (last >= to || last >= published) &&
+        !closureOf(id, from) &&
+        !closureOf(id, to)
+      );
     };
     const isPublished = to <= (newest.get(first) ?? to);
     const end = isPublished ? to : 'the newest date published';
     return [
       rule(wanted, covers, {
         maxKm: NEAR_KM,
-        // The inventory gives the ends of a record, not its gaps.
+        // Only the ends are checked. A gap in between is shown with the values.
         that: `has a ${series(wanted)} record spanning ${from} to ${end}`,
       }),
     ];

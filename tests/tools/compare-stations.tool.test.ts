@@ -656,7 +656,9 @@ describe('a page of the stations', () => {
     const capped = await read({ ...ONE_DAY, limit: 5000 });
     expect(capped.stations).toHaveLength(100);
     expect(capped).toMatchObject({ cap: 100, next_offset: 100, shown: 100, stations_total: 101 });
-    expect(capped.notice).toBe("limit 5000 is above this tool's maximum; 100 were returned.");
+    expect(capped.notice).toBe(
+      "limit 5000 is above this tool's maximum of 100; 100 were returned.",
+    );
     const last = await read({ ...ONE_DAY, limit: 100, offset: 100 });
     expect(idsOf(last)).toEqual(['cdc:20100']);
     expect(last).not.toHaveProperty('notice');
@@ -1082,6 +1084,45 @@ describe('the sentence on the day of rain', () => {
   });
 });
 
+describe('what DWD says against its own values', () => {
+  const FAULTY =
+    'Im Zeitraum 1.3.2021 - 30.9.2021 fehlerbehaftete einzelne Messwerte durch Geraeteproblem.';
+  const REMARKED: readonly DefinitionRow[] = [
+    ['3490', 'P1D_RR', '2005-01-01', '2026-12-22', REPORTS, FROM_SIX, FAULTY],
+    ['6327', 'P1D_RR', '2005-01-01', '2026-12-22', REPORTS, FROM_SIX, FAULTY],
+    ['4219', 'P1D_RR', '2005-01-01', '2026-12-22', REPORTS, FROM_SIX],
+  ];
+
+  it('is pointed out for the stations with a remark on the period', async () => {
+    serve({ definitions: REMARKED });
+    const { notice, stations } = await read(AROUND);
+    const nameOf = (id: string) => stations.find((one) => one.id === id)?.name;
+    expect(notice).toContain(
+      `DWD has a remark on precipitation at ${nameOf('cdc:3490')} (cdc:3490) and ${nameOf('cdc:6327')} (cdc:6327) that may concern this period; it follows "Considerations:" in day_definitions.`,
+    );
+  });
+
+  it('is left alone where the remark is about other months', async () => {
+    serve({ definitions: REMARKED, values: { P1D_RR: [] } });
+    const later = await read({ ...AROUND, end: '2022-07-17', start: '2022-07-12' });
+    expect(later.notice).not.toContain('remark');
+  });
+
+  it('is said of a total that holds a value it objected to', async () => {
+    const twoDays = ['2021-07-12', '2021-07-13'];
+    const objected = rowsOf('3490', twoDays, [10, 197.1]).map((row) =>
+      row.value === 197.1 ? { ...row, flag: 7 } : row,
+    );
+    serve({ values: { P1D_RR: [...objected, ...rowsOf('6327', twoDays, [1, 2])] } });
+    const days = { ...FLOOD, end: '2021-07-13' };
+    const { notice, stations } = await read({ ...days, ...listOf('3490', '6327') });
+    expect(stations.map(({ total }) => total)).toEqual([207.1, 3]);
+    expect(notice).toContain(
+      `The total of ${stations[0]?.name} (cdc:3490) includes values DWD objected to; quality marks them.`,
+    );
+  });
+});
+
 describe('a station whose record does not reach the period', () => {
   it('is left out and counted in a circle', async () => {
     // Adenau's gauge was taken down in October 2022, 16 days before this.
@@ -1110,6 +1151,24 @@ describe('a station whose record does not reach the period', () => {
     expect(result).toMatchObject({ stations_outside_record: 2, stations_total: 1 });
     expect(result.notice).toContain(
       'Left out, because their record of precipitation does not reach this period: Adenau (Kempenich) (cdc:15827, record 2021-01-01 to 2022-10-16); Winterbach/Remstal (cdc:10510, never measured it).',
+    );
+  });
+
+  it('is named with the years it was closed, where it stood at another site before and after', async () => {
+    const sites: SiteRow[] = [
+      ['5791', 'Zülpich-Enzen', '1947-07-01', '2002-03-31', '6.6945', '50.6575', '185'],
+      ['5791', 'Zülpich-Enzen', '2022-03-10', '2026-12-31', '6.7045', '50.6675', '189.2'],
+    ];
+    serve({
+      series: [...AHR_SERIES, ['5791', 'P1D_RR', '1931-01-01T00:00:00', '2026-12-23T00:00:00']],
+      sites: [...AHR_SITES, ...sites],
+      values: { P1D_RR: [] },
+    });
+    const day = { element: 'precipitation', end: '2021-07-14', start: '2021-07-14' } as const;
+    const result = await read({ ...listOf('5791'), ...day });
+    expect(result).toMatchObject({ stations: [], stations_outside_record: 1, stations_total: 0 });
+    expect(result.notice).toContain(
+      'Left out, because their record of precipitation does not reach this period: Zülpich-Enzen (cdc:5791, closed 2002-04-01 to 2022-03-09).',
     );
   });
 
@@ -1195,7 +1254,7 @@ describe('a station that DWD gives no place for', () => {
 
 describe('the values withdrawn at Lingen', () => {
   const LINGEN =
-    "DWD withdrew the 42.6 °C reported at Lingen on 2019-07-25 and that station's data from 2017 on, so it is not in this record: https://www.dwd.de/DE/presse/pressemitteilungen/DE/2020/20201217_annulierung_lingen_news.html";
+    "DWD withdrew the 42.6 °C reported at Lingen (cdc:3023) on 2019-07-25 and that station's data from 2017 on, because plants east of the site had made it read too high, so it is not in this record. dwd_list_reference with topic quality has the details. DWD's announcement: https://www.dwd.de/DE/presse/pressemitteilungen/DE/2020/20201217_annulierung_lingen_news.html";
   const world: World = {
     definitions: [],
     series: [
@@ -1447,6 +1506,13 @@ describe('a call that cannot be answered', () => {
   ])('has %s: %s', async (_title, reason, code, input) => {
     dwd.answer(CLIMATE, ...times(3, usual()));
     expect(await errorOf(input)).toMatchObject({ code, reason });
+  });
+
+  it('says when hourly values end, where a period has none', async () => {
+    const minutes = { end: '2021-07-14T10:50', start: '2021-07-14T10:10' };
+    expect(await errorOf({ ...FLOOD, ...IDS, ...minutes, interval: 'hour' })).toMatchObject({
+      message: 'No hourly value ends between start and end. They end on the full hour.',
+    });
   });
 
   it('names a place that does not exist', async () => {

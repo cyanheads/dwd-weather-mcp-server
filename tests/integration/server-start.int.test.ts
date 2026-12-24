@@ -121,4 +121,15 @@ describe('an invalid setting', () => {
       await expect(startStdioServer(SCRIPT, { [name]: 'perhaps' })).rejects.toThrow(name);
     },
   );
+
+  it('of the framework is reported in the same words, without a stack', async () => {
+    const settings = { CANVAS_PROVIDER_TYPE: 'sqlite', MCP_LOG_LEVEL: 'loud' };
+    const { message } = await startStdioServer(SCRIPT, settings).then(
+      () => new Error('It has started.'),
+      (error: Error) => error,
+    );
+    expect(message).toContain('CANVAS_PROVIDER_TYPE');
+    expect(message).toContain('MCP_LOG_LEVEL');
+    expect(message).not.toMatch(/^\s+at /m);
+  });
 });

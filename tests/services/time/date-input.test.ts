@@ -34,7 +34,9 @@ const INVALID_DATE = {
   code: JsonRpcErrorCode.ValidationError,
   data: {
     reason: 'invalid_date',
-    recovery: { hint: 'Send dates as YYYY-MM-DD, YYYY-MM or YYYY, with start on or before end.' },
+    recovery: {
+      hint: 'Correct the date as the message says. Dates are YYYY-MM-DD, YYYY-MM or YYYY; a time such as 2026-07-01T17:00 is German time, and 2026-07-01T15:00Z is UTC.',
+    },
   },
 };
 
@@ -130,7 +132,7 @@ describe('dates with a time', () => {
       const error = thrownBy(() => parse(text));
       expect(error).toMatchObject(INVALID_DATE);
       expect((error as McpError).message).toBe(
-        `start names a time that does not exist in Germany, because clocks were put forward over it: "${text}".`,
+        `start names a time that does not exist in Germany, because clocks were put forward over it: "${text}". Send a time one hour later, or give its offset, such as Z for UTC.`,
       );
     },
   );
@@ -269,7 +271,7 @@ describe('parseDateRange', () => {
     });
   });
 
-  // The day after 9999-12-31 has a five-digit year, which the date arithmetic cannot hold: a bare RangeError comes out.
+  // A period may end on the last date that is written with four digits.
   it.each(['9999-12-31', '9999-12', '9999'])(
     'reads an end of %s, as sent for a period without one, or refuses it as invalid_date',
     (end) => {

@@ -4,11 +4,19 @@
  * @module services/climate/ranking
  */
 
+import { daysInMonth } from '@/services/time/calendar-date.js';
 import type { ClimateInterval } from './elements.js';
-import { isDoubtful } from './quality.js';
-import { compareValues, type RankOrder, ranksAbove } from './ranking-parts.js';
-import { type RecordValue, readValues, type SeriesRecord } from './series-record.js';
-import { type StepRange, stepText } from './time-steps.js';
+import { isObjectedTo } from './quality.js';
+import { compareValues, type Ranked, type RankOrder, ranksAbove } from './ranking-parts.js';
+import { type RecordValue, readValues, type SeriesRecord, sliceRecord } from './series-record.js';
+import {
+  countSteps,
+  datesOfSteps,
+  intersectSteps,
+  type StepRange,
+  stepText,
+  toStep,
+} from './time-steps.js';
 
 /** The daily, monthly or yearly values of a station, best first. Equal ones are in order of date. */
 export interface RecordRanking {
@@ -20,10 +28,7 @@ export interface RecordRanking {
 
 export type DoubtfulValue = RecordValue & { readonly flag: number };
 
-export interface RankedValue extends RecordValue {
-  /** Equal values share a rank, and the next one counts all before it: 1, 2, 2, 4. */
-  readonly rank: number;
-}
+export type RankedValue = Ranked<RecordValue>;
 
 export interface RankingPage {
   /** All values DWD objected to that would rank on this page, best first. */
@@ -32,16 +37,14 @@ export interface RankingPage {
   readonly rows: readonly RankedValue[];
 }
 
-const isObjectedTo = (value: RecordValue): value is DoubtfulValue => isDoubtful(value.flag);
-
 /** @param month 1 to 12, to rank only this calendar month of every year. Yearly values have none. */
 export function rankRecord(
   record: SeriesRecord,
   { month, order }: { month?: number | undefined; order: RankOrder },
 ): RecordRanking {
-  const values = [...readValues(record)]
-    .filter(({ step }) => month === undefined || monthOf(step, record.interval) === month)
-    .sort((a, b) => compareValues[order](a.value, b.value) || a.step - b.step);
+  const values = [...valuesOf(record, month)].sort(
+    (a, b) => compareValues[order](a.value, b.value) || a.step - b.step,
+  );
   return {
     doubtful: values.filter(isObjectedTo),
     order,
@@ -101,31 +104,57 @@ export function findMissingYears(
   life: StepRange,
   month?: number,
 ): RecordYears {
-  const { interval, steps } = record;
-  const isWanted = (step: number) => month === undefined || monthOf(step, interval) === month;
-  const expected = new Map<number, number>();
-  for (let step = life.from; step <= life.to; step++) {
-    if (isWanted(step)) countUp(expected, yearOf(step, interval));
-  }
-  const present = new Map<number, number>();
-  for (const step of steps) if (isWanted(step)) countUp(present, yearOf(step, interval));
-
   const withoutData: number[] = [];
   let incompleteCount = 0;
-  for (const [year, count] of expected) {
-    const found = present.get(year) ?? 0;
+  for (const [year, steps] of stepsByYear(life, record.interval, month)) {
+    const found = sliceRecord(record, steps).steps.length;
     if (found === 0) withoutData.push(year);
-    else if (found < count) incompleteCount++;
+    else if (found < countSteps(steps)) incompleteCount++;
   }
   return { incompleteCount, withoutData };
 }
 
-function countUp(counts: Map<number, number>, key: number): void {
-  counts.set(key, (counts.get(key) ?? 0) + 1);
+/** The part of each year that lies in a range, or of one calendar month of each year. Years without any are left out. */
+function* stepsByYear(
+  range: StepRange,
+  interval: ClimateInterval,
+  month?: number,
+): Generator<[year: number, steps: StepRange]> {
+  if (countSteps(range) === 0) return;
+  const { first, last } = datesOfSteps(range, interval);
+  const [from, to] = [month ?? 1, month ?? 12].map((it) => String(it).padStart(2, '0'));
+  for (let year = Number(first.slice(0, 4)); year <= Number(last.slice(0, 4)); year++) {
+    const begin = toStep(`${year}-${from}-01`.slice(0, interval === 'year' ? 4 : 10), interval);
+    const end = toStep(
+      `${year}-${to}-${daysInMonth(year, month ?? 12)}`.slice(0, interval === 'year' ? 4 : 10),
+      interval,
+    );
+    const steps = intersectSteps(range, { from: begin, to: end });
+    if (countSteps(steps) > 0) yield [year, steps];
+  }
 }
 
-function yearOf(step: number, interval: ClimateInterval): number {
-  return Number(stepText(step, interval).slice(0, 4));
+/** The values of a record, or those of one calendar month of every year. */
+function* valuesOf(record: SeriesRecord, month?: number): Generator<RecordValue> {
+  const [from, to] = [record.steps.at(0), record.steps.at(-1)];
+  if (month === undefined || from === undefined || to === undefined) yield* readValues(record);
+  else {
+    for (const [, steps] of stepsByYear({ from, to }, record.interval, month)) {
+      yield* readValues(sliceRecord(record, steps));
+    }
+  }
+}
+
+/** The rank a value has among those of one calendar month: one more than the number of better values. */
+export function rankInMonth(
+  record: SeriesRecord,
+  { month, order, value }: { month: number; order: RankOrder; value: number },
+): number {
+  let rank = 1;
+  for (const other of valuesOf(record, month)) {
+    if (!isObjectedTo(other) && ranksAbove[order](other.value, value)) rank++;
+  }
+  return rank;
 }
 
 /** The calendar month of a day or month, 1 to 12. */

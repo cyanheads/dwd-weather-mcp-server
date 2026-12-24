@@ -11,7 +11,7 @@ import { fetchDwdIfPresent } from '@/services/dwd/dwd-client.js';
 import { elementNotInInterval, upstreamChanged } from '@/services/dwd/dwd-errors.js';
 import { freshFor, SharedLoad } from '@/services/dwd/shared-load.js';
 import { readZip } from '@/services/dwd/zip.js';
-import { stationCode } from '@/services/stations/station-ids.js';
+import { fileNumber } from '@/services/stations/station-ids.js';
 import { convertValue, type ElementName, getClimateLayer } from './elements.js';
 import { emptyRecord, RecordBuilder, type SeriesRecord } from './series-record.js';
 import { stampToStep } from './time-steps.js';
@@ -139,8 +139,7 @@ export async function getNewestTenMinutes(
     });
   }
   const { code, folder } = group;
-  const station = stationCode(stationId).padStart(5, '0');
-  const path = `${ROOT}/${folder}/now/10minutenwerte_${code}_${station}_now.zip`;
+  const path = `${ROOT}/${folder}/now/10minutenwerte_${code}_${fileNumber(stationId)}_now.zip`;
   const { value } = await nowFiles.get(path, deadline);
   return value?.get(element) ?? emptyRecord('10min');
 }

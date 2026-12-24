@@ -4,7 +4,12 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { addDays, daysBetween, daysInMonth } from '@/services/time/calendar-date.js';
+import {
+  addDays,
+  daysBetween,
+  daysInMonth,
+  isCalendarDate,
+} from '@/services/time/calendar-date.js';
 
 describe('addDays', () => {
   it.each([
@@ -24,6 +29,33 @@ describe('addDays', () => {
     ['2026-01-01', 365, '2027-01-01'],
   ])('%s and %i days is %s', (date, days, result) => {
     expect(addDays(date, days)).toBe(result);
+  });
+});
+
+describe('isCalendarDate', () => {
+  it.each(['1719-01-01', '1900-02-28', '2000-02-29', '2026-12-31', '9999-12-31'])(
+    'takes %s',
+    (date) => {
+      expect(isCalendarDate(date)).toBe(true);
+    },
+  );
+
+  it.each([
+    '',
+    '1900-02-29',
+    '2026-00-10',
+    '2026-02-30',
+    '2026-04-31',
+    '2026-12-00',
+    '2026-13-01',
+    '2026-1-1',
+    '20261231',
+    '31.12.2026',
+    '2026-12-31T00:00:00',
+    ' 2026-12-31',
+    '2026-12-31\n',
+  ])('does not take %j', (text) => {
+    expect(isCalendarDate(text)).toBe(false);
   });
 });
 

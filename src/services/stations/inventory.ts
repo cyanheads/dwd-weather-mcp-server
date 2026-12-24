@@ -14,7 +14,7 @@ import type { Deadline } from '@/services/dwd/deadline.js';
 import { upstreamChanged } from '@/services/dwd/dwd-errors.js';
 import { SharedLoad } from '@/services/dwd/shared-load.js';
 import { allOf, equals, fetchRows, oneOf } from '@/services/dwd/wfs.js';
-import { addDays, daysInMonth } from '@/services/time/calendar-date.js';
+import { addDays, daysInMonth, isCalendarDate } from '@/services/time/calendar-date.js';
 import { CLIMATE_INDEX } from './index-lifetimes.js';
 import { climateStationId, stationCode } from './station-ids.js';
 
@@ -43,7 +43,9 @@ const ENGLISH = equals('LANGUAGE', 'en');
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/;
 
 function toSpanTime(time: string, interval: ClimateInterval): string {
-  if (!TIME.test(time)) throw upstreamChanged(`the inventory has the unknown time "${time}".`);
+  if (!TIME.test(time) || !isCalendarDate(time.slice(0, 10))) {
+    throw upstreamChanged(`the inventory has the unknown time "${time}".`);
+  }
   switch (interval) {
     case 'year':
       return time.slice(0, 4);
@@ -57,9 +59,12 @@ function toSpanTime(time: string, interval: ClimateInterval): string {
   }
 }
 
+/** A {@link RecordSpan} while its rows are being added. */
+type GrowingSpan = { -readonly [End in keyof RecordSpan]: RecordSpan[End] };
+
 /** Adds one row to the spans under `key`. A station that moved has a row for each site, and the span takes in all. */
 function addRow(
-  spans: Map<string, { first: string; last: string }>,
+  spans: Map<string, GrowingSpan>,
   key: string,
   row: Record<'RESULT_TIME_BEGIN' | 'RESULT_TIME_END', string>,
   interval: ClimateInterval,
@@ -88,7 +93,7 @@ const inventories = new SharedLoad<Inventory>({
         source: 'inventory',
       },
       (rows) => {
-        const spans = new Map<string, { first: string; last: string }>();
+        const spans = new Map<string, GrowingSpan>();
         for (const row of rows) {
           addRow(spans, climateStationId(row.OBSERVING_FACILITY_CODE), row, series.interval);
         }
@@ -133,9 +138,7 @@ export function fetchStationInventories(
       source: 'inventory',
     },
     (rows) => {
-      const spans = new Map<string, Map<string, { first: string; last: string }>>(
-        ids.map((id) => [id, new Map()]),
-      );
+      const spans = new Map<string, Map<string, GrowingSpan>>(ids.map((id) => [id, new Map()]));
       for (const row of rows) {
         const property = row.OBSERVED_PROPERTY_CODE;
         const interval = SERIES_BY_PROPERTY.get(property)?.interval;

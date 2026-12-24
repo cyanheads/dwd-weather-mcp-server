@@ -14,6 +14,7 @@ import {
   type ReferencePeriod,
   yearsOf,
 } from '@/services/climate/reference-periods.js';
+import { ATTRIBUTION } from '@/services/dwd/attribution.js';
 import { startDeadline } from '@/services/dwd/deadline.js';
 import { REGIONAL_COLUMNS } from '@/services/places/regions.js';
 import {
@@ -33,16 +34,10 @@ import {
   valuesOf,
 } from '@/services/regional/regional-series.js';
 import { monthName } from '@/services/time/calendar-date.js';
-import {
-  type Column,
-  fact,
-  factList,
-  inline,
-  joinBlocks,
-  renderTable,
-} from '../render/markdown.js';
-import { renderAttribution, renderStagedTable } from '../render/result-blocks.js';
-import { ATTRIBUTION, attributionOutput } from '../schemas/attribution.js';
+import { type Column, fact, factList, joinBlocks, renderTable } from '../render/markdown.js';
+import { addNotice, noticeTrailer } from '../render/notice.js';
+import { renderAttribution, renderNextOffset, renderStagedTable } from '../render/result-blocks.js';
+import { attributionOutput } from '../schemas/attribution.js';
 import { applyLimit, limitInput, offsetInput } from '../schemas/limit-input.js';
 import { blankAsUnset, enumText } from '../schemas/text-input.js';
 
@@ -201,9 +196,7 @@ export const getRegionalClimate = tool(NAME, {
     shown: z.number().optional().describe('Years on this page.'),
     cap: z.number().optional().describe('The limit this page was served with.'),
   },
-  enrichmentTrailer: {
-    notice: { render: (notice) => `> ${inline(notice)}` },
-  },
+  enrichmentTrailer: noticeTrailer,
 
   errors: [
     {
@@ -313,7 +306,7 @@ export const getRegionalClimate = tool(NAME, {
       ? await stageTable(ctx, toStageRequest(series, element, period))
       : undefined;
 
-    const notices = [
+    addNotice(ctx, [
       ranked && limit.notice?.(ranking.length),
       ranked && offset >= ranked.length
         ? `offset ${offset} is past the end: the ranking has ${ranked.length} years.`
@@ -329,8 +322,7 @@ export const getRegionalClimate = tool(NAME, {
         ? `DWD could not be read again just now, so there may be a newer file than that of ${fileDate}.`
         : undefined,
       staged && !staged.isStaged ? staged.notice : undefined,
-    ].filter((sentence) => sentence !== undefined);
-    if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
+    ]);
     if (ranked) ctx.enrich.total(ranked.length);
     if (hasMore) ctx.enrich({ truncated: true, shown: ranking.length, cap: limit.value });
 
@@ -397,7 +389,7 @@ export const getRegionalClimate = tool(NAME, {
         : regions.length > 1
           ? 'The ranking of all years is given for one region at a time.'
           : 'No year on this page.',
-      next_offset === undefined ? undefined : `**Next offset:** ${next_offset}`,
+      renderNextOffset(next_offset),
       table && renderStagedTable(table),
       renderAttribution(result.attribution),
     ]);

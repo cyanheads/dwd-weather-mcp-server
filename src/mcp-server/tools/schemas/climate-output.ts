@@ -6,9 +6,26 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 
-const latitude = z.number().describe('Latitude, decimal degrees.');
-const longitude = z.number().describe('Longitude, decimal degrees.');
-const elevation = z.number().describe('Height above sea level in metres.');
+/** A position and height, as every tool that lists stations or points gives them. */
+export const latitude = z.number().describe('Latitude, decimal degrees.');
+export const longitude = z.number().describe('Longitude, decimal degrees.');
+export const elevation = z.number().describe('Height above sea level in metres.');
+
+/** DWD's rating of a value in a ranking. */
+export const rankedQualityFields = {
+  quality_flag: z
+    .number()
+    .optional()
+    .describe(
+      'DWD quality flag, such as 3 for confirmed; dwd_list_reference with topic quality explains them. Absent when DWD gave none.',
+    ),
+  quality_level: z
+    .number()
+    .optional()
+    .describe(
+      'DWD control level, 1 (formal check only) to 10 (finished). Values up to 1980 reach 5 at best. Absent when DWD gave none.',
+    ),
+};
 
 /** The station the values come from. */
 export const stationOutput = z

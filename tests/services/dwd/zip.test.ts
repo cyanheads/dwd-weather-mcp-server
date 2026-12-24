@@ -1,12 +1,12 @@
 /**
- * @fileoverview DWD's zip and KMZ files: what is taken out of them, and that a damaged, cut or oversized one is refused
- * before it costs anything. The limits are those of the table in `docs/design.md`, § Client rules.
+ * @fileoverview DWD's zip and KMZ files: what is taken out of them, and that a damaged, cut or oversized one is refused.
+ * The limits are those of the table in `docs/design.md`, § Client rules.
  * @module tests/services/dwd/zip.test
  */
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { describe, expect, it } from 'vitest';
-import { type ArchiveLimit, readZip } from '@/services/dwd/zip.js';
+import { type ArchiveLimit, openZip, readZip } from '@/services/dwd/zip.js';
 import { type ZipInput, zipFile } from '../../helpers/zip-file.js';
 
 const MB = 1_000_000;
@@ -234,5 +234,48 @@ describe('a damaged archive', () => {
     const start = 30 + KML.length + 28;
     wrong.fill(0xff, start, start + 10);
     expect((failureOf(() => read(wrong, 'forecast_kmz')) as Error).cause).toBeInstanceOf(Error);
+  });
+});
+
+describe('an archive opened to be read in pieces', () => {
+  const inPieces = async (archive: Uint8Array, limit: ArchiveLimit = 'hourly_zip') => {
+    const files: [string, Uint8Array[]][] = [];
+    for (const file of openZip(archive, limit)) {
+      const pieces: Uint8Array[] = [];
+      for await (const piece of file.pieces()) pieces.push(piece);
+      files.push([file.name, pieces]);
+    }
+    return files;
+  };
+
+  it.each([false, true])('gives the same files, 64 KB at a time (stored: %s)', async (stored) => {
+    const files = WARNINGS.map((file) => ({ ...file, stored }));
+    const read = await inPieces(zipFile(files));
+    expect(read.map(([name, pieces]) => [name, text(Buffer.concat(pieces))])).toEqual(EXPANDED);
+    const sizes = read.flatMap(([, pieces]) => pieces.map(({ byteLength }) => byteLength));
+    expect(sizes.length).toBeGreaterThan(2);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(65_536);
+  });
+
+  it('is refused by the sizes in its directory before a file is read', () => {
+    const large = zipFile([{ content: 'x', declaredBytes: 120 * MB + 1, name: KML }]);
+    expect(failureOf(() => openZip(large, 'hourly_zip'))).toMatchObject(
+      changed('the archive expands to 120000001 bytes, over the 120000000 allowed.'),
+    );
+  });
+
+  it.each([
+    ['holds more than the directory says', { declaredBytes: 99_999 }],
+    ['holds less than the directory says', { declaredBytes: 100_001 }],
+  ])('is refused when a file %s', async (_what, size) => {
+    const wrong = zipFile([{ content: 'x'.repeat(100_000), name: KML, ...size }]);
+    await expect(inPieces(wrong)).rejects.toMatchObject(DAMAGED);
+  });
+
+  it('is refused when its content is damaged', async () => {
+    const wrong = zipFile([{ content: 'text'.repeat(500), name: KML }]);
+    const start = 30 + KML.length + 28;
+    wrong.fill(0xff, start, start + 10);
+    await expect(inPieces(wrong)).rejects.toMatchObject(DAMAGED);
   });
 });

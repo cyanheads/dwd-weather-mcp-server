@@ -7,7 +7,7 @@
 
 import type { SynopticStation } from '@/services/stations/synoptic-stations.js';
 import { spellingKey } from '@/services/text/spelling-key.js';
-import { bareVowelKey, cleanName, placeKey, shortName } from './normalize-name.js';
+import { bothKeys, cleanName, placeKey, shortName } from './normalize-name.js';
 import { ALIASES, dropPostcode, dropTypeWord } from './place-aliases.js';
 import type { MergedMunicipality, NameEntry, Place, PlaceIndex } from './place-index.js';
 import { findState, isGermany } from './regions.js';
@@ -265,7 +265,7 @@ function byName(stations: readonly SynopticStation[]): StationsByName {
   if (!names) {
     const table = new Map<string, SynopticStation[]>();
     for (const station of stations) {
-      for (const key of new Set([placeKey(station.name), bareVowelKey(station.name)])) {
+      for (const key of new Set(bothKeys(station.name))) {
         table.set(key, [...(table.get(key) ?? []), station]);
       }
     }
@@ -290,6 +290,30 @@ export function matchStations(
     if (named.length > 0) return { qualifiers, stations: named };
   }
   return;
+}
+
+/** Longer texts are sentences, and no name is looked for in them. */
+const MOST_WORDS = 8;
+
+/**
+ * The towns whose names a text begins and ends with, for a quarter or site that DWD has no name for: `Hamburg` for
+ * `Hamburg HafenCity`, `München` for `Flughafen München`. The longest name counts.
+ */
+export function findTownsIn(index: PlaceIndex, text: string): string[] {
+  const words = cleanName(text).split(/[\s,/-]+/);
+  if (words.length > MOST_WORDS) return [];
+  const findTown = (runs: readonly string[][]): Place[] => {
+    for (const run of runs) {
+      const match = matchPlace(index, run.join(' '));
+      if (match.found === 'place' && match.place.kind === 'municipality') return [match.place];
+    }
+    return [];
+  };
+  const towns = [
+    ...findTown(words.slice(1).map((_, dropped) => words.slice(0, words.length - 1 - dropped))),
+    ...findTown(words.slice(1).map((_, dropped) => words.slice(dropped + 1))),
+  ];
+  return [...new Set(towns)].map((town) => nameToSend(index, town));
 }
 
 const MOST_SUGGESTIONS = 5;

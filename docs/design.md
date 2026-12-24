@@ -129,7 +129,7 @@ What was found decides the answer. Population is the cell layer's `EWZ_AX_GEM`.
 | `Landkreis`, `Kreis` or `district` with the name; `Land` or `Bundesland` with the name | Selects the district; the state | `Würzburg` is the city, `Landkreis Würzburg` the district |
 | Merged municipality | Resolves to the one that took it in | `resolved.merged_into` |
 | Five digits alone | Not a place name; DWD publishes no postcodes | Error `place_not_found` |
-| Nothing | No guess | Error `place_not_found`, with up to 5 names that contain all the words sent, those starting with them first (`Garmisch`, `Riem`), or else those of the name without its river or region (`Marburg an der Lahn`) |
+| Nothing | No guess | Error `place_not_found`, with up to 5 names that contain all the words sent, those starting with them first (`Garmisch`, `Riem`), or else those of the name without its river or region (`Marburg an der Lahn`), or else the towns the text begins and ends with (`Hamburg HafenCity`, `Flughafen München`) |
 | A district or state where a point is needed | Not reduced to a centre point | Error `place_too_broad`, with its 5 largest municipalities |
 
 A candidate is written as its full name when that alone finds it, otherwise as `name, district` (`Neuenkirchen, Steinfurt`), `Landkreis name` or `city-quarter`; sending it back unchanged finds exactly that place. One pair, two towns called Neuenkirchen in Vorpommern-Greifswald, shares even the district, so each entry of `data.candidates` also carries latitude and longitude.
@@ -178,10 +178,10 @@ Outputs always carry the prefix. Inputs accept any case, a padded number and a b
 | Forecast point or current report, for a named place | Nearest whose elevation is at most 300 m above the lowest ground of the place (`MIN_HEIGHT`, at least −4 m, since the list goes down to −291 m in open-pit mines), within 40 km; without one, the nearest at any height. This keeps a valley town off a summit station; it changes the choice for about 1.5 % of municipalities |
 | Same, for coordinates or a place of kind `station` | Nearest by distance |
 | Climate record or rank, or observations without dates | Same height rule, plus: still reporting the element, record of at least 30 years (the length of a climate normal), within 30 km. Without one, the nearest reporting station within 30 km that meets the height rule, whatever the length of its record: a short record in the valley says more about a town than a long one on the summit. Without that too, the nearest reporting station at any height within 100 km. For 10-minute values the length of the record does not count: the first ones began in November 2001 |
-| Observations with `start` or `end` | Same height rule, plus: the record covers the whole period, whether or not the station still reports, within 30 km. Days that no station has published yet are not held against one. Without one, the row above; `status` then says what is missing |
+| Observations with `start` or `end` | Same height rule, plus: the record covers the whole period, whether or not the station still reports, and the station was not closed on its first or last day (§ `dwd_compare_stations`, method), within 30 km. Days that no station has published yet are not held against one. Without one, the row above; `status` then says what is missing |
 | Several elements | All of them over the period, the first over the period, all with 30 years, the first with 30 years, then the fallbacks |
 | UV and heat-stress towns | Nearest whose elevation is at most 600 m above the lowest ground, at any distance, so a valley town is not given the UV index of the Zugspitze or the Großer Arber. The index rises by about 10 % in 1,000 m, and 300 m would send 1,389 municipalities to a farther town, some of them 160 km away; 600 m leaves 412, none farther than 107 km |
-| `station_id` given | That station; `chosen_because` says `requested` |
+| `station_id` given | That station; `chosen_because` says `requested`, or names the forecast point sent when DWD pairs the station with it |
 
 A station is reporting when its series for the element ends within the last 10 days (day, hour), 2 months (month) or 2 years (year).
 
@@ -238,7 +238,7 @@ DWD sometimes withdraws published values. On 2020-12-17 it annulled 42.6 °C at 
 - 10-minute values come from the WFS and from the `now` file only. The 10-minute archive files are never read.
 - Rows read from any archive file are kept only inside the period the inventory lists for that station and element. The count of rows left out is returned as `rows_outside_record`.
 - Values from the `now` file are marked `preliminary: true`.
-- A static table `withdrawals` adds a notice in `dwd_get_observations`, `dwd_compare_stations` and `dwd_get_station_climate` for that station and period, and in `dwd_rank_stations` when `temperature_max` is ranked over a period that includes the date. `dwd_list_reference` with topic `quality` returns it whole. It has one row today:
+- A static table `withdrawals` adds a notice in `dwd_get_observations`, `dwd_compare_stations` and `dwd_get_station_climate` for that station and period, in `dwd_get_observations` and `dwd_get_station_climate` also for a place within 30 km when the element and the day are asked for (the place gets another station, whose result would not say why the known value is missing), and in `dwd_rank_stations` when `temperature_max` is ranked over a period that includes the date. `dwd_list_reference` with topic `quality` returns it whole. It has one row today:
 
 | Field | Value |
 |:------|:------|
@@ -246,10 +246,10 @@ DWD sometimes withdraws published values. On 2020-12-17 it annulled 42.6 °C at 
 | `announced`, `removed_from` | 2020-12-17; 2017-01-01, so the station's record ends on 2016-12-31 |
 | `reason` | Parallel measurements showed that the site read too high in some weather, because vegetation east of it had grown and blocked the air flow |
 | `replaced_by` | 41.2 °C at Duisburg-Baerl and Tönisvorst on the same day |
-| `still_found_in` | `10minutenwerte_extrema_temp_03023_20100101_20191231_hist.zip` in DWD's 10-minute archive, at 15:00 UTC |
+| `still_found_in` | DWD's 10-minute archive: `10minutenwerte_extrema_temp_03023_20100101_20191231_hist.zip` (42.6 °C at 15:00 UTC) and `10minutenwerte_TU_03023_20100101_20191231_hist.zip` (42.0 °C at 14:50 UTC) |
 | `url` | the announcement |
 
-Notice text: `DWD withdrew the 42.6 °C reported at Lingen on 2019-07-25 and that station's data from 2017 on, so it is not in this record: https://www.dwd.de/DE/presse/pressemitteilungen/DE/2020/20201217_annulierung_lingen_news.html`
+Notice text: `DWD withdrew the 42.6 °C reported at Lingen (cdc:3023) on 2019-07-25 and that station's data from 2017 on, because plants east of the site had made it read too high, so it is not in this record. dwd_list_reference with topic quality has the details. DWD's announcement: https://www.dwd.de/DE/presse/pressemitteilungen/DE/2020/20201217_annulierung_lingen_news.html`
 
 ## Elements
 
@@ -299,7 +299,7 @@ Notice for monthly or yearly `temperature_max` and `temperature_min`, wherever t
 
 ## Limits and paging
 
-- `limit` is the page. Its schema states default and minimum and no maximum. A larger value is served at the cap with the notice `limit 5000 is above this tool's maximum; 200 were returned.`, a log line, and the counter `dwd.limit.clamped` with attribute `tool`. With `DWD_CLAMP_LIMITS=false` the call fails with `limit_too_large`.
+- `limit` is the page. Its schema states default and minimum and no maximum. A larger value is served at the cap with the notice `limit 5000 is above this tool's maximum of 200; 200 were returned.`, a log line, and the counter `dwd.limit.clamped` with attribute `tool`. With `DWD_CLAMP_LIMITS=false` the call fails with `limit_too_large`.
 - Lists page by `offset`; `next_offset` is present only while rows remain. An offset past the end is an empty page with a notice giving the total.
 - No byte budget. `elements` keeps `maxItems: 6`, `products` 4, `sections` 6, `station_ids` 100, `reference_periods` 4.
 
@@ -311,7 +311,7 @@ Notice for monthly or yearly `temperature_max` and `temperature_min`, wherever t
 ## Output rules
 
 - `content[]` and `structuredContent` carry the same data, every field, untruncated. Absent values render as `not available`; they are never written as 0. A field that exists only in a special case, such as `merged_into`, is left out.
-- Upstream prose (warnings, outlooks, bioweather, station site descriptions, station names) is data. In `format()` prose sits in a fenced block longer than any backtick run inside it; names go through `escapeMarkdownInline`.
+- Upstream prose (warnings, outlooks, bioweather, station site descriptions, station names) is data. In `format()` prose sits in a fenced block longer than any backtick run inside it; names go through `escapeMarkdownInline`, and a line break in one is written as a numeric reference, so a name stays on its line.
 - Every data response has `attribution: string[]`. Strings:
 
 | Use | Text |
@@ -338,9 +338,9 @@ Each tool declares its own rows inline, copying the string from here. `S` marks 
 | `station_not_found` S | NotFound | | Well-formed id, no such station | `Find the station with dwd_find_stations and pass its id exactly as returned, for example cdc:1443.` |
 | `station_id_ambiguous` S | ValidationError | | Bare number in both systems | `Repeat the call with cdc: in front for the climate station or mosmix: for the forecast point.` |
 | `state_not_found` S | NotFound | | Unknown state in a `state` input | `Use a state name or code from dwd_list_reference with topic regions.` |
-| `element_not_in_interval` | ValidationError | | The element has no layer for the interval or period asked for | `Choose an interval or period that DWD has for this element; dwd_list_reference with topic elements lists them.` |
+| `element_not_in_interval` | ValidationError | | The element has no layer for the interval or period asked for | `Choose an interval or period that DWD has for this element. dwd_get_observations serves all of them, and dwd_list_reference with topic elements lists them.` |
 | `no_station_nearby` S | NotFound | | No station within the allowed distance has the element | `Call dwd_find_stations with the element and a larger radius_km to see which stations measure it.` |
-| `invalid_date` | ValidationError | | Unparsable, impossible or reversed dates | `Send dates as YYYY-MM-DD, YYYY-MM or YYYY, with start on or before end.` |
+| `invalid_date` | ValidationError | | Unparsable, impossible or reversed dates | `Correct the date as the message says. Dates are YYYY-MM-DD, YYYY-MM or YYYY; a time such as 2026-07-01T17:00 is German time, and 2026-07-01T15:00Z is UTC.` |
 | `limit_too_large` | ValidationError | | Above the cap while clamping is off | `Repeat the call with a value at or below the maximum named in the message.` |
 | `upstream_unavailable` S | ServiceUnavailable | yes | Connection failure, 401, 403, 429 after the retry, 5xx, HTML error page, a redirect | `DWD's server did not answer usably. Wait a minute and repeat the same call. dwd_list_reference with topic data_status shows when each source last answered.` |
 | `upstream_timeout` S | Timeout | yes | The tool's deadline ran out | `The time limit ran out while DWD was still answering. Repeat the same call: finished parts are kept, and a load already running continues for a short while.` |
@@ -372,6 +372,8 @@ A 404 on a file means that point has no such product, which is expected for a fo
 | Long filters | Sent by POST as form fields (`SDO_CODE IN (…)`, decades of date ranges) |
 | CSV columns | Found by header name, trimmed; the order differs by layer. `propertyName` always asks for `EINHEIT`, which some layers leave out otherwise |
 | CSV end | The last row must be complete; otherwise `upstream_changed` |
+| Dates in the lists of sites, series and day definitions | Each must exist and have the usual form; otherwise `upstream_changed` |
+| DWD's own words in the message of `upstream_changed` | The message is one line of at most 300 characters |
 | CQL text | Values are quoted by one function that doubles `'`; only station numbers, cell numbers, dates and numbers are ever placed in a filter |
 
 | Body | Largest compressed | Largest expanded |
@@ -386,14 +388,23 @@ A declared `Content-Length` above the compressed limit is refused before reading
 
 ### Shared loads
 
-Indexes, feeds, station records and national rankings go through `SharedLoad`: one load per key at a time, joined by every caller that needs it. If a caller cancels and no one else is waiting, the request is aborted. If a caller's deadline passes, the load continues to its own end (at most 60 s), so a repeated call finds the result. Shutdown aborts all loads through `teardown`.
+Indexes, feeds, station records and national rankings go through `SharedLoad`: one load per key at a time, joined by every caller that needs it. If a caller cancels and no one else is waiting, the request is aborted. If a caller's deadline passes, the load continues to its own end (at most 60 s), so a repeated call finds the result. Shutdown aborts all loads through `teardown`. A kept value that cannot be used, such as a damaged archive, is dropped and noted as a failure, so the next caller has it loaded again.
+
+### Long work
+
+Work on many values is cut into steps of a few milliseconds. Each step waits for a pass of the event loop of its own (`nextTurn`), whichever call it belongs to, and checks there whether the call was cancelled or its time is up. Archives of hours are unpacked by `node:zlib` outside the main thread and read 64 KB at a time, one station's files after another in the whole process, with all elements of the call in one pass.
+
+| Decision | Why |
+|:---------|:----|
+| The finished series of an archive are kept beside the packed files | The next page of a long period needs no reading, and a new element or a daily update needs no new download of the large file, which can take a minute |
+| Steps are counted in bytes of the file | The number of rows in 64 KB differs little, and the size does not depend on the clock |
 
 ### Indexes and caches
 
 | Name | Request | Size, time measured | Kept | Needed by |
 |:-----|:--------|:--------------------|:-----|:----------|
 | `places` | None: `data/*.csv` in the package, written by `scripts/update-places.ts` from `Warngebiete_Gemeinden`, `VG250_Gemeinden` (`GF=4` only) and the outlines of quarters, coasts and lakes | 1.5 MB, 0.3 s to read and index | process life | every place input |
-| `cells at a point` | WFS CSV, one point query per layer | 1 to 4 s | 7 days; 1,000 points | coordinates, stations as places, warnings |
+| `cells at a point` | WFS CSV, one point query per layer | 1 to 4 s | 7 days; 1,000 points for municipalities, 1,000 for coasts and lakes | coordinates, stations as places, warnings |
 | `forecast points` | `mosmix_stationskatalog.cfg` | 112 KB, 1.3 s | 1 day | weather |
 | `report points` | Directory listing of `/weather/weather_reports/poi/` | 119 KB, 3.6 s | 1 day | weather, find stations |
 | `synoptic stations` | `stationlist_synoptic_germany.csv` | 135 KB, 3.7 s | 1 day | id pairing, decimal coordinates, station names as places |
@@ -403,7 +414,9 @@ Indexes, feeds, station records and national rankings go through `SharedLoad`: o
 | `pollen region`, `bioweather zone` at a point | WFS CSV, one point query per layer | 1 to 4 s | 7 days, an old one up to 30; 1,000 points | health |
 | `UV towns` | WFS CSV, `dwd:Uv_Stationen`, `ALPHA3_COD='DEU'` | 2 KB, 0.7 s; 17 s without the filter | 30 days | health |
 | `station record` per station, element, interval | WFS CSV, whole record | 0.4 to 1.2 MB gzip, 3 to 7 s | until next update; 60 records, least recently used goes first. Held as typed arrays (day number, value, flag, level), under 1 MB for the longest | observations, station climate |
-| `ranking part` per element, filter and decade | WFS CSV | up to 120 KB, 1 to 18 s | the current decade until next update, earlier ones 7 days | rank |
+| `hourly archive` per file | Zip files of a station and group, and the directory listings | 0.1 to 11 MB, 1 to 60 s | `akt` until next update, `hist` 1 day; 48 MB packed, least recently used goes first | hours of more than 366 days |
+| `hourly series` per station and elements of a group | None: read from the files above | 1 s for 134 years | until next update; 120 MB as typed arrays, 15 bytes a value. The longest series takes 18 MB, so six fit | hours of more than 366 days |
+| `ranking part` per element, filter and decade | WFS CSV | up to 120 KB, 1 to 18 s | the current decade until next update, earlier ones 7 days; 40 MB for dates and ranges, 60 MB for whole records, counted at 500 bytes a row | rank |
 | `warnings` per language | CAP zip | 0.3 to 0.4 MB, 1 to 9 s | checked again when older than 2 min | warnings, weather |
 | `warning file list` | Directory listing of the CAP folder | 0.3 MB, 3.4 s | 10 min | warnings with `past_time` |
 | `forecast`, `report` per point | KMZ, CSV | 19 KB, 7 KB | 30 min, 10 min; 300 points | weather |
@@ -470,7 +483,7 @@ One clock per tool call, started on entry, covers every request, retry and queue
 | `station_id` | string? | forecast point | Chooses the forecast point only: a `mosmix:` id, or a `cdc:` id for the point DWD pairs with it. Without a pair, or when that point has no file, the point nearest to the station; `chosen_because` says which of the two, or that the pairs could not be read. The current report comes from the place, or from this station when none is sent |
 | `days` | int, default 5, min 1 | daily rows | Cap 10 |
 | `detail` | `daily` (default), `hourly` | | |
-| `start`, `end` | string? | hourly window | Local date or date-time; default the next 24 h; only with `hourly` |
+| `start`, `end` | string? | hourly window | Local date or date-time; default the next 24 h, or all of a month or year sent as `start`; only with `hourly` |
 
 **Upstream:** `/weather/local_forecasts/mos/MOSMIX_L/single_stations/{id}/kml/MOSMIX_L_LATEST_{id}.kmz` (247 hourly steps, runs at 03, 09, 15, 21 UTC, online about 75 min later); `/weather/weather_reports/poi/{id}-BEOB.csv`, id padded to five characters with `_` (`E897_-BEOB.csv`).
 
@@ -709,7 +722,7 @@ Name display: the layer writes `Muskau, Bad`; output keeps that spelling, and bo
 | `search_too_open` | ValidationError | No place, name, id or state | `Repeat the call with a place, coordinates, a station name in query, a state, or a station_id.` |
 | `include_needs_small_page` | ValidationError | `include` with `limit` above 5 | `Set limit to 5 or less, or name one station_id, to include inventory or history.` |
 
-**Notices:** no match → `No station matches. The nearest one without the {filter} filter is {name} ({id}), {n} km away.` Each filter is dropped alone, in the order `data_before`, `data_after`, `active_only`, `radius_km`, `element`, then growing runs of them. Without a place the sentence reads `One without the {filter} filter is {name} ({id}).`
+**Notices:** no match → `No station matches. The nearest one without the {filter} filter is {name} ({id}), {n} km away.` Each filter is dropped alone, in the order `data_before`, `data_after`, `active_only`, `radius_km` (never named for a station beyond 300 km, its maximum), `element`, then growing runs of them. Without a place the sentence reads `One without the {filter} filter is {name} ({id}).` If none of that finds one → `{name} ({id}) meets the other filters, but has no values of {element} for the interval {interval}.` Then the state goes, with `({id}, {state})` behind the name, then the place or the coordinates, and then both together with the filters before. No name with the words → `No station has all the words of query in its name.`
 
 ## 7. `dwd_get_observations`
 
@@ -784,7 +797,7 @@ Coverage covers the requested period, not the page; its `first` and `last` are t
 |:-------|:-----|:-----|:---------|
 | `period_too_long` | ValidationError | More than 31 days of `10min` | `Ask for at most 31 days of 10-minute values per call, or use interval hour or day for a longer period.` |
 
-**Notices:** the empty statuses, one sentence each: `{station} has never measured {element}; {other} ({id}), {n} km away, has it from {first} to {last}.` · `The record starts on {first}.` · `The newest value is {last}; DWD adds daily values between about 08:45 and 10:00 UTC, and dwd_get_observations with interval 10min already covers today.` · `The record ended on {last}.` · `The record has no values from {from} to {to}.` Relocation in the period → `The station moved {n} times in this period.` Day definition changed → `What counts as a day changed within this period; see day_definitions.` State boundaries, inventory or, for hours of sunshine, day definitions that could not be read → a sentence on what is missing for that reason. Staging refused → see § SQL tables.
+**Notices:** the empty statuses, one sentence each: `{station} has never measured {element}; {other} ({id}), {n} km away, has it from {first} to {last}.` · `The record starts on {first}.` · `The newest value is {last}; DWD adds daily values between about 08:45 and 10:00 UTC, and dwd_get_observations with interval 10min already covers today.` (the last part only when the period begins today or earlier) · `The record ended on {last}.` · `The record has no values from {from} to {to}.` Relocation in the period → `The station moved {n} times in this period.` Day definition changed → `What counts as a day changed within this period; see day_definitions.` State boundaries, inventory or, for hours of sunshine, day definitions that could not be read → a sentence on what is missing for that reason. Staging refused → see § SQL tables.
 
 ## 8. `dwd_compare_stations`
 
@@ -805,7 +818,7 @@ Coverage covers the requested period, not the page; its `first` and `last` are t
 
 Exactly one of place or coordinates, `state`, `station_ids`.
 
-**Method:** the inventory gives the stations whose record of the element overlaps the period or ended up to 10 days before it: its last date is that of the last value, so a gauge that failed the day before a flood would otherwise vanish from the list. One query reads them all: `SDO_CODE IN (…)` with the date range, by POST (28 rain gauges: 6 days 1.3 s, 13 months 7.8 s). Hours are listed one by one, which DWD answers three to four times as fast as a range (322 gauges for a week: 3 to 4 s). A station of the selection without any row is listed like the others, with every value missing. One without a location in the period stands at its newest one.
+**Method:** the inventory gives the stations whose record of the element overlaps the period or ended up to 10 days before it: its last date is that of the last value, so a gauge that failed the day before a flood would otherwise vanish from the list. One query reads them all: `SDO_CODE IN (…)` with the date range, by POST (28 rain gauges: 6 days 1.3 s, 13 months 7.8 s). Hours are listed one by one, which DWD answers three to four times as fast as a range (322 gauges for a week: 3 to 4 s). A station of the selection without any row is listed like the others, with every value missing. One that was closed for all of the period, between two of its sites, counts as outside its record: the 6,161 rain stations have 1,289 such breaks of over a month, and none of 60 sampled had a value. One whose record is older than its first listed site stands at its newest one.
 
 For stations of the page that miss the first or last step of the period, a second query reads 400 days to either side, so that a gap is given its true first and last date. Hours are searched in two rounds: every sixth hour for 10 days and then 12:00 UTC of each day, with the first and last value of each record, then the hours between the value found and the one asked for before it. Values farther out that lie between two noons can be passed over. If the search fails, the gaps lack `from` or `to` and a notice says so.
 
@@ -817,7 +830,8 @@ The largest calls took 8 to 18 s: 935 gauges in Bavaria for 92 days, 322 for a w
 - `values[]` runs parallel to `times[]`. A missing value is `null`, rendered `missing`; an hour of the night without sunshine data is `null` too, rendered `night`, and not counted.
 - Coordinates, height and distance are those of the station's last site in the period.
 - `gaps[].missing` counts values inside the period. `from` is absent when no earlier value is known: the record begins later, or none lies within 400 days before.
-- `total` is given for precipitation, sunshine and fresh snow, and only when no value is missing.
+- `total` is given for precipitation, sunshine and fresh snow, and only when no value is missing. It includes values DWD objected to, and a notice names the stations of the page where it does.
+- DWD's remarks on its data come inside the definitions (`Considerations:`), 285 different ones in December 2026, in German. A notice names the stations with a remark that may concern the period; one that names only ranges of dates outside it is passed over. `dwd_get_observations` does the same. Both know the remarks of daily values only.
 - `open: true` means that the gap has no end within 400 days or runs to the end of the record; `to` is then absent.
 
 **Staged table:** one row per station and time, missing steps included: `station_id`, `station_name` VARCHAR, `latitude`, `longitude`, `elevation_m` DOUBLE, `time` DATE or TIMESTAMP, `value` DOUBLE (NULL when missing), `flag`, `level` INTEGER.
@@ -939,7 +953,7 @@ Each part is a shared load of its own and is kept (§ Indexes and caches), so a 
 | `period_too_long` | ValidationError | Range over 366 days | `Ask for at most 366 days, or set all_time to true for the whole record.` |
 | `all_time_not_available` | ValidationError | Another element or order | `All-time rankings exist for temperature, temperature_max and temperature_min in both orders, and for the highest precipitation, wind_gust_max and snow_depth. For others use start and end, or dwd_get_station_climate for one station.` |
 
-**Notices:** date not published, or a range that runs past the latest day → `Values for {date} are not published yet; the latest day is {date}.` Nothing to rank, an `offset` past the end, station data that could not be read, and DWD failing before the page was full each have a sentence of their own. `totalCount` is left out where a later page would read further. No row although the list ends at a bound → `No station has a value of {value} {unit} or {higher|lower}, and the list ends there.` `state` sent, and DWD has values in the period from stations that its list of stations lacks (six rain gauges, such as Unterwössen) → `DWD's list of stations gives no location for {ids}, so whether they are in this state is not known, and they are left out.` Page reaches `complete_down_to` → `The list is complete down to {value} {unit} and ends there.`, without the words on the end when DWD failed before the page was full. `repeat_stations` true and one station fills more than half of the page → `{name} holds {n} of these {m} rows; leave out repeat_stations to see each station once.` `wind_gust_max` or `temperature_min` → `Mountain stations are included; elevation_m shows them.` Withdrawal → § Withdrawn values, only for `highest` and only when `state` and `month` include it. Lowest daily `temperature_min` over a period, `month` and `state` that include 1929-02-12 → `DWD names -37.8 °C at Wolnzach-Hüll on 1929-02-12 as the lowest temperature ever measured in its network (as of November 2025). Its daily data for that station starts in 1936, so the value is not in this list: {url}`. The static table `missing-records.ts` holds it.
+**Notices:** date not published, or a range that runs past the latest day → `Values for {date} are not published yet; the latest day is {date}.` Nothing to rank, an `offset` past the end, station data that could not be read, and DWD failing before the page was full each have a sentence of their own. `totalCount` is left out where a later page would read further. No row although the list ends at a bound → `No station has a value of {value} {unit} or {higher|lower}, and the list ends there.` `state` sent, and DWD has values in the period from stations that its list of stations lacks (six rain gauges, such as Unterwössen) → `DWD's list of stations gives no location for {ids}, so whether they are in this state is not known, and they are left out.` Page reaches `complete_down_to` → `The list is complete down to {value} {unit} and ends there.`, without the words on the end when DWD failed before the page was full. `repeat_stations` true and one station fills more than half of the page → `{name} holds {n} of these {m} rows; leave out repeat_stations to see each station once.` `wind_gust_max` or `temperature_min` → `Mountain stations are included; elevation_m shows them.` Withdrawal → § Withdrawn values, only for `highest` and only when `state` and `month` include it. Lowest daily `temperature_min` over a period, `month` and `state` that include 1929-02-12 → `DWD names -37.8 °C at Wolnzach-Hüll on 1929-02-12 as the lowest temperature ever measured in its network (as of November 2025). Its daily data for that station starts in 1936, so the value is not in this list: {url}`. The static table `missing-records.ts` holds it. `dwd_get_observations` and `dwd_get_station_climate` say the same for that station and for a place within 30 km.
 
 ## 11. `dwd_get_regional_climate`
 
@@ -1019,13 +1033,14 @@ Each part is a shared load of its own and is kept (§ Indexes and caches), so a 
 | Access | The name is the only credential. It is returned to the call that created the table and appears in no list, notice, log line or error of another call |
 | Unknown, expired or malformed name | One answer: `table_not_found`. While no table is staged at all, every query gets it, whatever its SQL |
 | Rows per table | 300,000. Beyond that nothing is staged and the notice asks for a shorter period; a table is never cut |
-| All callers together | 50 tables and 5,000,000 rows. When full, staging is refused with a notice and the inline page is still returned |
-| Life | 60 minutes after the last query over it, 6 hours at most |
+| All callers together | 50 tables and 5,000,000 rows. When full, tables that were not used for 10 minutes make room, the longest unused first. If that is not enough, none of them goes, staging is refused with a notice, and the inline page is still returned |
+| Life | 60 minutes after the last query over it, 6 hours at most. 10 minutes when another table needs the space |
 | SQL | At most 10,000 characters, one statement starting with `SELECT` or `WITH`. `denySystemCatalogs` on. The check reads the engine's own parse of the statement, so quotes, letter case and comments around a function name make no difference |
 | Functions refused | The list is in `sql-functions.ts`. The message names the function and, where there is one, what does the same. `range` and `generate_series` work in `FROM` only. At most 64 groupings in one query |
 | Functions with fixed arguments | `replace` and `regexp_replace` take plain texts for what they look for and put there, `concat_ws` a plain separator, `list_aggregate` a plain name; the lambda of `list_transform` uses its own parameters only |
+| Size of a statement | At most 40 tables, each use counted (a WITH step that is `NOT MATERIALIZED` counts for each use, others once); 1,000 columns in the result of any `SELECT`, with the fields in its records; 5,000 columns and values in all, with each `*` and alias written out; subqueries 10 deep. Worked out from the engine's parse in `statement-size.ts`, before the engine plans the statement |
 | `SHOW` | Refused, also in `FROM`. `DESCRIBE` and `SUMMARIZE` of a named table work |
-| Result | `limit` default 100, min 1, cap 1,000 rows; at most 1 MB as JSON, measured in the engine before the rows are read, otherwise `result_too_large` |
+| Result | `limit` default 100, min 1, cap 1,000 rows; at most 1 MB as JSON, measured in the engine before the rows are read, and 4,000 characters for the types of its lists and records, otherwise `result_too_large` |
 | Time | 20 s, waiting included; two queries run at a time |
 | Error text | A returned message contains no table name that was not in the caller's SQL. A missing table is always the fixed `table_not_found` message; engine text is never passed on for it |
 
@@ -1058,9 +1073,9 @@ Annotations: `readOnlyHint: false, destructiveHint: true, idempotentHint: true, 
 | Reason | Code | Tools | When | Recovery |
 |:-------|:-----|:------|:-----|:---------|
 | `table_not_found` | NotFound | all | Name unknown, expired or malformed | `Run the tool that made the table (dwd_get_observations, dwd_compare_stations or dwd_get_regional_climate) again with stage true and use the table name it returns.` |
-| `invalid_sql` | ValidationError | query | Not one read-only SELECT, a refused function, a syntax or column error | `Send one SELECT over the staged tables. dwd_dataframe_describe shows the column names of a table.` |
+| `invalid_sql` | ValidationError | query | Not one read-only SELECT, a refused function, more than 40 tables, a syntax or column error | `Correct the SQL as the message says. It has to be one SELECT over the staged tables; dwd_dataframe_describe shows their column names.` |
 | `sql_too_long` | ValidationError | query | Over 10,000 characters | `Shorten the SQL to at most 10,000 characters and repeat dwd_dataframe_query.` |
-| `result_too_large` | ValidationError | query | Over 1 MB, or more memory needed than there is | `Select fewer columns, aggregate, or lower limit, then repeat dwd_dataframe_query.` |
+| `result_too_large` | ValidationError | query | Over 1 MB, too many columns, or more memory needed than there is | `Select fewer columns, aggregate, or lower limit, then repeat dwd_dataframe_query.` |
 | `query_timeout` | Timeout | query | Over 20 s, waiting included | `Add a WHERE clause or aggregate over fewer rows, then repeat dwd_dataframe_query.` |
 | `limit_too_large` | ValidationError | query | Shared row | Shared text |
 
@@ -1070,7 +1085,7 @@ Annotations: `readOnlyHint: false, destructiveHint: true, idempotentHint: true, 
 
 | Service | Files under `src/services/` | Wraps | Used by |
 |:--------|:----------------------------|:------|:--------|
-| Client | `dwd/dwd-client.ts`, `dwd/shared-load.ts`, `dwd/deadline.ts`, `dwd/dwd-errors.ts`, `dwd/wfs.ts`, `dwd/delimited-text.ts`, `dwd/zip.ts`, `dwd/source-status.ts` | All hosts | everything |
+| Client | `dwd/dwd-client.ts`, `dwd/shared-load.ts`, `dwd/deadline.ts`, `dwd/dwd-errors.ts`, `dwd/wfs.ts`, `dwd/delimited-text.ts`, `dwd/zip.ts`, `dwd/turns.ts`, `dwd/source-status.ts` | All hosts | everything |
 | Static tables | `climate/elements.ts`, `climate/quality.ts`, `climate/withdrawals.ts`, `climate/missing-records.ts`, `places/regions.ts`, `places/geo-point.ts` | nothing | climate tools, places, `dwd_list_reference` |
 | Places | `places/place-index.ts`, `places/normalize-name.ts`, `places/place-aliases.ts`, `places/match-place.ts`, `places/find-named.ts`, `places/cell-map.ts`, `places/resolve-location.ts` | `data/*.csv`, `maps.dwd.de` for points | every tool with `place` |
 | Stations | `stations/station-index.ts`, `stations/synoptic-stations.ts`, `stations/inventory.ts`, `stations/station-ids.ts`, `stations/choose-station.ts`, `stations/state-outlines.ts`, `stations/forecast-points.ts`, `stations/find-station.ts`, `stations/climate-station-choice.ts`, `stations/search-stations.ts`, and three small helpers | Climate metadata layers, station lists, the forecast-point catalogue and the report listing | weather, health and all station tools; `synoptic-stations.ts` also places |
@@ -1085,7 +1100,7 @@ Annotations: `readOnlyHint: false, destructiveHint: true, idempotentHint: true, 
 | National ranking | `climate/national-ranking.ts`, `climate/ranking-parts.ts` | Series layers | `dwd_rank_stations` |
 | Regional | `regional/regional-series.ts` | Text files | `dwd_get_regional_climate` |
 | Reference | `reference/reference-topics.ts`, `reference/filter-entries.ts`, `reference/source-entries.ts` | none | `dwd_list_reference` |
-| SQL tables | `canvas/canvas-accessor.ts`, `canvas/stage-table.ts`, `canvas/staged-tables.ts`, `canvas/table-name.ts`, `canvas/sql-guard.ts`, `canvas/sql-functions.ts`, `canvas/sql-tree.ts`, `canvas/sql-query.ts`, `canvas/result-size.ts`, `canvas/sql-errors.ts`, `canvas/sql-text.ts` | DuckDB | the three staging tools and the dataframe tools |
+| SQL tables | `canvas/canvas-accessor.ts`, `canvas/stage-table.ts`, `canvas/staged-tables.ts`, `canvas/table-name.ts`, `canvas/sql-guard.ts`, `canvas/sql-functions.ts`, `canvas/sql-tree.ts`, `canvas/sql-query.ts`, `canvas/result-size.ts`, `canvas/statement-size.ts`, `canvas/sql-errors.ts`, `canvas/sql-text.ts` | DuckDB | the three staging tools and the dataframe tools |
 
 # Config
 
@@ -1095,7 +1110,7 @@ Annotations: `readOnlyHint: false, destructiveHint: true, idempotentHint: true, 
 | `DWD_DATAFRAME_DROP_ENABLED` | `false` | Register `dwd_dataframe_drop` as callable |
 | `CANVAS_PROVIDER_TYPE` | `duckdb`, set in `src/index.ts` when unset | `none` turns SQL tables off |
 
-Booleans use `z.stringbool()`. All three go in `server.json` and `.env.example`. The `.mcpb` has no DuckDB binary, so `manifest.json` sets `CANVAS_PROVIDER_TYPE` to `none` and offers `DWD_CLAMP_LIMITS` alone. `src/index.ts` calls `parseConfig()`, sets the canvas default and calls `resetConfig()` before it imports the tool definitions, because registration reads the two flags.
+Booleans use `z.stringbool()`. All three go in `server.json` and `.env.example`. The `.mcpb` has no DuckDB binary, so `manifest.json` sets `CANVAS_PROVIDER_TYPE` to `none` and offers `DWD_CLAMP_LIMITS` alone. `src/index.ts` reads the two flags and sets the canvas default before it imports the tool definitions, because registration needs both. It reads none of the framework's settings itself, so `createApp()` reports an invalid one.
 
 `createApp()` gets `name` and `title` `dwd-weather-mcp-server`, `usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' }`, `tools`, `instructions`, `skills: 'skills'`, `sessionMode: 'stateless'`, `setup` and `teardown`.
 

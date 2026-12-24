@@ -6,7 +6,8 @@
 
 import type { Deadline } from '@/services/dwd/deadline.js';
 import { upstreamUnavailable } from '@/services/dwd/dwd-errors.js';
-import { ifReadable } from '@/services/stations/if-readable.js';
+import { ifReadable } from '@/services/dwd/if-readable.js';
+import { nextTurn } from '@/services/dwd/turns.js';
 import { isReporting, type RecordSpan } from '@/services/stations/inventory.js';
 import type { ClimateInterval, ElementName } from './elements.js';
 import { readHourlyArchive } from './hourly-archive.js';
@@ -27,6 +28,8 @@ export interface SeriesRequest {
   /** From the inventory. Absent when that could not be read. */
   readonly span: RecordSpan | undefined;
   readonly stationId: string;
+  /** What the same call reads at the station. Elements that share a file are read together. */
+  readonly together?: readonly ElementName[];
 }
 
 export interface SeriesReading {
@@ -49,7 +52,7 @@ const MOST_HOURS = 366 * 24 + 1;
  * @throws McpError `element_not_in_interval`, and the upstream reasons
  */
 export async function readSeries(
-  { element, interval, now, period, span, stationId }: SeriesRequest,
+  { element, interval, now, period, span, stationId, together = [] }: SeriesRequest,
   deadline: Deadline,
 ): Promise<SeriesReading> {
   // Without the inventory it is not known whether the station still reports.
@@ -82,7 +85,7 @@ export async function readSeries(
     );
   }
   const series = { element, stationId };
-  const archived = await readHourlyArchive(series, { period, span }, deadline);
+  const archived = await readHourlyArchive({ ...series, together }, { period, span }, deadline);
   if (!archived) return { record: await readYearByYear(series, reached, deadline), source: 'wfs' };
   const { outsideRecord, record } = archived;
   return { record, source: 'files', ...(outsideRecord > 0 && { outsideRecord }) };
@@ -111,7 +114,10 @@ async function readYearByYear(
   };
   await Promise.all([readEverySecond(0), readEverySecond(1)]);
   const record = new RecordBuilder('hour');
-  for (const part of parts) record.addAll(part);
+  for (const part of parts) {
+    await nextTurn(deadline);
+    record.addAll(part);
+  }
   return record.build();
 }
 

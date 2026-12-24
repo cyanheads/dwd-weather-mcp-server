@@ -1,7 +1,7 @@
 /**
  * @fileoverview The only way to DWD. It fixes the hosts, refuses redirects, queues requests, retries
  * once, limits what it reads, and tells an error page from an answer before anything is parsed.
- * @module src/services/dwd/dwd-client
+ * @module services/dwd/dwd-client
  */
 
 import { JsonRpcErrorCode, McpError, requestCancelled } from '@cyanheads/mcp-ts-core/errors';

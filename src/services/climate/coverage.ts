@@ -12,8 +12,23 @@ import {
   getClimateElement,
 } from './elements.js';
 import { type SeriesRecord, sliceRecord } from './series-record.js';
-import { findGaps, isNight, slotFrom, slotsIn, slotToStep, slotUpTo } from './slots.js';
-import { countSteps, intersectSteps, type StepRange, stepText, toStep } from './time-steps.js';
+import {
+  findGaps,
+  isNight,
+  mayLackNights,
+  slotFrom,
+  slotsIn,
+  slotToStep,
+  slotUpTo,
+} from './slots.js';
+import {
+  countSteps,
+  currentStep,
+  intersectSteps,
+  type StepRange,
+  stepText,
+  toStep,
+} from './time-steps.js';
 
 /** What a record says about a period. The last two are the ordinary ones. */
 export const SERIES_STATUSES = [
@@ -111,13 +126,18 @@ export function describeCoverage(request: CoverageRequest): SeriesCoverage {
   };
 }
 
-function newestValueNotice({ element, interval }: CoverageRequest, last: string): string {
+function newestValueNotice(
+  { element, interval, now, period }: CoverageRequest,
+  last: string,
+): string {
   const newest = `The newest value is ${last}`;
   switch (interval) {
     case 'day':
     case 'hour': {
       const adds = `DWD adds ${interval === 'day' ? 'daily' : 'hourly'} values between about 08:45 and 10:00 UTC`;
-      const today = getClimateElement(element).layers['10min']
+      const coversToday =
+        getClimateElement(element).layers['10min'] && period.from <= currentStep(now, interval);
+      const today = coversToday
         ? ', and dwd_get_observations with interval 10min already covers today'
         : '';
       return `${newest}; ${adds}${today}.`;
@@ -136,7 +156,9 @@ function measure(record: SeriesRecord, covered: StepRange, series: ClimateSeries
   const gaps = findGaps(record, covered, series);
   return {
     expected: countSteps(slotsIn(covered, series)),
-    present: steps.filter((step) => !isNight(step, series)).length,
+    present: mayLackNights(series)
+      ? steps.filter((step) => !isNight(step, series)).length
+      : steps.length,
     gap_count: gaps.length,
     gaps: gaps
       .toSorted((a, b) => countSteps(b) - countSteps(a))

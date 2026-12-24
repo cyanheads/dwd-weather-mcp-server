@@ -6,6 +6,7 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { describeAbsentValues } from '@/services/climate/absent-values.js';
 import { describeCoverage } from '@/services/climate/coverage.js';
 import {
   ELEMENT_NAMES,
@@ -27,6 +28,7 @@ import {
   monthOf,
   pageOf,
   type RecordRanking,
+  rankInMonth,
   rankOf,
   rankRecord,
 } from '@/services/climate/ranking.js';
@@ -50,15 +52,14 @@ import {
   stepText,
   toStep,
 } from '@/services/climate/time-steps.js';
-import { findStationWithdrawals } from '@/services/climate/withdrawals.js';
 import { type Deadline, startDeadline } from '@/services/dwd/deadline.js';
 import { locationMissing, upstreamUnavailable } from '@/services/dwd/dwd-errors.js';
+import { ifReadable } from '@/services/dwd/if-readable.js';
 import { resolvePoint } from '@/services/places/resolve-location.js';
 import {
   chooseClimateStation,
   describeChoice,
 } from '@/services/stations/climate-station-choice.js';
-import { ifReadable } from '@/services/stations/if-readable.js';
 import { isReporting, type RecordSpan } from '@/services/stations/inventory.js';
 import { findRelocations } from '@/services/stations/relocations.js';
 import { monthName } from '@/services/time/calendar-date.js';
@@ -70,12 +71,14 @@ import {
   renderStation,
 } from '../render/climate-blocks.js';
 import { fact, factList, inline, joinBlocks, renderTable } from '../render/markdown.js';
-import { renderAttribution, renderResolved } from '../render/result-blocks.js';
-import { ATTRIBUTION, attributionOutput } from '../schemas/attribution.js';
+import { addNotice, listInWords, noticeTrailer } from '../render/notice.js';
+import { renderAttribution, renderNextOffset, renderResolved } from '../render/result-blocks.js';
+import { attributionOutput, dataAttribution } from '../schemas/attribution.js';
 import {
   coverageOutput,
   doubtfulCountOutput,
   doubtfulValueOutput,
+  rankedQualityFields,
   relocationsOutput,
   stationOutput,
 } from '../schemas/climate-output.js';
@@ -211,18 +214,7 @@ export const getStationClimate = tool(NAME, {
             rank: z.number().describe('Equal values share a rank: 1, 2, 2, 4.'),
             date: z.string().describe('Day, month or year of the value.'),
             value: z.number().describe('The value.'),
-            quality_flag: z
-              .number()
-              .optional()
-              .describe(
-                'DWD quality flag, such as 3 for confirmed; dwd_list_reference with topic quality explains them. Absent when DWD gave none.',
-              ),
-            quality_level: z
-              .number()
-              .optional()
-              .describe(
-                'DWD control level, 1 (formal check only) to 10 (finished). Values up to 1980 reach 5 at best. Absent when DWD gave none.',
-              ),
+            ...rankedQualityFields,
           })
           .describe('One value in the ranking.'),
       )
@@ -296,9 +288,7 @@ export const getStationClimate = tool(NAME, {
     shown: z.number().optional().describe('Rows on this page.'),
     cap: z.number().optional().describe('The limit this page was served with.'),
   },
-  enrichmentTrailer: {
-    notice: { render: (notice) => `> ${inline(notice)}` },
-  },
+  enrichmentTrailer: noticeTrailer,
 
   errors: [
     {
@@ -396,14 +386,15 @@ export const getStationClimate = tool(NAME, {
       code: JsonRpcErrorCode.ValidationError,
       when: 'DWD has no values of the element for the period.',
       recovery:
-        'Choose an interval or period that DWD has for this element; dwd_list_reference with topic elements lists them.',
+        'Choose an interval or period that DWD has for this element. dwd_get_observations serves all of them, and dwd_list_reference with topic elements lists them.',
       thrownBy: 'service',
     },
     {
       reason: 'invalid_date',
       code: JsonRpcErrorCode.ValidationError,
       when: 'target does not exist or cannot be read.',
-      recovery: 'Send dates as YYYY-MM-DD, YYYY-MM or YYYY, with start on or before end.',
+      recovery:
+        'Correct the date as the message says. Dates are YYYY-MM-DD, YYYY-MM or YYYY; a time such as 2026-07-01T17:00 is German time, and 2026-07-01T15:00Z is UTC.',
       thrownBy: 'service',
     },
     {
@@ -561,7 +552,7 @@ export const getStationClimate = tool(NAME, {
           )
         : undefined;
 
-    const notices = [
+    addNotice(ctx, [
       ...(place?.notices ?? []),
       limit.notice?.(page.rows.length),
       offset > 0 && offset >= of
@@ -590,12 +581,17 @@ export const getStationClimate = tool(NAME, {
         ? undefined
         : "DWD's normals could not be read, so normals is empty and there is no anomaly.",
       ...lost,
-      // Last, because the text ends in a link.
-      ...findStationWithdrawals(station.id, now.toISOString().slice(0, 10)).map(
-        ({ notice }) => notice,
-      ),
-    ].filter((sentence) => sentence !== undefined);
-    if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
+      ...describeAbsentValues({
+        elements: [element],
+        first: '0000-01-01',
+        interval: period,
+        last: now.toISOString().slice(0, 10),
+        month,
+        order,
+        place,
+        stationId: station.id,
+      }),
+    ]);
     ctx.enrich.total(of);
     if (page.hasMore) {
       ctx.enrich({ truncated: true, shown: page.rows.length, cap: limit.value });
@@ -637,13 +633,7 @@ export const getStationClimate = tool(NAME, {
       normals: normals ?? [],
       ...(anomaly && { anomaly }),
       ...(page.hasMore && { next_offset: offset + page.rows.length }),
-      attribution: [
-        ...new Set([
-          ATTRIBUTION.data,
-          ...(usesBoundaries ? [ATTRIBUTION.places] : []),
-          ...(place?.attribution ?? []),
-        ]),
-      ],
+      attribution: dataAttribution({ place, usesBoundaries }),
     };
   },
 
@@ -703,7 +693,7 @@ export const getStationClimate = tool(NAME, {
             { heading: 'Quality flag', show: ({ quality_flag }) => quality_flag },
             { heading: 'Quality level', show: ({ quality_level }) => quality_level },
           ]),
-      result.next_offset === undefined ? undefined : `**Next offset:** ${result.next_offset}`,
+      renderNextOffset(result.next_offset),
       renderDoubtful(result.doubtful, { count: result.doubtful_count, unit }),
       renderCoverage(coverage, {
         facts: [
@@ -844,10 +834,10 @@ function findTarget(
   const { order, ranked } = ranking;
   const rank = rankOf(ranking, value);
   const top = ranked[0]?.value ?? value;
-  const ofMonth =
-    month === undefined && interval === 'day'
-      ? rankRecord(record, { month: monthOf(step, interval), order })
-      : ranking;
+  const inMonth = () =>
+    month === undefined
+      ? rankInMonth(record, { month: monthOf(step, interval), order, value })
+      : rank;
   return {
     notices: [],
     step,
@@ -857,7 +847,7 @@ function findTarget(
       value,
       rank,
       of: ranked.length,
-      ...(interval === 'day' && { rank_in_month: rankOf(ofMonth, value) }),
+      ...(interval === 'day' && { rank_in_month: inMonth() }),
       difference_to_top: Number((value - top).toFixed(2)),
     },
   };
@@ -871,11 +861,7 @@ function listYears(years: readonly number[]): string {
     if (run && run.to === year - 1) run.to = year;
     else runs.push({ from: year, to: year });
   }
-  const parts = runs.map(({ from, to }) => (from === to ? String(from) : `${from} to ${to}`));
-  const last = parts.pop();
-  return last === undefined || parts.length === 0
-    ? (last ?? '')
-    : `${parts.join(', ')} and ${last}`;
+  return listInWords(runs.map(({ from, to }) => (from === to ? String(from) : `${from} to ${to}`)));
 }
 
 const SHORT_MONTHS = Array.from({ length: 12 }, (_, index) => monthName(index + 1).slice(0, 3));

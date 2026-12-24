@@ -19,20 +19,13 @@ export interface Column<Row> {
   readonly show: (row: Row) => Scalar | null | undefined;
 }
 
-/** A value for running text, a heading or a list item. */
-export function inline(value: Scalar | null | undefined): string {
-  return value === null || value === undefined
-    ? NOT_AVAILABLE
-    : escapeMarkdownInline(String(value));
-}
-
 /**
- * A value for a table cell. A line break would end the row, so it is written as a numeric
- * reference, which reads back as the line break.
+ * A value for running text, a heading, a list item or a table cell. It stays on one line: a line
+ * break is written as a numeric reference, which reads back as the line break.
  */
-export function tableCell(value: Scalar | null | undefined): string {
-  if (typeof value !== 'string') return inline(value);
-  return value
+export function inline(value: Scalar | null | undefined): string {
+  if (value === null || value === undefined) return NOT_AVAILABLE;
+  return String(value)
     .split(/(\r\n|\r|\n)/)
     .map((part, index) => (index % 2 === 0 ? escapeMarkdownInline(part) : toReferences(part)))
     .join('');
@@ -56,11 +49,16 @@ export function factList(facts: readonly (string | undefined)[]): string {
 export function renderTable<Row>(rows: readonly Row[], columns: readonly Column<Row>[]): string {
   return markdown()
     .table(
-      columns.map(({ heading }) => tableCell(heading)),
-      rows.map((row) => columns.map(({ show }) => tableCell(show(row)))),
+      columns.map(({ heading }) => inline(heading)),
+      rows.map((row) => columns.map(({ show }) => inline(show(row)))),
     )
     .build()
     .trimEnd();
+}
+
+/** Text in a fenced block, which keeps it unchanged to the last space. */
+export function codeBlock(text: string, language?: string): string {
+  return markdown().codeBlock(text, language).build().trimEnd();
 }
 
 /** Blocks with an empty line between them. What is `undefined` is left out. */

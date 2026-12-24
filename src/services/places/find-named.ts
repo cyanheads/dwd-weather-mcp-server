@@ -6,12 +6,8 @@
 
 import type { McpError } from '@cyanheads/mcp-ts-core/errors';
 import type { Deadline } from '@/services/dwd/deadline.js';
-import {
-  isUpstreamFailure,
-  type PlaceCandidate,
-  placeAmbiguous,
-  placeNotFound,
-} from '@/services/dwd/dwd-errors.js';
+import { type PlaceCandidate, placeAmbiguous, placeNotFound } from '@/services/dwd/dwd-errors.js';
+import { ifReadable } from '@/services/dwd/if-readable.js';
 import {
   getSynopticStations,
   type SynopticStation,
@@ -22,6 +18,7 @@ import {
   type FoundPlace,
   findMisfit,
   findStations,
+  findTownsIn,
   type Misfit,
   matchPlace,
   matchStations,
@@ -101,16 +98,6 @@ export async function findNamed(text: string, deadline: Deadline): Promise<Named
 export const toCandidates = (index: PlaceIndex, places: readonly Place[]): PlaceCandidate[] =>
   places.map((place) => ({ name: nameToSend(index, place), ...place.centre }));
 
-/** For what only adds a remark: the answer stands without it. */
-async function unlessDwdFails<T>(work: Promise<T>): Promise<T | undefined> {
-  try {
-    return await work;
-  } catch (error) {
-    if (isUpstreamFailure(error)) return;
-    throw error;
-  }
-}
-
 /**
  * The names, by `placeKey`, that a weather station shares with towns that are all far from it. Only these need DWD's list
  * of stations to answer for a town. `scripts/update-places.ts` says when they change.
@@ -138,22 +125,23 @@ async function findDistantStation(
   deadline: Deadline,
 ): Promise<DistantStation | 'unread' | undefined> {
   if (name === undefined || !NAMES_OF_DISTANT_STATIONS.has(placeKey(name))) return;
-  const stations = await unlessDwdFails(getSynopticStations(deadline));
+  // The station only adds a remark, so the answer for the town stands when DWD fails.
+  const stations = await ifReadable(getSynopticStations(deadline));
   if (!stations) return 'unread';
   const [station] = findStations(stations, name);
   const centres = places.flatMap(({ centre }) => centre ?? []);
   if (!station || centres.length === 0) return;
   if (centres.some((centre) => distanceKm(centre, station.point) <= OWN_STATION_KM)) return;
 
-  const cells = await unlessDwdFails(findCells('municipalities', station.point, deadline));
+  const cells = await ifReadable(findCells('municipalities', station.point, deadline));
   if (!cells) return 'unread';
   const [cell] = cells;
   const surroundings = cell && index.placesByCell.get(cell.id);
-  const nameToSend = [surroundings?.state?.name, surroundings?.district]
+  const qualified = [surroundings?.state?.name, surroundings?.district]
     .filter((area) => area !== undefined)
     .map((area) => `${station.name}, ${area}`)
     .find((text) => matchPlace(index, text).found === 'nothing');
-  return nameToSend === undefined ? undefined : { nameToSend, station };
+  return qualified === undefined ? undefined : { nameToSend: qualified, station };
 }
 
 /** The municipality that lies today where the one named had its centre. */
@@ -207,8 +195,14 @@ function notFound(
   const problem = misfit
     ? `No place called "${misfit.name}" is in "${misfit.part}".`
     : `No place in Germany is called "${text}".`;
-  const suggestions = suggestNames(index, stations, misfit?.name ?? text);
-  return suggestions.length > 0
-    ? placeNotFound(`${problem} Names that contain it: ${suggestions.join('; ')}.`, { suggestions })
+  const longer = suggestNames(index, stations, misfit?.name ?? text);
+  if (longer.length > 0) {
+    return placeNotFound(`${problem} Names that contain it: ${longer.join('; ')}.`, {
+      suggestions: longer,
+    });
+  }
+  const towns = findTownsIn(index, text);
+  return towns.length > 0
+    ? placeNotFound(`${problem} Towns named in it: ${towns.join('; ')}.`, { suggestions: towns })
     : placeNotFound(problem);
 }

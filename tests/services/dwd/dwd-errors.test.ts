@@ -116,7 +116,7 @@ const ROWS: readonly Row[] = [
   {
     code: ValidationError,
     error: errors.elementNotInInterval('No hourly snow depth.'),
-    hint: 'Choose an interval or period that DWD has for this element; dwd_list_reference with topic elements lists them.',
+    hint: 'Choose an interval or period that DWD has for this element. dwd_get_observations serves all of them, and dwd_list_reference with topic elements lists them.',
     message: 'No hourly snow depth.',
     reason: 'element_not_in_interval',
   },
@@ -130,7 +130,7 @@ const ROWS: readonly Row[] = [
   {
     code: ValidationError,
     error: errors.invalidDate('30 February does not exist.'),
-    hint: 'Send dates as YYYY-MM-DD, YYYY-MM or YYYY, with start on or before end.',
+    hint: 'Correct the date as the message says. Dates are YYYY-MM-DD, YYYY-MM or YYYY; a time such as 2026-07-01T17:00 is German time, and 2026-07-01T15:00Z is UTC.',
     message: '30 February does not exist.',
     reason: 'invalid_date',
   },
@@ -215,6 +215,28 @@ describe('the failures of the service layer', () => {
     const cause = new Error('socket hang up');
     expect(errors.upstreamUnavailable('text', {}, { cause }).cause).toBe(cause);
     expect(errors.serverBusy(1, { cause }).cause).toBe(cause);
+  });
+});
+
+describe('the message of a changed layout, which can repeat what DWD wrote', () => {
+  const messageFor = (text: string) => errors.upstreamChanged(`a row has "${text}".`).message;
+
+  it('has at most 300 characters', () => {
+    expect(messageFor('x'.repeat(289))).toBe(`a row has "${'x'.repeat(289 - 1)}…`);
+    expect(messageFor('x'.repeat(287))).toBe(`a row has "${'x'.repeat(287)}".`);
+    expect(messageFor('x'.repeat(100_000))).toHaveLength(300);
+  });
+
+  it('is one line', () => {
+    expect(messageFor('a\r\n\n## b\t c')).toBe('a row has "a ## b c".');
+  });
+
+  it('is not cut inside a character', () => {
+    for (const before of [285, 286, 287, 288]) {
+      const message = messageFor(`${'x'.repeat(before)}😀😀`);
+      expect(message.isWellFormed()).toBe(true);
+      expect(message.length).toBeLessThanOrEqual(300);
+    }
   });
 });
 

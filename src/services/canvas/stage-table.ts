@@ -30,7 +30,7 @@ export const stagedTableOutput = z
     expires_at: z
       .string()
       .describe(
-        'When the table is removed, ISO 8601 in UTC. Each query over it moves this to an hour later, up to six hours after it was made.',
+        'When the table is removed, ISO 8601 in UTC. Each query over it moves this to an hour later, up to six hours after it was made. When table space runs out, it can go 10 minutes after its last use.',
       ),
     next_step: z.string().describe('What to call next.'),
   })
@@ -56,7 +56,7 @@ export async function stageTable(ctx: Context, request: StageRequest): Promise<S
   }
   if (rowCount > MAX_TABLE_ROWS) {
     return refused(
-      `${rowCount.toLocaleString('en-US')} rows are more than one table may hold (300,000); shorten the period or drop an element.`,
+      `${rowCount.toLocaleString('en-US')} rows are more than one table may hold (${MAX_TABLE_ROWS.toLocaleString('en-US')}); shorten the period or drop an element.`,
     );
   }
   const table = await sqlTables.tables.stage(ctx, request);

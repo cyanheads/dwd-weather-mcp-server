@@ -218,6 +218,34 @@ describe('the stations of a circle', () => {
     expect(only?.site.point).toEqual(northOf(AHRBRUECK, 7));
   });
 
+  it('are apart from those that were closed between two sites for all of the period', () => {
+    const between = (closedOn: string, openedOn: string): StationInput => ({
+      sites: [
+        ['1941-01-01', closedOn, 3],
+        [openedOn, '2026-12-31', 5],
+      ],
+      span: OPEN,
+    });
+    const lists = listsOf({
+      'cdc:1': between('2002-03-31', '2022-03-10'),
+      'cdc:2': between('2021-07-01', '2021-07-18'),
+      // A gauge that failed up to 10 days before the period belongs in it, as one without a later site does.
+      'cdc:3': between('2021-07-02', '2021-12-01'),
+      'cdc:4': between('2002-03-31', '2021-07-17'),
+      'cdc:5': between('2021-07-12', '2022-03-10'),
+    });
+    const { listed, outsideRecord } = selectStations(circle(), lists, FLOOD, 'day');
+    expect(idsOf(listed).toSorted()).toEqual(['cdc:3', 'cdc:4', 'cdc:5']);
+    expect(outsideRecord.map(({ closure, station }) => [station.id, closure])).toEqual([
+      ['cdc:1', { from: '2002-04-01', to: '2022-03-09' }],
+      ['cdc:2', { from: '2021-07-02', to: '2021-07-17' }],
+    ]);
+    // A list gives the same answer.
+    const stations = [...lists.stations.values()];
+    const asked = selectStations({ by: 'list', stations }, lists, FLOOD, 'day');
+    expect(idsOf(asked.outsideRecord)).toEqual(['cdc:1', 'cdc:2']);
+  });
+
   it('are apart from those whose record does not reach the period', () => {
     const lists = listsOf({
       'cdc:1': { span: OPEN },

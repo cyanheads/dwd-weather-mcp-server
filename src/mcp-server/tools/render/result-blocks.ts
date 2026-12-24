@@ -43,6 +43,11 @@ export function renderStagedTable(table: z.infer<typeof stagedTableOutput>): str
   ]);
 }
 
+/** Nothing on the last page. */
+export function renderNextOffset(nextOffset: number | undefined): string | undefined {
+  return nextOffset === undefined ? undefined : fact('Next offset', nextOffset);
+}
+
 /** The last block of every result. */
 export function renderAttribution(lines: readonly string[]): string {
   return joinBlocks(['### Credits', factList(lines.map(inline))]);

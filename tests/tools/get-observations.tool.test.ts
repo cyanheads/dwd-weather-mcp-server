@@ -45,6 +45,7 @@ import {
   times,
 } from '../helpers/station-server.js';
 import { pass, track, useFakeClock } from '../helpers/tracked-call.js';
+import { watchDecoding } from '../helpers/watch-decoding.js';
 
 /** 10:00 in Germany. */
 useFakeClock('2026-12-24T09:00:00Z');
@@ -567,14 +568,15 @@ describe('why values are missing', () => {
   });
 
   it.each([
-    ['today', undefined],
-    ['2026-12-24', '2026-12-24'],
-    ['tomorrow', undefined],
-  ])('not published yet, asked with %s', async (start, end) => {
+    ['today', undefined, TODAY_TAIL],
+    ['2026-12-24', '2026-12-24', TODAY_TAIL],
+    // The 10-minute values of today are no help here.
+    ['tomorrow', undefined, 'DWD adds daily values between about 08:45 and 10:00 UTC.'],
+  ])('not published yet, asked with %s', async (start, end, tail) => {
     serve();
     const { data, element, notice } = await only({ ...MAXIMUM, start, ...(end && { end }) });
     expect(element.status).toBe('not_published_yet');
-    expect(notice).toBe(`The newest value is 2026-12-23; ${TODAY_TAIL}`);
+    expect(notice).toBe(`The newest value is 2026-12-23; ${tail}`);
     expect(data.rows).toEqual([]);
   });
 
@@ -656,10 +658,34 @@ describe('why values are missing', () => {
   });
 });
 
+describe('a remark of DWD on the values', () => {
+  const FAULTY: DefinitionRow = [
+    '1443',
+    'P1D_RR',
+    '2001-04-01',
+    '2026-12-22',
+    'Niederschlagsdaten',
+    '05:51 - 05:50 FT. UTC',
+    'Im Zeitraum 1.3.2021 - 30.9.2021 fehlerbehaftete einzelne Messwerte durch Geraeteproblem.',
+  ];
+  const NOTICE =
+    'DWD has a remark on the precipitation of this station that may concern this period; it follows "Considerations:" in day_definitions.';
+
+  it.each([
+    ['2021-07-14', true],
+    ['2026-12-20', false],
+  ])('is pointed out for the days it names: %s, %s', async (day, says) => {
+    serve({ definitions: [FAULTY] });
+    const { data } = await get({ ...FREIBURG, elements: ['precipitation'], end: day, start: day });
+    expect(data.elements[0].day_definitions[0].text).toContain('Considerations: Im Zeitraum');
+    expect((data.notice ?? '').includes(NOTICE)).toBe(says);
+  });
+});
+
 describe('values DWD withdrew at Lingen', () => {
   const LINGEN = { elements: ['temperature_max' as const], station_id: 'cdc:3023' };
   const WITHDRAWN =
-    "DWD withdrew the 42.6 °C reported at Lingen on 2019-07-25 and that station's data from 2017 on, so it is not in this record: https://www.dwd.de/DE/presse/pressemitteilungen/DE/2020/20201217_annulierung_lingen_news.html";
+    "DWD withdrew the 42.6 °C reported at Lingen (cdc:3023) on 2019-07-25 and that station's data from 2017 on, because plants east of the site had made it read too high, so it is not in this record. dwd_list_reference with topic quality has the details. DWD's announcement: https://www.dwd.de/DE/presse/pressemitteilungen/DE/2020/20201217_annulierung_lingen_news.html";
   const HOT_DAY = { end: '2019-07-25', start: '2019-07-25' };
 
   it.each([
@@ -705,6 +731,34 @@ describe('values DWD withdrew at Lingen', () => {
     expect(before.data).not.toHaveProperty('notice');
     const elsewhere = await get({ ...MAXIMUM, ...HOT_DAY });
     expect(elsewhere.data.notice).not.toContain('withdrew');
+  });
+
+  it('are named for the town, whose values come from another station', async () => {
+    const near: SiteRow = [
+      '15813',
+      'Lingen-Baccum',
+      '2017-11-01',
+      '2026-12-31',
+      '7.4',
+      '52.5',
+      '45',
+    ];
+    serve({
+      series: [...RECORDS, ['15813', 'P1D_T2M_X', '2017-11-01T00:00:00', NEWEST_DAY]],
+      sites: [...STATIONS, near],
+      values: { P1D_T2M_X: [at('2019-07-25', 40.5, { code: '15813' })] },
+    });
+    const { data } = await get({
+      elements: ['temperature_max'],
+      place: 'Lingen (Ems)',
+      ...HOT_DAY,
+    });
+    expect(data.station.id).toBe('cdc:15813');
+    expect(data.rows).toEqual([{ time: '2019-07-25', values: { temperature_max: 40.5 } }]);
+    expect(data.notice.endsWith(WITHDRAWN)).toBe(true);
+    const dayBefore = { end: '2019-07-24', start: '2019-07-24' };
+    const other = await get({ elements: ['temperature_max'], place: 'Lingen (Ems)', ...dayBefore });
+    expect(other.data.notice ?? '').not.toContain('withdrew');
   });
 });
 
@@ -766,6 +820,59 @@ describe('a part DWD does not deliver', () => {
     expect(data.elements_not_read).toEqual([]);
     expect(data.rows).toHaveLength(2);
     expect(asked().slice(before)).toEqual(['P1D_RR']);
+  });
+
+  it('is named when the time runs out while its archive is read, and the other element is served', async () => {
+    serve({
+      series: [...RECORDS, ['1443', 'PT1H_F', '1951-01-01T00:00:00', '2026-12-23T23:00:00']],
+    });
+    const wind = pastFileName('FF', '1443');
+    dwd.answer(pastFolder('FF'), pastListing('FF', [wind]));
+    dwd.answer(
+      `${pastFolder('FF')}${wind}`,
+      zipAnswer(
+        hourlyArchive({
+          clock: [{ column: 'F', from: '19510101' }],
+          group: 'FF',
+          rows: [['2020070112', 10, 5, 270]],
+          station: '1443',
+        }),
+      ),
+    );
+    dwd.answer(recentFile('FF', '1443'), notFound());
+    const hours = Array.from({ length: 10_000 }, (_, hour) => {
+      const time = new Date(Date.UTC(2015, 0, 1, hour)).toISOString().slice(0, 13);
+      return [time.replaceAll(/[-T]/g, ''), 10, 1.5, 80] as const;
+    });
+    serveHours('1443', hours);
+    const LONG = {
+      ...FREIBURG,
+      elements: ['wind_speed', 'temperature'] as ('temperature' | 'wind_speed')[],
+      end: '2025-12-31',
+      interval: 'hour' as const,
+      start: '2015-01-01',
+    };
+    const decoded = watchDecoding();
+    const late = track(get(LONG));
+    // Beyond the station lists and the wind, in the middle of the temperatures.
+    await decoded.reaches(200_000);
+    decoded.stop();
+    await pass(52_000);
+    await vi.waitFor(() => expect(late.status).toBe('resolved'));
+    expect(late.value?.data).toMatchObject({
+      elements: [{ element: 'wind_speed' }],
+      elements_not_read: ['temperature'],
+      rows: [{ time: '2020-07-01T12:00:00Z', values: { wind_speed: 18 } }],
+    });
+    expect(late.value?.data.notice).toContain(
+      'DWD did not deliver temperature in time; repeat the same call to get the rest, since finished parts are kept.',
+    );
+    expect(late.value?.text).toContain('**Elements not read:** temperature');
+
+    const requests = dwd.sent.length;
+    const { data } = await get(LONG);
+    expect(data).toMatchObject({ elements_not_read: [], totalCount: 10_001 });
+    expect(dwd.sent).toHaveLength(requests);
   });
 
   it('is the whole answer when no element could be read', async () => {
@@ -1255,7 +1362,7 @@ describe('pages', () => {
       expect(more.data).toMatchObject({
         cap: 1000,
         next_offset: 1000,
-        notice: "limit 1001 is above this tool's maximum; 1000 were returned.",
+        notice: "limit 1001 is above this tool's maximum of 1000; 1000 were returned.",
         shown: 1000,
       });
       expect(more.data.rows).toEqual(most.data.rows);
@@ -1395,6 +1502,21 @@ describe('a call that cannot be answered', () => {
     expect(await errorOf(input)).toMatchObject({ code: ValidationError, reason });
     expect(dwd.sent).toEqual([]);
   });
+
+  it.each([
+    ['hour', 'No hourly value ends between start and end. They end on the full hour.'],
+    [
+      '10min',
+      'No 10-minute value ends between start and end. They end every ten minutes, on the hour and at 10, 20, 30, 40 and 50 minutes past.',
+    ],
+  ] as const)(
+    'for minutes without a value of interval %s says when they end',
+    async (interval, message) => {
+      const minutes = { end: '2026-12-01T10:18', start: '2026-12-01T10:12' };
+      const error = await errorOf({ ...FREIBURG, elements: ['temperature'], interval, ...minutes });
+      expect(error).toMatchObject({ message, reason: 'invalid_date' });
+    },
+  );
 
   it('for a place that does not exist', async () => {
     dwd.answer(STATION_LIST, () => stationListAnswer(PAIRS));

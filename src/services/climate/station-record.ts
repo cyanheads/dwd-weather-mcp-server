@@ -80,7 +80,7 @@ const records = new SharedLoad<SeriesRecord>({
           from === undefined || to === undefined
             ? ofStation
             : allOf(ofStation, between('ZEITSTEMPEL', new Date(from), new Date(to))),
-        layer: `CDC:${layer.property}` as `CDC:OBS_DEU_${string}`,
+        layer: `CDC:${layer.property}`,
         source: 'measurements',
         unit: layer.sourceUnit,
       },

@@ -7,7 +7,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { startDeadline } from '@/services/dwd/deadline.js';
-import { hasReason, locationMissing } from '@/services/dwd/dwd-errors.js';
+import { locationMissing } from '@/services/dwd/dwd-errors.js';
 import { type PointAnywhere, resolvePointAnywhere } from '@/services/places/resolve-location.js';
 import {
   findChanges,
@@ -19,11 +19,12 @@ import {
   totalMm,
 } from '@/services/radar/rain-radar.js';
 import { toBerlinIso } from '@/services/time/berlin-time.js';
-import { parseDateInput } from '@/services/time/date-input.js';
 import { fact, factList, inline, joinBlocks, renderTable } from '../render/markdown.js';
+import { addNotice, noticeTrailer } from '../render/notice.js';
 import { renderAttribution, renderResolved } from '../render/result-blocks.js';
-import { ATTRIBUTION, attributionOutput } from '../schemas/attribution.js';
+import { attributionOutput, dataAttribution } from '../schemas/attribution.js';
 import { locationInput, readLocation } from '../schemas/location-input.js';
+import { readPastTime } from '../schemas/past-time-input.js';
 import { resolvedOutput } from '../schemas/resolved-output.js';
 import { optionalText } from '../schemas/text-input.js';
 
@@ -123,9 +124,7 @@ export const getRainRadar = tool(NAME, {
   enrichment: {
     notice: z.string().optional().describe('What to know about this result.'),
   },
-  enrichmentTrailer: {
-    notice: { render: (notice) => `> ${inline(notice)}` },
-  },
+  enrichmentTrailer: noticeTrailer,
 
   errors: [
     {
@@ -224,8 +223,14 @@ export const getRainRadar = tool(NAME, {
     const now = new Date();
     const query = readLocation(input);
     if (!query) throw locationMissing();
-    const moment = readMoment(input.past_time, now);
-    if (typeof moment === 'string') throw ctx.fail('invalid_date', moment);
+    const moment =
+      input.past_time === undefined
+        ? undefined
+        : readPastTime(input.past_time, {
+            now,
+            refuse: (message) => ctx.fail('invalid_date', message),
+            withoutTime: (sent) => `past_time needs a time of day, and ${sent} has none.`,
+          });
     const outOfRange = (why: string) =>
       ctx.fail('past_time_out_of_range', `past_time ${input.past_time} ${why}.`);
     if (moment && moment > now) throw outOfRange('is in the future');
@@ -244,7 +249,7 @@ export const getRainRadar = tool(NAME, {
 
     const { resolved } = location;
     const { radarTime, status, steps, stepsMissing } = series;
-    const notice = [
+    addNotice(ctx, [
       ...location.notices,
       isCentre(location)
         ? `Read at the centre of ${resolved.name}; send latitude and longitude for an exact spot.`
@@ -255,8 +260,7 @@ export const getRainRadar = tool(NAME, {
       steps.length > 0 && stepsMissing > 0
         ? `The radar has no value for ${stepsMissing} of ${steps.length + stepsMissing} steps; status and summary cover only the others.`
         : undefined,
-    ].filter((sentence) => sentence !== undefined);
-    if (notice.length > 0) ctx.enrich.notice(notice.join(' '));
+    ]);
 
     return {
       resolved,
@@ -275,7 +279,7 @@ export const getRainRadar = tool(NAME, {
         kind,
       })),
       steps_missing: stepsMissing,
-      attribution: [...new Set([ATTRIBUTION.data, ...location.attribution])],
+      attribution: dataAttribution({ place: location }),
     };
   },
 
@@ -291,20 +295,6 @@ export const getRainRadar = tool(NAME, {
     return [{ type: 'text', text }];
   },
 });
-
-/** The moment that `past_time` names, or a sentence on why it names none. */
-function readMoment(text: string | undefined, now: Date): Date | string | undefined {
-  if (text === undefined) return;
-  try {
-    const value = parseDateInput(text, { field: 'past_time', now });
-    if (value.precision === 'instant') return value.instant;
-    return `past_time needs a time of day, and ${JSON.stringify(text)} has none.`;
-  } catch (error) {
-    // The shared advice for dates is to send one without a time, which is refused here.
-    if (hasReason(error, 'invalid_date')) return error.message;
-    throw error;
-  }
-}
 
 /** Coordinates and stations are exact spots; a town, quarter or lake is read at its centre. */
 const isCentre = ({ resolved: { kind, matched_by } }: PointAnywhere): boolean =>

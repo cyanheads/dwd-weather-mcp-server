@@ -1,7 +1,7 @@
 /**
  * @fileoverview The DWD sources this server reads, the host each one lives on, and when each was
  * last read or failed. `dwd_list_reference` with topic `data_status` prints it.
- * @module src/services/dwd/source-status
+ * @module services/dwd/source-status
  */
 
 export type DwdHost = 'cdc.dwd.de' | 'maps.dwd.de' | 'opendata.dwd.de' | 'www.dwd.de';

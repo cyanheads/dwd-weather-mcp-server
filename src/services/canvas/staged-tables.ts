@@ -18,6 +18,9 @@ const MAX_TOTAL_ROWS = 5_000_000;
 const IDLE_LIFE_MS = 60 * 60_000;
 const MAX_LIFE_MS = 6 * 60 * 60_000;
 
+/** After so long without a use, a table can make room for a new one. */
+const SAFE_LIFE_MS = 10 * 60_000;
+
 /** So many rows are written before other calls get a turn, and before a cancellation is seen. */
 const ROWS_PER_TURN = 5000;
 
@@ -51,7 +54,7 @@ export interface StageRequest {
 /** A staged table, as its owner may see it. */
 export interface StagedTable {
   readonly columns: readonly StagedColumn[];
-  /** ISO 8601. A query over the table moves it, up to six hours after staging. */
+  /** ISO 8601. A query over the table moves it, up to six hours after staging. When space runs out it can go before. */
   readonly expiresAt: string;
   readonly name: string;
   readonly rowCount: number;
@@ -89,7 +92,9 @@ export class StagedTables {
     const canvas = await this.#canvas.acquireShared(ctx, { onReplace: () => this.#forget(ctx) });
     await this.#dropExpired();
     // Nothing may wait between this check and the entry, so that two calls can't both take the last room.
-    if (!this.#hasRoomFor(rowCount)) return;
+    const unused = this.#findRoomFor(rowCount);
+    if (!unused) return;
+    const removals = unused.map((entry) => this.#remove(entry));
     const now = Date.now();
     const entry: Entry = {
       canvas,
@@ -104,6 +109,7 @@ export class StagedTables {
     };
     this.#entries.set(entry.name, entry);
     try {
+      await Promise.all(removals);
       await canvas.registerTable(entry.name, inTurns(rows, rowCount), {
         schema: columns.map(({ name, type }) => ({ name, nullable: true, type })),
         signal: ctx.signal,
@@ -163,12 +169,14 @@ export class StagedTables {
    * give names of its own in its WITH.
    *
    * @param names In lower case.
+   * @returns The columns of each staged table among them.
    * @throws {McpError} `table_not_found` when a staged table's name among them is unknown or expired.
    */
-  use(ctx: Context, names: Iterable<string>): void {
+  use(ctx: Context, names: Iterable<string>): Map<string, string[]> {
     const entries = [...names].filter(isTableName).map((name) => this.#find(ctx, name));
     const now = Date.now();
     for (const entry of entries) entry.lastUsedAtMs = now;
+    return new Map(entries.map(({ columns, name }) => [name, columns.map((it) => it.name)]));
   }
 
   #find(ctx: Context, name: string): Entry {
@@ -184,9 +192,27 @@ export class StagedTables {
     }
   }
 
-  #hasRoomFor(rowCount: number): boolean {
-    const staged = this.#entries.values().reduce((sum, entry) => sum + entry.rowCount, 0);
-    return this.#entries.size < MAX_TABLES && staged + rowCount <= MAX_TOTAL_ROWS;
+  /**
+   * The tables that have to go for a new one, those that were not used for longest.
+   *
+   * @returns `undefined` when there would not be enough room without tables that are in use.
+   */
+  #findRoomFor(rowCount: number): Entry[] | undefined {
+    let tables = this.#entries.size;
+    let rows = this.#entries.values().reduce((sum, entry) => sum + entry.rowCount, 0);
+    const hasRoom = () => tables < MAX_TABLES && rows + rowCount <= MAX_TOTAL_ROWS;
+    const usedBefore = Date.now() - SAFE_LIFE_MS;
+    const unused = [...this.#entries.values()]
+      .filter((entry) => entry.isComplete && entry.lastUsedAtMs <= usedBefore)
+      .sort((a, b) => a.lastUsedAtMs - b.lastUsedAtMs);
+    const chosen: Entry[] = [];
+    for (const entry of unused) {
+      if (hasRoom()) break;
+      chosen.push(entry);
+      tables -= 1;
+      rows -= entry.rowCount;
+    }
+    return hasRoom() ? chosen : undefined;
   }
 
   async #dropExpired(): Promise<void> {

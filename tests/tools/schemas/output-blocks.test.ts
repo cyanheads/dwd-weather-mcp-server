@@ -6,7 +6,7 @@
 
 import type { z } from '@cyanheads/mcp-ts-core';
 import { describe, expect, it } from 'vitest';
-import { ATTRIBUTION, attributionOutput } from '@/mcp-server/tools/schemas/attribution.js';
+import { attributionOutput } from '@/mcp-server/tools/schemas/attribution.js';
 import {
   coverageOutput,
   dayDefinitionsOutput,
@@ -16,6 +16,7 @@ import {
   stationOutput,
 } from '@/mcp-server/tools/schemas/climate-output.js';
 import { resolvedOutput } from '@/mcp-server/tools/schemas/resolved-output.js';
+import { ATTRIBUTION } from '@/services/dwd/attribution.js';
 
 /** Field names, with `?` after one that can be absent. */
 function fields(schema: z.ZodObject): string[] {

@@ -575,7 +575,7 @@ describe('past_time', () => {
       vi.setSystemTime(new Date('2026-03-29T09:04:00Z'));
       expect(await refusal({ ...newPoint(), past_time: '2026-03-29T02:30' })).toMatchObject({
         message:
-          'past_time names a time that does not exist in Germany, because clocks were put forward over it: "2026-03-29T02:30".',
+          'past_time names a time that does not exist in Germany, because clocks were put forward over it: "2026-03-29T02:30". Send a time one hour later, or give its offset, such as Z for UTC.',
         reason: 'invalid_date',
       });
       const { data, period } = await periodOf('2026-03-29T03:00', '2026-03-29T09:00');

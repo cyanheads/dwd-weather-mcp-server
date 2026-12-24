@@ -4,20 +4,22 @@
  * @module services/climate/hourly-archive
  */
 
-import { setImmediate } from 'node:timers/promises';
+import { createPacer } from '@cyanheads/mcp-ts-core/utils';
 import type { Deadline } from '@/services/dwd/deadline.js';
-import { readDelimited } from '@/services/dwd/delimited-text.js';
+import { readDelimited, readWholeLines, TableReader } from '@/services/dwd/delimited-text.js';
 import { fetchDwdDirectory, fetchDwdIfPresent } from '@/services/dwd/dwd-client.js';
-import { elementNotInInterval, upstreamChanged } from '@/services/dwd/dwd-errors.js';
+import { elementNotInInterval, hasReason, upstreamChanged } from '@/services/dwd/dwd-errors.js';
 import { freshFor, nextClimateUpdate, SharedLoad } from '@/services/dwd/shared-load.js';
-import { readZip } from '@/services/dwd/zip.js';
+import { recordFailure } from '@/services/dwd/source-status.js';
+import { nextTurn } from '@/services/dwd/turns.js';
+import { openZip, type PackedFile } from '@/services/dwd/zip.js';
 import { DAILY_LIST } from '@/services/stations/index-lifetimes.js';
 import type { RecordSpan } from '@/services/stations/inventory.js';
-import { stationCode } from '@/services/stations/station-ids.js';
+import { fileNumber } from '@/services/stations/station-ids.js';
 import { convertValue, type ElementName, getClimateLayer } from './elements.js';
 import { parseQualityCode } from './quality.js';
-import { RecordBuilder, type RecordValue, type SeriesRecord } from './series-record.js';
-import { type StepRange, toStep } from './time-steps.js';
+import { bytesOf, RecordBuilder, type SeriesRecord, sliceRecord } from './series-record.js';
+import { intersectSteps, type StepRange, toStep } from './time-steps.js';
 
 /** Folder of a group, the letters in its file names, and the column of each element. */
 interface ArchiveGroup {
@@ -59,6 +61,9 @@ const ROOT = '/climate_environment/CDC/observations_germany/climate/hourly';
 const HOURS = 24;
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = HOURS * HOUR_MS;
+const MB = 1_000_000;
+/** DWD's file server took over a minute for 6 MB at times. A caller who asks again joins the same download. */
+const MOST_LOAD_MS = 3 * 60 * 1000;
 
 /** `stundenwerte_TU_03987_18930101_20251231_hist.zip`; the dates in the name change once a year. */
 const PAST_FILE = /^stundenwerte_[A-Z0-9]+_(?<station>\d{5})_\d{8}_\d{8}_hist\.zip$/;
@@ -83,8 +88,8 @@ const pastFiles = new SharedLoad<ReadonlyMap<string, string>>({
 });
 
 /**
- * Archives as DWD packed them, by path; `undefined` where a station has none. They are 0.1 to 11 MB, and about nine times
- * that when expanded, so they are kept packed.
+ * Archives as DWD packed them, by path; `undefined` where a station has none. They are 0.1 to 11 MB, and all files of one
+ * station together about 20 MB.
  */
 const archives = new SharedLoad<Uint8Array | undefined>({
   freshUntil: (loadedAt, path) =>
@@ -95,12 +100,35 @@ const archives = new SharedLoad<Uint8Array | undefined>({
       { limit: 'hourly_zip', parse: ({ bytes }) => bytes, path, source: 'hourly_archive' },
       deadline,
     ),
-  maxEntries: 12,
-  // DWD's file server took over a minute for 6 MB at times. A caller who asks again joins the same download.
-  mostLoadMs: 3 * 60 * 1000,
+  maxEntries: 100,
+  maxSize: { bytes: 48 * MB, sizeOf: (archive) => archive?.byteLength ?? 0 },
+  mostLoadMs: MOST_LOAD_MS,
   refresh: 'wait',
   source: 'hourly_archive',
 });
+
+type ArchivedElements = ReadonlyMap<ElementName, SeriesRecord>;
+
+/**
+ * Every hour of some elements of one group at one station; `undefined` where DWD keeps no file. The longest series there is,
+ * from 1893 on, takes 18 MB, so the six elements of a call have room.
+ */
+const series = new SharedLoad<ArchivedElements | undefined>({
+  freshUntil: nextClimateUpdate,
+  keepOldForMs: 0,
+  load: (key, deadline) => loadSeries(JSON.parse(key) as SeriesKey, deadline),
+  maxEntries: 500,
+  maxSize: {
+    bytes: 120 * MB,
+    sizeOf: (elements) => elements?.values().reduce((sum, record) => sum + bytesOf(record), 0) ?? 0,
+  },
+  mostLoadMs: MOST_LOAD_MS,
+  refresh: 'wait',
+  source: 'hourly_archive',
+});
+
+/** One station's archives are read at a time in the whole process, which bounds the memory that reading takes. */
+const oneAtATime = createPacer({ maxConcurrent: 1, name: 'hourly-archive' });
 
 export interface ArchivedSeries {
   /** Hours of the period that the files hold and the inventory does not list. DWD's files can keep withdrawn values. */
@@ -111,112 +139,191 @@ export interface ArchivedSeries {
 
 /**
  * Hours of a period from the archive files. Where both files have an hour, the recent one counts.
+ * @param together elements read in the same call. Those in the same file are read with this one.
  * @param span the station's series in the inventory; values outside it are counted and left out
  * @returns `undefined` when DWD keeps no file of the series, which says nothing about its values
  */
 export async function readHourlyArchive(
-  { element, stationId }: { element: ElementName; stationId: string },
+  {
+    element,
+    stationId,
+    together = [],
+  }: { element: ElementName; stationId: string; together?: readonly ElementName[] },
   { period, span }: { period: StepRange; span: RecordSpan },
   deadline: Deadline,
 ): Promise<ArchivedSeries | undefined> {
-  const { code, column, folder } = findColumn(element);
-  const station = stationCode(stationId).padStart(5, '0');
-  const readPast = async () => {
-    const { value: names } = await pastFiles.get(folder, deadline);
-    const name = names.get(station);
-    return name === undefined
-      ? undefined
-      : archives.get(`${ROOT}/${folder}/historical/${name}`, deadline);
+  const { columns, folder } = findGroup(element);
+  const station = fileNumber(stationId);
+  const load = async (elements: readonly ElementName[]) => {
+    const key: SeriesKey = { elements, folder, station };
+    const { value } = await series.get(JSON.stringify(key), deadline);
+    return value;
   };
-  const recentPath = `${ROOT}/${folder}/recent/stundenwerte_${code}_${station}_akt.zip`;
-  const [past, recent] = await Promise.all([readPast(), archives.get(recentPath, deadline)]);
-  const files = [past?.value, recent.value].filter((file) => file !== undefined);
-  if (files.length === 0) return;
+  const wanted = (Object.keys(columns) as ElementName[]).filter(
+    (name) => name === element || together.includes(name),
+  );
+  const found = await load(wanted).catch((error: unknown) => {
+    // A fault in one column does not concern the others.
+    if (wanted.length > 1 && hasReason(error, 'upstream_changed')) return load([element]);
+    throw error;
+  });
+  const all = found?.get(element);
+  if (!all) return;
 
   const life = { from: toStep(span.first, 'hour'), to: toStep(span.last, 'hour') };
-  const layer = getClimateLayer(element, 'hour');
-  const record = new RecordBuilder('hour');
-  const outside = new Set<number>();
-  for (const file of files) {
-    const take = ({ level, step, value }: RecordValue) => {
-      if (step < life.from || step > life.to) outside.add(step);
-      else {
-        record.add({
-          step,
-          value: convertValue(value, layer),
-          ...(level !== undefined && { level }),
-        });
-      }
-    };
-    await readHours(file, { column, period, station, take }, deadline.signal);
-  }
-  return { outsideRecord: outside.size, record: record.build() };
+  const record = sliceRecord(all, intersectSteps(period, life));
+  const { steps } = sliceRecord(all, period);
+  return { outsideRecord: steps.length - record.steps.length, record };
 }
 
-function findColumn(element: ElementName): { code: string; column: string; folder: string } {
-  for (const { code, columns, folder } of GROUPS) {
-    const column = columns[element];
-    if (column !== undefined) return { code, column, folder };
-  }
+interface SeriesKey {
+  readonly elements: readonly ElementName[];
+  readonly folder: string;
+  readonly station: string;
+}
+
+function findGroup(element: ElementName): ArchiveGroup {
+  const group = GROUPS.find(({ columns }) => columns[element] !== undefined);
+  if (group) return group;
   throw elementNotInInterval(`DWD has no hourly archive of ${element}.`, {
     element,
     interval: 'hour',
   });
 }
 
+async function loadSeries(
+  { elements, folder, station }: SeriesKey,
+  deadline: Deadline,
+): Promise<ArchivedElements | undefined> {
+  const [first] = elements;
+  if (!first) throw new Error('No element was asked for.');
+  const { code, columns } = findGroup(first);
+  const findPast = async () => {
+    const { value: names } = await pastFiles.get(folder, deadline);
+    const name = names.get(station);
+    return name === undefined
+      ? undefined
+      : fetchArchive(`${ROOT}/${folder}/historical/${name}`, deadline);
+  };
+  const [past, recent] = await Promise.all([
+    findPast(),
+    fetchArchive(`${ROOT}/${folder}/recent/stundenwerte_${code}_${station}_akt.zip`, deadline),
+  ]);
+  if (!past && !recent) return;
+
+  const readFile = async (file: ArchiveFile | undefined): Promise<ArchiveColumn[]> => {
+    const wanted = elements.flatMap((element) => {
+      const name = columns[element];
+      return name === undefined ? [] : [{ element, name, record: new RecordBuilder('hour') }];
+    });
+    if (!file) return wanted;
+    try {
+      await readHours(file.archive, { columns: wanted, station }, deadline);
+    } catch (error) {
+      if (hasReason(error, 'upstream_changed') && elements.length === 1) {
+        // Such a file is no use to the next caller either, who gets a new one.
+        archives.drop(file.path);
+        recordFailure('hourly_archive', 'upstream_changed');
+      }
+      throw error;
+    }
+    return wanted;
+  };
+  return oneAtATime.run(
+    async () => {
+      // The small file comes first, so that its hours can be put among the many others without a second copy of those.
+      const newest = await readFile(recent);
+      const records = new Map<ElementName, SeriesRecord>();
+      for (const [index, { element, record }] of (await readFile(past)).entries()) {
+        await nextTurn(deadline);
+        const later = newest[index]?.record.build();
+        if (later) record.addAll(later);
+        records.set(element, record.build());
+      }
+      return records;
+    },
+    { signal: deadline.signal },
+  );
+}
+
+interface ArchiveFile {
+  readonly archive: Uint8Array;
+  readonly path: string;
+}
+
+async function fetchArchive(path: string, deadline: Deadline): Promise<ArchiveFile | undefined> {
+  const { value: archive } = await archives.get(path, deadline);
+  return archive && { archive, path };
+}
+
+interface ArchiveColumn {
+  readonly element: ElementName;
+  readonly name: string;
+  /** Takes the values in UTC and in the unit the server returns. */
+  readonly record: RecordBuilder;
+}
+
 const STAMP = /^(\d{4})(\d{2})(\d{2})(\d{2})$/;
 const DATE = /^(\d{4})(\d{2})(\d{2})$/;
 
-/** So many rows are read before other calls get a turn. A file has up to 1.2 million. */
-const ROWS_PER_TURN = 50_000;
-
-/** Hands over the values of one column in a period, in UTC and in DWD's unit. `-999` stands for a missing one. */
+/** Reads some columns of a file, 64 KB a turn. `-999` stands for a missing value. */
 async function readHours(
   archive: Uint8Array,
-  {
-    column,
-    period,
-    station,
-    take,
-  }: {
-    column: string;
-    period: StepRange;
-    station: string;
-    take: (hour: RecordValue) => void;
-  },
-  signal: AbortSignal,
+  { columns, station }: { columns: readonly ArchiveColumn[]; station: string },
+  deadline: Deadline,
 ): Promise<void> {
-  const files = new Map<'clock' | 'values', string>();
-  for (const { bytes, name } of readZip(archive, 'hourly_zip', (name) => kindOf(name) !== null)) {
-    const kind = kindOf(name);
-    if (kind) files.set(kind, new TextDecoder().decode(bytes));
-  }
-  const text = files.get('values');
-  if (text === undefined) throw upstreamChanged('an archive has no file of hourly values.');
-  const clock = readClock(files.get('clock') ?? '', column);
+  const files = openZip(archive, 'hourly_zip', (name) => kindOf(name) !== null);
+  const values = files.findLast(({ name }) => kindOf(name) === 'values');
+  if (!values) throw upstreamChanged('an archive has no file of hourly values.');
+  const clocks = await readText(files.findLast(({ name }) => kindOf(name) === 'clock'));
+  const wanted = columns.map(({ element, name, record }) => ({
+    clock: readClock(clocks, name),
+    layer: getClimateLayer(element, 'hour'),
+    name,
+    record,
+  }));
 
-  const header = text.slice(0, text.indexOf('\n')).split(';');
-  // `QN_9`, `QN_3` and so on, by group.
-  const levelColumn = header.map((name) => name.trim()).find((name) => name.startsWith('QN'));
+  let levelColumn: string | undefined;
+  let table: TableReader<string> | undefined;
+  for await (const text of readWholeLines(values.pieces())) {
+    await nextTurn(deadline);
+    if (!table || levelColumn === undefined) {
+      const header = text.slice(0, text.indexOf('\n')).split(';');
+      // `QN_9`, `QN_3` and so on, by group.
+      levelColumn = header.map((name) => name.trim()).find((name) => name.startsWith('QN'));
+      if (!levelColumn) break;
+      const names = wanted.map(({ name }) => name);
+      table = new TableReader(';', ['STATIONS_ID', 'MESS_DATUM', levelColumn, ...names]);
+    }
+    for (const row of table.read(text)) {
+      const [, year, month, day, hour] = STAMP.exec(row.MESS_DATUM ?? '') ?? [];
+      const stamped =
+        Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour)) / HOUR_MS;
+      const level = parseQualityCode(row[levelColumn] ?? '');
+      const isOfStation = Number(row.STATIONS_ID) === Number(station);
+      for (const { clock, layer, name, record } of wanted) {
+        const step = clock.toUtc(stamped);
+        const value = Number(row[name]);
+        if (!isOfStation || [step, value, level].some(Number.isNaN)) {
+          throw upstreamChanged(`the row of ${row.MESS_DATUM} in an archive has an unknown form.`);
+        }
+        if (value === -999) continue;
+        record.add({
+          step,
+          value: convertValue(value, layer),
+          ...(level !== undefined && { level }),
+        });
+      }
+    }
+  }
   if (!levelColumn) throw upstreamChanged('the column with the quality level is missing.');
+}
 
-  let count = 0;
-  for (const row of readDelimited(text, ';', ['STATIONS_ID', 'MESS_DATUM', levelColumn, column])) {
-    if (++count % ROWS_PER_TURN === 0) {
-      await setImmediate();
-      signal.throwIfAborted();
-    }
-    const [, year, month, day, hour] = STAMP.exec(row.MESS_DATUM ?? '') ?? [];
-    const stamped = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour)) / HOUR_MS;
-    const step = clock.toUtc(stamped);
-    const value = Number(row[column]);
-    const level = parseQualityCode(row[levelColumn] ?? '');
-    if (Number(row.STATIONS_ID) !== Number(station) || [step, value, level].some(Number.isNaN)) {
-      throw upstreamChanged(`the row of ${row.MESS_DATUM} in an archive has an unknown form.`);
-    }
-    if (step < period.from || step > period.to || value === -999) continue;
-    take({ step, value, ...(level !== undefined && { level }) });
-  }
+/** The whole text of a small file, and nothing for one that is not there. */
+async function readText(file: PackedFile | undefined): Promise<string> {
+  let text = '';
+  if (file) for await (const lines of readWholeLines(file.pieces())) text += lines;
+  return text;
 }
 
 function kindOf(name: string): 'clock' | 'values' | null {

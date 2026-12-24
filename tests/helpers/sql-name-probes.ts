@@ -1,10 +1,9 @@
 /**
- * @fileoverview What a caller can send who has the name of one table and wants that of another. The engine suggests
- * names that are close to a wrong one, and lists what it holds in many ways.
+ * @fileoverview Statements that name a table other than the caller's own. No answer to them may show its name.
  * @module tests/helpers/sql-name-probes
  */
 
-/** Names that are nearly right, all of them close enough for a suggestion. */
+/** Names that are nearly right. */
 export function guessesAt(mine: string, near: string): string[] {
   return [
     near,

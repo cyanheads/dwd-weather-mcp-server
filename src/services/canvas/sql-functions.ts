@@ -6,7 +6,7 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { invalidSql } from './sql-errors.js';
-import { nodesOf } from './sql-tree.js';
+import { columnsIn, nodesOf } from './sql-tree.js';
 
 interface Refusal {
   /** A whole sentence about what works in its place. */
@@ -211,16 +211,6 @@ function checkLambda({ arguments: args, function_name: caller }: Call): void {
       );
     }
   }
-}
-
-/** The first name of every column reference, in lower case. */
-function columnsIn(tree: unknown): string[] {
-  return nodesOf(tree)
-    .flatMap(({ node }) =>
-      node.type === 'COLUMN_REF' && Array.isArray(node.column_names) ? [node.column_names[0]] : [],
-    )
-    .map((name) => String(name).toLowerCase())
-    .toArray();
 }
 
 function isText({ expression }: Argument): boolean {

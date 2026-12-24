@@ -291,6 +291,13 @@ describe('a series that still reports', () => {
       '2026-12-24T05:00:00Z',
       `The newest value is 2026-12-23T23:00:00Z; DWD adds hourly values between about 08:45 and 10:00 UTC${TODAY_IN_10_MINUTES}`,
     ],
+    [
+      'day',
+      'temperature',
+      '2026-12-23',
+      '2027-05-01',
+      'The newest value is 2026-12-23; DWD adds daily values between about 08:45 and 10:00 UTC.',
+    ],
   ] as const)('says when interval %s of %s is published', (...given) => {
     const [interval, element, last, asked, notice] = given;
     const result = describePeriod({

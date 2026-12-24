@@ -4,7 +4,7 @@
  */
 
 import type { Deadline } from '@/services/dwd/deadline.js';
-import type { WarningCell } from '@/services/places/resolve-location.js';
+import type { WarningCell } from '@/services/places/place-index.js';
 import { levelOf } from './warning-codes.js';
 import { mayLackWarnings, readNewestWarnings } from './warning-feed.js';
 import { type PlaceWarning, warningsFor } from './warning-match.js';

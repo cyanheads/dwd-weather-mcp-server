@@ -395,7 +395,7 @@ describe('dwd_dataframe_query', () => {
 
     it('is served at 1,000 when it is higher, with a notice and a log line', async () => {
       const { data, log, text } = await query(numbers(1500), 5000);
-      const notice = "limit 5000 is above this tool's maximum; 1000 were returned.";
+      const notice = "limit 5000 is above this tool's maximum of 1000; 1000 were returned.";
       expect(data).toMatchObject({ notice, row_count: 1000, truncated: true });
       expect(text).toContain(notice);
       expect(log).toHaveLength(1);
@@ -484,7 +484,8 @@ describe('dwd_dataframe_query', () => {
       expect((await query(columns(1000))).data.columns).toHaveLength(1000);
       expect(await errorOf(query(columns(1001)))).toEqual({
         ...TOO_LARGE,
-        message: 'The result has more than 1,000 columns.',
+        message:
+          'The result of a SELECT may have 1,000 columns, and one in this query has more, with the fields in its records counted. Name the columns you need.',
       });
     });
   });
@@ -502,7 +503,7 @@ describe('dwd_dataframe_query', () => {
       'DROP TABLE x',
       JsonRpcErrorCode.ValidationError,
       'invalid_sql',
-      'Send one SELECT over the staged tables. dwd_dataframe_describe shows the column names of a table.',
+      'Correct the SQL as the message says. It has to be one SELECT over the staged tables; dwd_dataframe_describe shows their column names.',
     ],
     [
       'SQL that is too long',

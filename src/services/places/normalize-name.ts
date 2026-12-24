@@ -132,6 +132,9 @@ export const placeKey = (text: string, extent: Extent = 'whole'): string =>
 export const bareVowelKey = (text: string, extent: Extent = 'whole'): string =>
   toKey(text, 'bare', extent);
 
+/** Both keys of a name, for a table that either spelling must find. They are equal for a name without umlauts. */
+export const bothKeys = (name: string): string[] => [placeKey(name), bareVowelKey(name)];
+
 /** Where the part of a name begins that only tells it apart: ` am Main`, ` a.d. Ilm`, `/Saar`, ` (Oldb)`. */
 const DISTINGUISHING_PART =
   /[/(]| (?:am|an|auf|bei|beim|im|in|ob|unter|vor|[abiouv]\.)(?: |[a-z]\.)/;

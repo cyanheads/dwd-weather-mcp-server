@@ -7,6 +7,7 @@
 import type { ClimateInterval, ElementName } from '@/services/climate/elements.js';
 import type { Deadline } from '@/services/dwd/deadline.js';
 import { locationMissing, noStationNearby } from '@/services/dwd/dwd-errors.js';
+import { ifReadable } from '@/services/dwd/if-readable.js';
 import {
   type ChoicePlace,
   type ClimateNeed,
@@ -16,14 +17,20 @@ import {
   roundKm,
   type StationChoice,
 } from './choose-station.js';
+import { findClosure } from './closures.js';
 import { findClimateStation } from './find-station.js';
-import { ifReadable } from './if-readable.js';
-import { getInventory, type Inventory } from './inventory.js';
+import { getInventory, type Inventory, type RecordSpan } from './inventory.js';
 import { getStateLookup, STATE_UNREAD } from './state-outlines.js';
+import {
+  climateStationId,
+  forecastPointId,
+  isClimateNumber,
+  parseStationId,
+} from './station-ids.js';
 import { type ClimateStation, getClimateStations } from './station-index.js';
 
 /** One of the two is needed. With both the id decides, and the place gives the distance. */
-export interface ClimateStationRequest extends Omit<ClimateNeed, 'inventories'> {
+export interface ClimateStationRequest extends Omit<ClimateNeed, 'closureOf' | 'inventories'> {
   readonly place?: ChoicePlace | undefined;
   readonly stationId?: string | undefined;
 }
@@ -50,8 +57,18 @@ export async function chooseClimateStation(
       getClimateStations(deadline),
       readInventories(elements, interval, (load) => ifReadable(load), deadline),
     ]);
-    const rules = climateStationRules({ ...need, inventories });
-    return { choice: keepRequested(station, place, stations.values(), rules), inventories };
+    const rules = climateStationRules({ ...need, closureOf: closureIn(stations), inventories });
+    const choice = keepRequested(station, place, stations.values(), rules);
+    const pairedWith = forecastPointNamed(stationId, station.id);
+    return {
+      choice: pairedWith
+        ? {
+            ...choice,
+            because: `DWD pairs this climate station with the requested forecast point ${pairedWith}.`,
+          }
+        : choice,
+      inventories,
+    };
   }
   if (!place) throw locationMissing();
 
@@ -62,7 +79,7 @@ export async function chooseClimateStation(
   const choice = chooseStation(
     place,
     stations.values(),
-    climateStationRules({ ...need, inventories }),
+    climateStationRules({ ...need, closureOf: closureIn(stations), inventories }),
   );
   if (!choice) {
     throw noStationNearby(
@@ -72,6 +89,20 @@ export async function chooseClimateStation(
   }
   return { choice, inventories };
 }
+
+/** The forecast point an id names, when the climate station was found only through it. */
+function forecastPointNamed(sent: string, stationId: string): string | undefined {
+  const { code = '', system } = parseStationId(sent) ?? {};
+  const isOwnId = isClimateNumber(code) && climateStationId(code) === stationId;
+  return system === 'mosmix' || !isOwnId ? forecastPointId(code) : undefined;
+}
+
+const closureIn =
+  (stations: ReadonlyMap<string, ClimateStation>): ClimateNeed['closureOf'] =>
+  (id, date) => {
+    const station = stations.get(id);
+    return station && findClosure(station, date);
+  };
 
 async function readInventories(
   elements: readonly ElementName[],
@@ -88,16 +119,27 @@ async function readInventories(
   return new Map(read.flat());
 }
 
+/** A station beside the one used, with its record of an element, in the field names of results. */
+export interface OtherStation {
+  distance_km: number;
+  elevation_m: number;
+  first: string;
+  id: string;
+  last: string;
+  name: string;
+}
+
+export function toOtherStation(
+  { elevationM, id, name }: ClimateStation,
+  km: number,
+  span: RecordSpan,
+): OtherStation {
+  return { id, name, distance_km: roundKm(km), elevation_m: elevationM, ...span };
+}
+
 /** The `station` block of a result, in its field names. */
 export interface StationBlock {
-  alternatives: {
-    distance_km: number;
-    elevation_m: number;
-    first: string;
-    id: string;
-    last: string;
-    name: string;
-  }[];
+  alternatives: OtherStation[];
   chosen_because: string;
   distance_km?: number;
   elevation_m: number;
@@ -132,16 +174,7 @@ export async function describeChoice(
     chosen_because: because,
     alternatives: alternatives.flatMap((other) => {
       const span = inventory?.get(other.station.id);
-      if (!span) return [];
-      return [
-        {
-          id: other.station.id,
-          name: other.station.name,
-          distance_km: roundKm(other.distanceKm),
-          elevation_m: other.station.elevationM,
-          ...span,
-        },
-      ];
+      return span ? [toOtherStation(other.station, other.distanceKm, span)] : [];
     }),
   };
   const notices = [

@@ -1,5 +1,5 @@
 /**
- * @fileoverview Limits of the SQL check that keep the processor busy: groupings, and the work a long text takes.
+ * @fileoverview Limits of the SQL check: groupings, and the length of a text.
  * @module tests/integration/sql-limits.int.test
  */
 

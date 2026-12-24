@@ -8,7 +8,7 @@ import { SharedLoad } from '@/services/dwd/shared-load.js';
 import { allOf, equals, fetchRows, oneOf } from '@/services/dwd/wfs.js';
 import { type GeoPoint, parseDecimalPoint } from '@/services/places/geo-point.js';
 import { CLIMATE_INDEX } from './index-lifetimes.js';
-import { readElevation, readPosition } from './site-values.js';
+import { readElevation, readPosition, readSiteDate } from './site-values.js';
 import { climateStationId, stationCode } from './station-ids.js';
 
 /** Where a station stood in one period. Dates are `YYYY-MM-DD`, both included. */
@@ -32,6 +32,9 @@ export interface ClimateStation {
   /** At least one, oldest first. The latest is the one that ends last. */
   readonly sites: readonly StationSite[];
 }
+
+/** The order of station names, as German sorts them. */
+export const compareNames = new Intl.Collator('de').compare;
 
 const LAYER = 'CDC:WMDR_REPORT_FACILITY_LOCATION_I18N';
 
@@ -59,9 +62,9 @@ function toStations(rows: Iterable<LocationRow>): ReadonlyMap<string, ClimateSta
     const id = climateStationId(row.OBSERVING_FACILITY_CODE);
     const site: StationSite = {
       elevationM: readElevation(row.ALTITUDE, id),
-      from: row.VALID_PERIOD_BEGIN,
+      from: readSiteDate(row.VALID_PERIOD_BEGIN, 'first', id),
       point: readPosition(parseDecimalPoint(row.LATITUDE, row.LONGITUDE), id),
-      to: row.VALID_PERIOD_END,
+      to: readSiteDate(row.VALID_PERIOD_END, 'last', id),
     };
     const known = byId.get(id);
     if (known) known.sites.push(site);

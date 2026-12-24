@@ -9,10 +9,15 @@ import { nextClimateUpdate, SharedLoad } from '@/services/dwd/shared-load.js';
 import { allOf, between, fetchRows, oneOf, type WfsFilter } from '@/services/dwd/wfs.js';
 import { distanceKm, type GeoPoint } from '@/services/places/geo-point.js';
 import type { GermanState } from '@/services/places/regions.js';
+import { type Closure, findClosure } from '@/services/stations/closures.js';
 import { type Inventory, lastDay, type RecordSpan } from '@/services/stations/inventory.js';
 import type { StateLookup } from '@/services/stations/state-outlines.js';
 import { climateStationId, stationCode } from '@/services/stations/station-ids.js';
-import type { ClimateStation, StationSite } from '@/services/stations/station-index.js';
+import {
+  type ClimateStation,
+  compareNames,
+  type StationSite,
+} from '@/services/stations/station-index.js';
 import { findUnplaced } from '@/services/stations/unplaced-stations.js';
 import { addDays } from '@/services/time/calendar-date.js';
 import { type ClimateSeries, getClimateLayer, SERIES_BY_PROPERTY } from './elements.js';
@@ -49,6 +54,8 @@ export type StationSelection =
 
 /** A station of a selection, where it stood in the period. */
 export interface SelectedStation {
+  /** Present when the station was closed for all of the period, between two sites. */
+  readonly closure?: Closure;
   /** From the centre of a circle, not rounded. */
   readonly distanceKm?: number;
   /** The last site it had in the period. */
@@ -72,8 +79,6 @@ export interface StationsOfPeriod {
   readonly unplaced?: readonly string[];
 }
 
-const byName = new Intl.Collator('de').compare;
-
 /** Finds the stations of a selection. The inventory decides which of them are listed, never their values. */
 export function selectStations(
   selection: StationSelection,
@@ -87,15 +92,21 @@ export function selectStations(
     const site = sites.findLast(({ from, to }) => from <= dates.last && to >= dates.first);
     const span = inventory.get(station.id);
     const at = site ?? station;
+    const closure = findClosure(station, dates.first);
+    const wasClosed =
+      closure && closure.to >= dates.last && addDays(closure.from, SILENT_DAYS) <= dates.first;
     return {
       site: at,
       station,
       ...(span && { span }),
+      ...(wasClosed && { closure }),
       ...(selection.by === 'circle' && { distanceKm: distanceKm(selection.point, at.point) }),
     };
   };
   const isListed = (one: SelectedStation): one is ListedStation =>
-    one.span !== undefined && belongsInPeriod(one.span, period, interval);
+    one.span !== undefined &&
+    one.closure === undefined &&
+    belongsInPeriod(one.span, period, interval);
 
   if (selection.by === 'list') {
     const asked = [...new Set(selection.stations)].map(place);
@@ -112,7 +123,7 @@ export function selectStations(
       ? all.filter(({ distanceKm: km = Infinity }) => km <= selection.radiusKm)
       : all.filter(({ site }) => selection.stateOf(site) === selection.state);
   const byDistance = (a: SelectedStation, b: SelectedStation) =>
-    (a.distanceKm ?? 0) - (b.distanceKm ?? 0) || byName(a.station.name, b.station.name);
+    (a.distanceKm ?? 0) - (b.distanceKm ?? 0) || compareNames(a.station.name, b.station.name);
   const listed = inArea.filter(isListed).sort(byDistance);
   const nearest =
     selection.by === 'circle' && listed.length === 0
@@ -166,7 +177,7 @@ export function fetchStationValues(
     {
       columns: ['SDO_CODE', ...VALUE_COLUMNS],
       filter,
-      layer: `CDC:${layer.property}` as `CDC:OBS_DEU_${string}`,
+      layer: `CDC:${layer.property}`,
       source: 'measurements',
       unit: layer.sourceUnit,
     },

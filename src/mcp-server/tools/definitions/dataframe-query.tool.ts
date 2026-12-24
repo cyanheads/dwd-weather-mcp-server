@@ -8,9 +8,11 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { markdown } from '@cyanheads/mcp-ts-core/utils';
 import { requireSqlTables, whyNoSqlTables } from '@/services/canvas/canvas-accessor.js';
 import { MAX_SQL_ROWS } from '@/services/canvas/sql-query.js';
-import { fact, factList, joinBlocks, tableCell } from '../render/markdown.js';
+import { ATTRIBUTION } from '@/services/dwd/attribution.js';
+import { fact, factList, inline, joinBlocks } from '../render/markdown.js';
+import { addNotice } from '../render/notice.js';
 import { renderAttribution } from '../render/result-blocks.js';
-import { ATTRIBUTION, attributionOutput } from '../schemas/attribution.js';
+import { attributionOutput } from '../schemas/attribution.js';
 import { applyLimit, limitInput } from '../schemas/limit-input.js';
 
 const NAME = 'dwd_dataframe_query';
@@ -74,9 +76,9 @@ const definition = tool(NAME, {
     {
       reason: 'invalid_sql',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'Not one read-only SELECT, a refused function, or a syntax or column error.',
+      when: 'Not one read-only SELECT, a refused function, more than 40 tables, or a syntax or column error.',
       recovery:
-        'Send one SELECT over the staged tables. dwd_dataframe_describe shows the column names of a table.',
+        'Correct the SQL as the message says. It has to be one SELECT over the staged tables; dwd_dataframe_describe shows their column names.',
       thrownBy: 'service',
     },
     {
@@ -89,7 +91,7 @@ const definition = tool(NAME, {
     {
       reason: 'result_too_large',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The result is over 1 MB, or the query needs more memory than there is.',
+      when: 'The result is over 1 MB or has too many columns, or the query needs more memory than there is.',
       recovery: 'Select fewer columns, aggregate, or lower limit, then repeat dwd_dataframe_query.',
       thrownBy: 'service',
     },
@@ -116,7 +118,7 @@ const definition = tool(NAME, {
       sql,
       limit.value,
     );
-    if (limit.notice) ctx.enrich.notice(limit.notice(rows.length));
+    addNotice(ctx, [limit.notice?.(rows.length)]);
     return {
       columns,
       rows,
@@ -133,13 +135,13 @@ const definition = tool(NAME, {
       factList([
         fact('Rows', row_count),
         fact('More rows matched', truncated),
-        `**Columns:** ${columns.map(({ name, type }) => `${tableCell(name)} (${tableCell(type)})`).join(', ')}`,
+        `**Columns:** ${columns.map(({ name, type }) => `${inline(name)} (${inline(type)})`).join(', ')}`,
       ]),
       rows.length === 0
         ? undefined
         : markdown()
             .table(
-              names.map(tableCell),
+              names.map(inline),
               rows.map((row) => names.map((name) => valueCell(row[name]))),
             )
             .build()
@@ -153,7 +155,7 @@ const definition = tool(NAME, {
 /** NULL is emphasised, which no text can be, because every `*` in a value is escaped. */
 function valueCell(value: unknown): string {
   if (value === null) return '*null*';
-  return tableCell(typeof value === 'string' ? value : JSON.stringify(value));
+  return inline(typeof value === 'string' ? value : JSON.stringify(value));
 }
 
 const reason = whyNoSqlTables();

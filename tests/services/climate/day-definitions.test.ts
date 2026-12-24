@@ -153,6 +153,15 @@ describe('one definition', () => {
     );
   });
 
+  it('writes a link as its text and address', () => {
+    const { text } = define(
+      'Additional Info: 06:00 UTC\rConsiderations: Korrektur nicht moeglich.<a href="https://opendata.dwd.de/help/Hinweis_2021.txt">Weitere Erläuterungen:Hinweis</a>\rReferences:',
+    );
+    expect(text).toBe(
+      'Klimadaten\n06:00 UTC\nConsiderations: Korrektur nicht moeglich. Weitere Erläuterungen:Hinweis (https://opendata.dwd.de/help/Hinweis_2021.txt)',
+    );
+  });
+
   it('keeps a text without the three headings', () => {
     expect(define('Werte von Hand gemessen')).toEqual({
       from: '1951-01-01',
@@ -163,7 +172,7 @@ describe('one definition', () => {
   });
 
   it('is refused with a date in another form', () => {
-    for (const date of ['01.04.2001', '2001-04-01T00:00:00', '']) {
+    for (const date of ['01.04.2001', '2001-04-01T00:00:00', '2001-02-29', '']) {
       expect(() =>
         days.toDefinition({
           ADDITIONAL_INFO: '',

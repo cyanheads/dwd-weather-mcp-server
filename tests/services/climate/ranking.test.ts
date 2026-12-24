@@ -4,11 +4,12 @@
  * @module tests/services/climate/ranking.test
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   findMissingYears,
   pageOf,
   type RecordRanking,
+  rankInMonth,
   rankOf,
   rankRecord,
 } from '@/services/climate/ranking.js';
@@ -370,5 +371,36 @@ describe('the years a record lacks', () => {
       ['2003', 10],
     ]);
     expect(findMissingYears(record, lifeOf('2001', '2003', 'year')).withoutData).toEqual([]);
+  });
+});
+
+describe('a long record', () => {
+  const record = recordOf('day', days('1801-01-01', '2000-12-31'));
+
+  it('has its years found without a date text for each of its days', () => {
+    const texts = vi.spyOn(Date.prototype, 'toISOString');
+    const years = findMissingYears(record, lifeOf('1801-01-01', '2000-12-31'), 2);
+    rankRecord(record, { month: 2, order: 'highest' });
+    const { length } = texts.mock.calls;
+    texts.mockRestore();
+    expect(years).toEqual({ incompleteCount: 0, withoutData: [] });
+    // It has 200 years and 73,049 days.
+    expect(length).toBeLessThan(1000);
+  });
+});
+
+describe('the rank in one calendar month', () => {
+  it('counts the better values of that month, without the doubtful ones', () => {
+    const record = recordOf('day', [
+      ['2001-07-01', 30],
+      ['2002-07-31', 33],
+      ['2002-08-01', 40],
+      ['2003-07-01', 38, 5],
+      ['2004-07-15', 30],
+    ]);
+    const rank = (value: number, order: 'highest' | 'lowest') =>
+      rankInMonth(record, { month: 7, order, value });
+    expect([rank(33, 'highest'), rank(30, 'highest'), rank(29, 'highest')]).toEqual([1, 2, 4]);
+    expect([rank(30, 'lowest'), rank(33, 'lowest')]).toEqual([1, 3]);
   });
 });

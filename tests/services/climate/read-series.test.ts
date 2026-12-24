@@ -341,6 +341,7 @@ describe('hours', () => {
 
       const second = track(read(sixYears));
       await pass(8000);
+      await vi.waitFor(() => expect(second.status).toBe('resolved'));
       expect(second.value?.values.map(({ value }) => value)).toEqual([0, 1, 2, 3]);
       expect(asked()).toBe(6);
     });

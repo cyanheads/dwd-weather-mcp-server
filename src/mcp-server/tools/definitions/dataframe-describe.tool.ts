@@ -5,13 +5,13 @@
 
 import { disabledTool, tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { markdown } from '@cyanheads/mcp-ts-core/utils';
 import { requireSqlTables, whyNoSqlTables } from '@/services/canvas/canvas-accessor.js';
 import type { StagedTable } from '@/services/canvas/staged-tables.js';
 import { DOUBTFUL_FLAGS } from '@/services/climate/quality.js';
-import { fact, factList, joinBlocks, renderTable } from '../render/markdown.js';
+import { ATTRIBUTION } from '@/services/dwd/attribution.js';
+import { codeBlock, fact, factList, joinBlocks, renderTable } from '../render/markdown.js';
 import { renderAttribution } from '../render/result-blocks.js';
-import { ATTRIBUTION, attributionOutput } from '../schemas/attribution.js';
+import { attributionOutput } from '../schemas/attribution.js';
 
 const definition = tool('dwd_dataframe_describe', {
   description:
@@ -35,7 +35,7 @@ const definition = tool('dwd_dataframe_describe', {
         expires_at: z
           .string()
           .describe(
-            'When the table is removed, ISO 8601 in UTC. Each query over it moves this to an hour later, up to six hours after it was made.',
+            'When the table is removed, ISO 8601 in UTC. Each query over it moves this to an hour later, up to six hours after it was made. When table space runs out, it can go 10 minutes after its last use.',
           ),
         columns: z
           .array(
@@ -101,7 +101,7 @@ const definition = tool('dwd_dataframe_describe', {
         { heading: 'Description', show: ({ description }) => description },
       ]),
       '### Sample SQL',
-      markdown().codeBlock(sample_sql, 'sql').build().trimEnd(),
+      codeBlock(sample_sql, 'sql'),
       renderAttribution(attribution),
     ]);
     return [{ type: 'text', text }];

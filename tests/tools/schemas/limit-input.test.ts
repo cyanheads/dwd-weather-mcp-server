@@ -129,10 +129,10 @@ describe('with clamping on', () => {
     const applied = applyLimit({ cap: CAP, requested, tool: 'dwd_find_stations' }, { log });
     expect(applied.value).toBe(CAP);
     expect(applied.notice?.(200)).toBe(
-      `limit ${written} is above this tool's maximum; 200 were returned.`,
+      `limit ${written} is above this tool's maximum of 200; 200 were returned.`,
     );
     expect(applied.notice?.(17)).toBe(
-      `limit ${written} is above this tool's maximum; 17 were returned.`,
+      `limit ${written} is above this tool's maximum of 200; 17 were returned.`,
     );
     expect(log.calls).toHaveLength(1);
     expect(log.calls[0]).toMatchObject({
@@ -151,7 +151,9 @@ describe('with clamping on', () => {
       { log: createMockLogger() },
     );
     expect(applied.value).toBe(10);
-    expect(applied.notice?.(10)).toBe("days 14 is above this tool's maximum; 10 were returned.");
+    expect(applied.notice?.(10)).toBe(
+      "days 14 is above this tool's maximum of 10; 10 were returned.",
+    );
   });
 });
 

@@ -17,11 +17,21 @@ import {
   type SeriesSpan,
 } from './inventory.js';
 import type { StateLookup } from './state-outlines.js';
-import type { ClimateStation } from './station-index.js';
+import { type ClimateStation, compareNames } from './station-index.js';
+
+/** The highest `radius_km`. */
+export const MAX_RADIUS_KM = 300;
 
 /** The filters a search can do without, in the order in which they are tried. The names are those of the inputs. */
-const DROPPABLE = ['data_before', 'data_after', 'active_only', 'radius_km', 'element'] as const;
-export type DroppableFilter = (typeof DROPPABLE)[number];
+const WHAT_IT_MEASURES = [
+  'data_before',
+  'data_after',
+  'active_only',
+  'radius_km',
+  'element',
+] as const;
+const WHERE_IT_IS = ['state', 'place'] as const;
+export type DroppableFilter = (typeof WHAT_IT_MEASURES | typeof WHERE_IT_IS)[number];
 
 /** One element that is searched, with the stations that have it. */
 export type SearchedElement = readonly [ElementName, Inventory];
@@ -52,8 +62,6 @@ export interface StationHit {
   readonly distanceKm?: number;
   readonly station: ClimateStation;
 }
-
-const byName = new Intl.Collator('de').compare;
 
 /** The stations that meet every filter: nearest first, without a point those still reporting first, then by name. */
 export function searchStations(
@@ -88,7 +96,7 @@ export function searchStations(
     (a, b) =>
       (a.distanceKm ?? 0) - (b.distanceKm ?? 0) ||
       Number(b.active) - Number(a.active) ||
-      byName(a.station.name, b.station.name),
+      compareNames(a.station.name, b.station.name),
   );
 }
 
@@ -130,7 +138,8 @@ export interface NearMiss {
 
 /**
  * For a search without a match: the first filter that finds a station when left out, or else the shortest run of
- * filters from the first one that does.
+ * filters from the first one that does. The state and the place come last, after a station that fits them and has
+ * none of the elements.
  * @param defaultElements what is searched without an `element`; `undefined` when none was sent
  */
 export async function findNearMiss(
@@ -144,38 +153,66 @@ export async function findNearMiss(
     data_before: async (from) => ({ ...from, dataBefore: undefined }),
     data_after: async (from) => ({ ...from, dataAfter: undefined }),
     active_only: async (from) => ({ ...from, activeOnly: false }),
-    radius_km: async (from) => ({ ...from, near: from.near && { point: from.near.point } }),
+    radius_km: async (from) => ({ ...from, near: withinReach(from.near) }),
     element: async (from) => ({ ...from, elements: (await defaultElements?.()) ?? from.elements }),
+    state: async (from) => ({ ...from, state: undefined }),
+    place: async (from) => ({ ...from, near: from.near && { point: from.near.point } }),
   };
   const isSet: Record<DroppableFilter, boolean> = {
     data_before: search.dataBefore !== undefined,
     data_after: search.dataAfter !== undefined,
     active_only: search.activeOnly,
-    radius_km: search.near?.radiusKm !== undefined,
+    radius_km: (search.near?.radiusKm ?? MAX_RADIUS_KM) < MAX_RADIUS_KM,
     element: defaultElements !== undefined,
+    state: search.state !== undefined,
+    place: search.near?.radiusKm !== undefined,
   };
-  const set = DROPPABLE.filter((filter) => isSet[filter]);
-  const runs = set.slice(1).map((_, index) => set.slice(0, index + 2));
+  const firstHit = async (choices: readonly DroppableFilter[][]): Promise<NearMiss | undefined> => {
+    for (const filters of choices) {
+      let wider = search;
+      for (const filter of filters) wider = await without[filter](wider);
+      const [hit] = searchStations(all, wider, stateOf);
+      if (hit) return { filters, hit };
+    }
+    return;
+  };
 
-  for (const filters of [...set.map((filter) => [filter]), ...runs]) {
-    let wider = search;
-    for (const filter of filters) wider = await without[filter](wider);
-    const [hit] = searchStations(all, wider, stateOf);
-    if (hit) return { filters, hit };
-  }
-  const { near, query, state } = search;
-  const [hit] = searchStations(
+  const what = WHAT_IT_MEASURES.filter((filter) => isSet[filter]);
+  const missed = await firstHit(aloneAndInRuns(what));
+  if (missed) return missed;
+
+  const [unmeasured] = searchStations(
     all,
     {
       activeOnly: false,
       elements: [],
       interval: search.interval,
-      near: near && { point: near.point },
-      query,
-      state,
+      near: withinReach(search.near),
+      query: search.query,
+      state: search.state,
       withoutElements: true,
     },
     stateOf,
   );
-  return hit && { filters: [], hit };
+  if (unmeasured) return { filters: [], hit: unmeasured };
+
+  const where = aloneAndInRuns(WHERE_IT_IS.filter((filter) => isSet[filter]));
+  return firstHit([...where, ...where.map((filters) => [...what, ...filters])]);
 }
+
+/** Each filter alone, then the first two, the first three and so on. */
+function aloneAndInRuns(filters: readonly DroppableFilter[]): DroppableFilter[][] {
+  return [
+    ...filters.map((filter) => [filter]),
+    ...filters.slice(1).map((_, index) => filters.slice(0, index + 2)),
+  ];
+}
+
+/** The widest circle a call can ask for. A search without a circle stays without. */
+function withinReach(near: StationSearch['near']): StationSearch['near'] {
+  return near?.radiusKm === undefined ? near : { ...near, radiusKm: MAX_RADIUS_KM };
+}
+
+/** Whether a station has all the words in its name. */
+export const isNamed = (stations: Iterable<ClimateStation>, query: string): boolean =>
+  havingWords(stations, query).length > 0;

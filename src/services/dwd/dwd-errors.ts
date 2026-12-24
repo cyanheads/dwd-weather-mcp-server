@@ -1,7 +1,7 @@
 /**
  * @fileoverview One constructor for each failure the service layer reports. Each sets `data.reason`
  * and the recovery text of that reason, which a tool repeats in its own `errors` rows.
- * @module src/services/dwd/dwd-errors
+ * @module services/dwd/dwd-errors
  */
 
 import {
@@ -14,11 +14,11 @@ import {
 const REASONS = {
   element_not_in_interval: {
     code: JsonRpcErrorCode.ValidationError,
-    hint: 'Choose an interval or period that DWD has for this element; dwd_list_reference with topic elements lists them.',
+    hint: 'Choose an interval or period that DWD has for this element. dwd_get_observations serves all of them, and dwd_list_reference with topic elements lists them.',
   },
   invalid_date: {
     code: JsonRpcErrorCode.ValidationError,
-    hint: 'Send dates as YYYY-MM-DD, YYYY-MM or YYYY, with start on or before end.',
+    hint: 'Correct the date as the message says. Dates are YYYY-MM-DD, YYYY-MM or YYYY; a time such as 2026-07-01T17:00 is German time, and 2026-07-01T15:00Z is UTC.',
   },
   limit_too_large: {
     code: JsonRpcErrorCode.ValidationError,
@@ -232,12 +232,15 @@ export const upstreamTimeout = (
   options?: ErrorFactoryOptions,
 ): McpError => build('upstream_timeout', message, data, options);
 
-/** For an answer that arrived but does not read as it should. Any `parse` function may throw it. */
+/**
+ * For an answer that arrived but does not read as it should. Any `parse` function may throw it. `message` may quote
+ * what DWD wrote: it becomes one line of at most 300 characters.
+ */
 export const upstreamChanged = (
   message: string,
   data?: ErrorData,
   options?: ErrorFactoryOptions,
-): McpError => build('upstream_changed', message, data, options);
+): McpError => build('upstream_changed', toShortLine(message), data, options);
 
 export const serverBusy = (retryAfterSeconds: number, options?: ErrorFactoryOptions): McpError =>
   build(
@@ -250,6 +253,13 @@ export const serverBusy = (retryAfterSeconds: number, options?: ErrorFactoryOpti
 /** `message` names the time of the newest warning file that could be read. */
 export const warningsOutOfDate = (message: string): McpError =>
   build('warnings_out_of_date', message);
+
+const LONGEST_LINE = 300;
+
+function toShortLine(text: string): string {
+  const line = text.replace(/\s+/g, ' ');
+  return line.length <= LONGEST_LINE ? line : `${line.slice(0, LONGEST_LINE - 1).toWellFormed()}…`;
+}
 
 function listNames(candidates: readonly PlaceCandidate[]): string {
   return candidates.map(({ name }) => name).join('; ');

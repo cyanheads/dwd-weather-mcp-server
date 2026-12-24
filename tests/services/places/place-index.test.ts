@@ -9,7 +9,6 @@ import { placeKey } from '@/services/places/normalize-name.js';
 import {
   buildPlaceIndex,
   getPlaceIndex,
-  getWarningCells,
   type Place,
   type PlaceIndex,
 } from '@/services/places/place-index.js';
@@ -57,9 +56,9 @@ describe('the lists that come with the package', () => {
     });
   });
 
-  it('lead from every cell to the place it is or belongs to', async () => {
+  it('lead from every cell to the place it is or belongs to', () => {
     const ids = readCellRows().map(({ WARNCELLID }) => WARNCELLID);
-    const cells = await getWarningCells();
+    const { cells } = index;
     expect(ids).toHaveLength(11_214);
     expect(ids.filter((id) => !cells.has(id) || !index.placesByCell.has(id))).toEqual([]);
     // With 20 sea areas, 8 coasts and 23 lakes.
@@ -262,9 +261,9 @@ describe('a quarter', () => {
     ]);
   });
 
-  it('keeps the credit line of its own cell, which no other kind of cell has', async () => {
+  it('keeps the credit line of its own cell, which no other kind of cell has', () => {
     const credits = new Map(readCellRows().map((row) => [row.WARNCELLID, row.COPYRIGHT]));
-    for (const cell of (await getWarningCells()).values()) {
+    for (const cell of index.cells.values()) {
       expect(cell.credit, cell.name).toBe(
         cell.kind === 'quarter' ? credits.get(cell.id) : undefined,
       );

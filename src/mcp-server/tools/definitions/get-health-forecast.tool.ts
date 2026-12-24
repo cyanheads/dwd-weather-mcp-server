@@ -6,7 +6,6 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, type McpError } from '@cyanheads/mcp-ts-core/errors';
-import { markdown } from '@cyanheads/mcp-ts-core/utils';
 import { startDeadline } from '@/services/dwd/deadline.js';
 import { hasReason, isUpstreamFailure, locationMissing } from '@/services/dwd/dwd-errors.js';
 import {
@@ -22,6 +21,7 @@ import { roundKm } from '@/services/stations/choose-station.js';
 import { berlinDate, toBerlinIso } from '@/services/time/berlin-time.js';
 import {
   type Column,
+  codeBlock,
   fact,
   factList,
   inline,
@@ -29,8 +29,9 @@ import {
   NOT_AVAILABLE,
   renderTable,
 } from '../render/markdown.js';
+import { addNotice, noticeTrailer } from '../render/notice.js';
 import { renderAttribution, renderResolved } from '../render/result-blocks.js';
-import { ATTRIBUTION, attributionOutput } from '../schemas/attribution.js';
+import { attributionOutput, dataAttribution } from '../schemas/attribution.js';
 import { locationInput, readLocation } from '../schemas/location-input.js';
 import { resolvedOutput } from '../schemas/resolved-output.js';
 import { enumText } from '../schemas/text-input.js';
@@ -236,9 +237,7 @@ export const getHealthForecast = tool(NAME, {
   enrichment: {
     notice: z.string().optional().describe('What to know about this result.'),
   },
-  enrichmentTrailer: {
-    notice: { render: (notice) => `> ${inline(notice)}` },
-  },
+  enrichmentTrailer: noticeTrailer,
 
   errors: [
     {
@@ -362,7 +361,7 @@ export const getHealthForecast = tool(NAME, {
     if (failures.length === asked.size) throw failures[0];
 
     const now = new Date();
-    const notice = [
+    addNotice(ctx, [
       ...location.notices,
       ...issueNotices({ pollen, uv, thermal_stress: stress, bioweather }, now),
       pollen?.plants.every(({ days }) => days.every(({ level }) => level === '0'))
@@ -373,8 +372,7 @@ export const getHealthForecast = tool(NAME, {
       pollen
         ? `Pollen is forecast for the region ${pollen.region}, not for ${resolved.name} alone.`
         : undefined,
-    ].filter((sentence) => sentence !== undefined);
-    if (notice.length > 0) ctx.enrich.notice(notice.join(' '));
+    ]);
 
     return {
       resolved,
@@ -405,7 +403,7 @@ export const getHealthForecast = tool(NAME, {
         product,
         reason: explainMissing(product, missing.get(product)),
       })),
-      attribution: [...new Set([ATTRIBUTION.data, ...location.attribution])],
+      attribution: dataAttribution({ place: location }),
     };
   },
 
@@ -551,7 +549,7 @@ function renderBioweather(bioweather: Block<'bioweather'>): string {
   const line = ({ name, value }: { name: string; value?: string | undefined }) =>
     `${name}: ${value ?? NOT_AVAILABLE}`;
   const fence = (lines: readonly string[]) =>
-    lines.length === 0 ? 'None.' : markdown().codeBlock(lines.join('\n')).build().trimEnd();
+    lines.length === 0 ? 'None.' : codeBlock(lines.join('\n'));
   return joinBlocks([
     '### Bioweather',
     factList([

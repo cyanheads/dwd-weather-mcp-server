@@ -915,7 +915,7 @@ describe('pages of a list', () => {
     expect(above).toMatchObject({
       cap: 100,
       next_offset: 100,
-      notice: "limit 101 is above this tool's maximum; 100 were returned.",
+      notice: "limit 101 is above this tool's maximum of 100; 100 were returned.",
     });
   });
 
@@ -1018,7 +1018,9 @@ describe('one warning by its id', () => {
     expect(atCap).not.toHaveProperty('notice');
     const above = await ask({ limit: 1001, warning_id: ID });
     expect(above.warnings).toEqual(atCap.warnings);
-    expect(above.notice).toBe("limit 1001 is above this tool's maximum; 1000 were returned.");
+    expect(above.notice).toBe(
+      "limit 1001 is above this tool's maximum of 1000; 1000 were returned.",
+    );
   });
 
   it.each([
@@ -1156,7 +1158,7 @@ describe('past_time', () => {
     vi.setSystemTime(new Date('2027-03-28T09:00:00Z'));
     expect(await errorOf({ past_time: '2027-03-28T02:30' })).toMatchObject({
       message:
-        'past_time names a time that does not exist in Germany, because clocks were put forward over it: "2027-03-28T02:30".',
+        'past_time names a time that does not exist in Germany, because clocks were put forward over it: "2027-03-28T02:30". Send a time one hour later, or give its offset, such as Z for UTC.',
       reason: 'invalid_date',
     });
     serveDated(['20270328012500'], []);

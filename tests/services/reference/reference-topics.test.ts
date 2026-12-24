@@ -348,7 +348,7 @@ describe('quality', () => {
           removed_from: '2017-01-01',
           replaced_by: '41.2 °C at Duisburg-Baerl and Tönisvorst on the same day',
           still_found_in:
-            '10minutenwerte_extrema_temp_03023_20100101_20191231_hist.zip in DWD’s 10-minute archive, at 15:00 UTC',
+            'DWD’s 10-minute archive: 10minutenwerte_extrema_temp_03023_20100101_20191231_hist.zip (42.6 °C at 15:00 UTC) and 10minutenwerte_TU_03023_20100101_20191231_hist.zip (42.0 °C at 14:50 UTC)',
           url: 'https://www.dwd.de/DE/presse/pressemitteilungen/DE/2020/20201217_annulierung_lingen_news.html',
           value: '42.6 °C',
           value_date: '2019-07-25',

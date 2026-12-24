@@ -11,11 +11,11 @@
 import { readFile } from 'node:fs/promises';
 import { readDelimited } from '@/services/dwd/delimited-text.js';
 import { type GeoPoint, parseDecimalPoint } from './geo-point.js';
-import { bareVowelKey, placeKey, shortName } from './normalize-name.js';
+import { bareVowelKey, bothKeys, placeKey, shortName } from './normalize-name.js';
 import { ALIASES, dropTypeWord, NAMES_BY_KEY } from './place-aliases.js';
 import {
   COAST_AREAS,
-  GERMAN_STATES,
+  findState,
   type GermanState,
   LAKE_AREAS,
   SEA_AREAS,
@@ -126,9 +126,12 @@ async function readRows<C extends string>(
 
 let index: Promise<PlaceIndex> | undefined;
 
-/** Reads the files on the first call, which takes about a quarter of a second. */
+/** Reads the files on the first call, which takes about a quarter of a second. After a failure the next call reads again. */
 export function getPlaceIndex(): Promise<PlaceIndex> {
-  index ??= loadPlaceIndex();
+  index ??= loadPlaceIndex().catch((error: unknown) => {
+    index = undefined;
+    throw error;
+  });
   return index;
 }
 
@@ -139,12 +142,6 @@ async function loadPlaceIndex(): Promise<PlaceIndex> {
     readRows('municipalities.csv', MUNICIPALITY_COLUMNS),
   ]);
   return buildPlaceIndex({ cells, centres, municipalities });
-}
-
-/** Every warning cell by its id: municipalities, quarters, coasts, lakes and sea areas. */
-export async function getWarningCells(): Promise<ReadonlyMap<string, WarningCell>> {
-  const { cells } = await getPlaceIndex();
-  return cells;
 }
 
 /** Exported for `scripts/update-places.ts`. Callers use {@link getPlaceIndex}. */
@@ -411,8 +408,6 @@ function districtNames(district: string): { name: string[]; short: string[] } {
   };
 }
 
-const bothKeys = (name: string): string[] => [placeKey(name), bareVowelKey(name)];
-
 /** The keys of every district by the name DWD gives it. After a comma the short name alone will do. */
 type DistrictKeys = ReadonlyMap<string, ReadonlySet<string>>;
 
@@ -492,7 +487,7 @@ function readWater(areas: readonly WaterArea[], centreOf: CentreOf): Place {
     (name) => !JOINED_NAMES.has(name),
   );
   const [name = area.name, ...otherNames] = areas.length === 1 ? ownNames : area.spellings;
-  const state = GERMAN_STATES.find(({ code }) => code === area.state);
+  const state = area.state && findState(area.state);
   const cells = areas.map(({ cell, kind, name }) => ({ id: cell, kind, name, population: 0 }));
   return {
     areaKeys: NO_AREA,
@@ -518,10 +513,8 @@ function readMerged(
   });
   const byKey = new Map<string, MergedMunicipality[]>();
   for (const municipality of merged) {
-    const names = [municipality.name, shortName(municipality.name)].filter(
-      (name) => name !== undefined,
-    );
-    for (const key of new Set(names.flatMap((name) => [placeKey(name), bareVowelKey(name)]))) {
+    const names = [municipality.name, ...shortNames(municipality.name)];
+    for (const key of new Set(names.flatMap(bothKeys))) {
       byKey.set(key, [...(byKey.get(key) ?? []), municipality]);
     }
   }

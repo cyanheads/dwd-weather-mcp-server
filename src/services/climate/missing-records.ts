@@ -1,9 +1,10 @@
 /**
  * @fileoverview National records that DWD names in its publications but that its daily data lacks, because the
- * station's daily values begin later. A ranking of that data can't hold them, so its result carries a notice.
+ * station's daily values begin later. Results that would have held them carry a notice.
  * @module services/climate/missing-records
  */
 
+import type { GeoPoint } from '@/services/places/geo-point.js';
 import type { ElementName } from './elements.js';
 import type { RankOrder } from './ranking-parts.js';
 
@@ -12,14 +13,16 @@ export interface MissingRecord {
   /** The sentence added to results. */
   notice: string;
   order: RankOrder;
+  point: GeoPoint;
   stationId: string;
   /** `YYYY-MM-DD` */
   valueDate: string;
 }
 
-const MISSING_RECORDS: readonly MissingRecord[] = [
+export const MISSING_RECORDS: readonly MissingRecord[] = [
   {
     stationId: 'cdc:2360',
+    point: { latitude: 48.6018, longitude: 11.6769 },
     element: 'temperature_min',
     order: 'lowest',
     valueDate: '1929-02-12',

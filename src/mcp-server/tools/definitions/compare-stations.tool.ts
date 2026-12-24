@@ -8,6 +8,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { stagedTableOutput, stageTable } from '@/services/canvas/stage-table.js';
 import type { StagedColumn, StagedValue, StageRequest } from '@/services/canvas/staged-tables.js';
+import { hasRemarkOn, REMARK_HEADING } from '@/services/climate/data-remarks.js';
 import { SOLAR_TIME_UNREAD } from '@/services/climate/day-definitions.js';
 import {
   ELEMENT_NAMES,
@@ -16,7 +17,7 @@ import {
   getClimateLayer,
   meanOfExtremesNotice,
 } from '@/services/climate/elements.js';
-import { isDoubtful, qualityFlagText, qualityLevelText } from '@/services/climate/quality.js';
+import { isDoubtful } from '@/services/climate/quality.js';
 import {
   emptyRecord,
   readValues,
@@ -45,6 +46,7 @@ import {
   datesOfSteps,
   INTERVAL_WORDS,
   isClockTime,
+  noValueBetween,
   type StepRange,
   stepInstant,
   stepsCovered,
@@ -53,18 +55,17 @@ import {
 } from '@/services/climate/time-steps.js';
 import { findStationWithdrawals } from '@/services/climate/withdrawals.js';
 import { startDeadline } from '@/services/dwd/deadline.js';
-import { invalidDate, stateNotFound } from '@/services/dwd/dwd-errors.js';
-import { findState, type GermanState } from '@/services/places/regions.js';
+import { ifReadable } from '@/services/dwd/if-readable.js';
 import { resolvePoint } from '@/services/places/resolve-location.js';
 import { roundKm } from '@/services/stations/choose-station.js';
 import { findClimateStation } from '@/services/stations/find-station.js';
-import { ifReadable } from '@/services/stations/if-readable.js';
 import { getInventory, type Inventory } from '@/services/stations/inventory.js';
 import { getStateLookup, STATE_UNREAD } from '@/services/stations/state-outlines.js';
 import { getClimateStations } from '@/services/stations/station-index.js';
 import { describeUnplaced } from '@/services/stations/unplaced-stations.js';
 import { addDays } from '@/services/time/calendar-date.js';
 import { parseDateInput, parseDateRange } from '@/services/time/date-input.js';
+import { renderDayDefinitions } from '../render/climate-blocks.js';
 import {
   type Column,
   fact,
@@ -73,13 +74,21 @@ import {
   joinBlocks,
   renderTable,
 } from '../render/markdown.js';
-import { renderAttribution, renderResolved, renderStagedTable } from '../render/result-blocks.js';
-import { ATTRIBUTION, attributionOutput } from '../schemas/attribution.js';
+import { addNotice, listInWords, noticeTrailer } from '../render/notice.js';
+import {
+  renderAttribution,
+  renderNextOffset,
+  renderResolved,
+  renderStagedTable,
+} from '../render/result-blocks.js';
+import { attributionOutput, dataAttribution } from '../schemas/attribution.js';
 import { dayDefinitionsOutput, qualityOutput } from '../schemas/climate-output.js';
 import { elementInput } from '../schemas/element-input.js';
 import { applyLimit, limitInput, offsetInput } from '../schemas/limit-input.js';
 import { locationInput, readLocation } from '../schemas/location-input.js';
+import { QUALITY_CHOICES, shownQuality } from '../schemas/quality.js';
 import { resolvedOutput } from '../schemas/resolved-output.js';
+import { readState } from '../schemas/state-input.js';
 import { enumText, optionalText } from '../schemas/text-input.js';
 
 const NAME = 'dwd_compare_stations';
@@ -96,8 +105,6 @@ const LONGEST: Record<SetInterval, { readonly steps: number; readonly words: str
 
 /** Elements whose values add up over time. */
 const SUMMED: ReadonlySet<ElementName> = new Set(['precipitation', 'sunshine', 'fresh_snow']);
-
-const QUALITY_CHOICES = ['doubtful', 'all'] as const;
 
 const gapOutput = z
   .object({
@@ -268,9 +275,7 @@ export const compareStations = tool(NAME, {
     shown: z.number().optional().describe('Stations on this page.'),
     cap: z.number().optional().describe('The limit this page was served with.'),
   },
-  enrichmentTrailer: {
-    notice: { render: (notice) => `> ${inline(notice)}` },
-  },
+  enrichmentTrailer: noticeTrailer,
 
   errors: [
     {
@@ -354,14 +359,15 @@ export const compareStations = tool(NAME, {
       code: JsonRpcErrorCode.ValidationError,
       when: 'DWD does not have the element in this interval.',
       recovery:
-        'Choose an interval or period that DWD has for this element; dwd_list_reference with topic elements lists them.',
+        'Choose an interval or period that DWD has for this element. dwd_get_observations serves all of them, and dwd_list_reference with topic elements lists them.',
       thrownBy: 'service',
     },
     {
       reason: 'invalid_date',
       code: JsonRpcErrorCode.ValidationError,
       when: 'A date does not exist or cannot be read, or start is after end.',
-      recovery: 'Send dates as YYYY-MM-DD, YYYY-MM or YYYY, with start on or before end.',
+      recovery:
+        'Correct the date as the message says. Dates are YYYY-MM-DD, YYYY-MM or YYYY; a time such as 2026-07-01T17:00 is German time, and 2026-07-01T15:00Z is UTC.',
       thrownBy: 'service',
     },
     {
@@ -453,6 +459,7 @@ export const compareStations = tool(NAME, {
 
     const page = selected.listed.slice(offset, offset + limit.value);
     const pageIds = page.map(({ station }) => station.id);
+    const dates = datesOfSteps(asked, interval);
     const [records, definitions, solarTime] = await Promise.all([
       readStationSet(
         series,
@@ -461,12 +468,10 @@ export const compareStations = tool(NAME, {
         deadline,
       ),
       interval === 'day' && page.length > 0
-        ? ifReadable(
-            getSharedDayDefinitions(element, pageIds, datesOfSteps(asked, interval), deadline),
-          )
+        ? ifReadable(getSharedDayDefinitions(element, pageIds, dates, deadline))
         : [],
       mayLackNights(series) && page.length > 0
-        ? ifReadable(findSolarTimeStations(pageIds, datesOfSteps(asked, interval), deadline))
+        ? ifReadable(findSolarTimeStations(pageIds, dates, deadline))
         : null,
     ]);
 
@@ -508,9 +513,15 @@ export const compareStations = tool(NAME, {
     const withMissing = compared.filter(({ gaps }) => gaps.length > 0).length;
     const nextOffset = offset + rows.length;
     const hasMore = rows.length > 0 && nextOffset < compared.length;
-    const lastDate = datesOfSteps(asked, interval).last;
+    const remarked = new Set(
+      definitions?.flatMap((one) => (hasRemarkOn(one, dates) ? one.station_ids : [])),
+    );
+    const doubtfulTotals = pageStations.filter(
+      ({ record }, at) =>
+        rows[at]?.total !== undefined && readValues(record).some(({ flag }) => isDoubtful(flag)),
+    );
 
-    const notices = [
+    addNotice(ctx, [
       ...(place?.notices ?? []),
       limit.notice?.(rows.length),
       offset > 0 && offset >= compared.length
@@ -526,6 +537,12 @@ export const compareStations = tool(NAME, {
       isPublished ? describeUnplaced(selected.unplaced ?? []) : undefined,
       withMissing > 0
         ? `${withMissing} of ${compared.length} stations ${withMissing === 1 ? 'has' : 'have'} missing values in this period; missing is not zero.`
+        : undefined,
+      doubtfulTotals.length > 0
+        ? `The total of ${listStations(doubtfulTotals)} includes values DWD objected to; quality marks them.`
+        : undefined,
+      remarked.size > 0
+        ? `DWD has a remark on ${element} at ${listStations(page.filter(({ station }) => remarked.has(station.id)))} that may concern this period; it follows "${REMARK_HEADING}" in day_definitions.`
         : undefined,
       isSearchFailed
         ? 'DWD did not give the values before and after the period, so gaps that reach beyond it lack their from or to.'
@@ -548,10 +565,9 @@ export const compareStations = tool(NAME, {
       staged && !staged.isStaged ? staged.notice : undefined,
       // Last, because the text ends in a link.
       ...[...selected.listed, ...selected.outsideRecord].flatMap(({ station }) =>
-        findStationWithdrawals(station.id, lastDate).map(({ notice }) => notice),
+        findStationWithdrawals(station.id, dates.last).map(({ notice }) => notice),
       ),
-    ].filter((sentence) => sentence !== undefined);
-    if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
+    ]);
     ctx.enrich.total(compared.length);
     if (hasMore) ctx.enrich({ truncated: true, shown: rows.length, cap: limit.value });
 
@@ -571,13 +587,7 @@ export const compareStations = tool(NAME, {
         selected.outsideRecord.length + (isPublished ? 0 : selected.listed.length),
       ...(staged?.isStaged && { table: staged.table }),
       ...(hasMore && { next_offset: nextOffset }),
-      attribution: [
-        ...new Set([
-          ATTRIBUTION.data,
-          ...(usesBoundaries ? [ATTRIBUTION.places] : []),
-          ...(place?.attribution ?? []),
-        ]),
-      ],
+      attribution: dataAttribution({ place, usesBoundaries }),
     };
   },
 
@@ -607,20 +617,17 @@ export const compareStations = tool(NAME, {
       renderGaps(stations),
       '### Quality of single values',
       renderQuality(stations),
-      next_offset === undefined ? undefined : `**Next offset:** ${next_offset}`,
-      renderDefinitions(result.day_definitions),
+      renderNextOffset(next_offset),
+      renderDayDefinitions(result.day_definitions, {
+        columns: [{ heading: 'Stations', show: ({ station_ids }) => station_ids.join(', ') }],
+        empty: 'No definition is given.',
+      }),
       table && renderStagedTable(table),
       renderAttribution(result.attribution),
     ]);
     return [{ type: 'text', text }];
   },
 });
-
-function readState(text: string): GermanState {
-  const state = findState(text);
-  if (!state) throw stateNotFound(text);
-  return state;
-}
 
 /** The steps from the start of `start` to the end of `end`. */
 function readPeriod(
@@ -633,9 +640,7 @@ function readPeriod(
     from: stepsCovered(parseDateInput(start, { field: 'start', now }), interval).from,
     to: stepsCovered(parseDateInput(end, { field: 'end', now }), interval).to,
   };
-  if (countSteps(period) === 0) {
-    throw invalidDate(`No ${INTERVAL_WORDS[interval]} value ends between start and end.`);
-  }
+  if (countSteps(period) === 0 && isClockTime(interval)) throw noValueBetween(interval);
   return period;
 }
 
@@ -684,12 +689,8 @@ function toComparedStation(
   for (const { flag, level, step, value } of readValues(record)) {
     values[step - period.from] = value;
     sum += value;
-    if (shown === 'doubtful' ? !isDoubtful(flag) : (flag ?? level) === undefined) continue;
-    quality.push({
-      time: stepText(step, interval),
-      ...(flag !== undefined && { flag, flag_text: qualityFlagText(flag) }),
-      ...(level !== undefined && { level, level_text: qualityLevelText(level) }),
-    });
+    const rating = shownQuality({ flag, level }, shown);
+    if (rating) quality.push({ time: stepText(step, interval), ...rating });
   }
   return {
     id: station.id,
@@ -830,14 +831,27 @@ function describeNone(
   }
 }
 
+/** The most stations a notice names. */
+const MOST_NAMED = 5;
+
+/** `Kail (cdc:723) and Berus (cdc:460)`, and a count for those beyond the first five. */
+function listStations(stations: readonly SelectedStation[]): string {
+  const names = stations
+    .slice(0, MOST_NAMED)
+    .map(({ station }) => `${station.name} (${station.id})`);
+  const others = stations.length - names.length;
+  return listInWords([...names, ...(others > 0 ? [`${others} more`] : [])]);
+}
+
 function describeLeftOut(
   stations: readonly SelectedStation[],
   element: ElementName,
 ): string | undefined {
   if (stations.length === 0) return;
-  const names = stations.map(({ span, station }) => {
+  const names = stations.map(({ closure, span, station }) => {
     const record = span ? `record ${span.first} to ${span.last}` : 'never measured it';
-    return `${station.name} (${station.id}, ${record})`;
+    const why = span && closure ? `closed ${closure.from} to ${closure.to}` : record;
+    return `${station.name} (${station.id}, ${why})`;
   });
   return `Left out, because their record of ${element} does not reach this period: ${names.join('; ')}.`;
 }
@@ -947,20 +961,5 @@ function renderQuality(stations: readonly ComparedStation[]): string {
     { heading: 'Meaning of the flag', show: ({ quality }) => quality.flag_text },
     { heading: 'Level', show: ({ quality }) => quality.level },
     { heading: 'Meaning of the level', show: ({ quality }) => quality.level_text },
-  ]);
-}
-
-function renderDefinitions(definitions: z.infer<typeof sharedDefinitionsOutput>): string {
-  return joinBlocks([
-    '### What a day covers',
-    definitions.length === 0
-      ? 'No definition is given.'
-      : renderTable(definitions, [
-          { heading: 'From', show: ({ from }) => from },
-          { heading: 'To', show: ({ to }) => to },
-          { heading: 'Covers', show: ({ covers }) => covers },
-          { heading: 'As DWD gives it', show: ({ text }) => text },
-          { heading: 'Stations', show: ({ station_ids }) => station_ids.join(', ') },
-        ]),
   ]);
 }

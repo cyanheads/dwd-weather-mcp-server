@@ -1,7 +1,7 @@
 /**
  * @fileoverview Values from DWD that many calls use: loaded once for everyone who asks at the same
  * time, then kept until they are out of date.
- * @module src/services/dwd/shared-load
+ * @module services/dwd/shared-load
  */
 
 import { requestCancelled } from '@cyanheads/mcp-ts-core/errors';
@@ -38,6 +38,8 @@ export interface SharedLoadOptions<T> {
   readonly load: (key: string, deadline: Deadline, previous: Loaded<T> | undefined) => Promise<T>;
   /** Beyond this number the value used least recently is dropped. */
   readonly maxEntries: number;
+  /** The same for the size of all values together, where one can be many times as large as another. */
+  readonly maxSize?: { readonly bytes: number; readonly sizeOf: (value: T) => number };
   /** Longest time for one load, 60 s by default. It may outlive the call that began it. */
   readonly mostLoadMs?: number;
   /** Whether a caller who finds an old value waits for the new one or takes the old one at once. */
@@ -87,6 +89,11 @@ export class SharedLoad<T> {
       if (kept && isUpstreamFailure(error)) return { ...kept, stale: true };
       throw error;
     }
+  }
+
+  /** Forgets a kept value that turned out to be of no use. The next caller has it loaded again. */
+  drop(key: string): void {
+    this.#kept.delete(key);
   }
 
   /** The kept value if it may still be served, counted as used just now. */
@@ -140,20 +147,30 @@ export class SharedLoad<T> {
     deadline: Deadline,
     previous: Loaded<T> | undefined,
   ): Promise<Loaded<T>> {
-    const { freshUntil, load, maxEntries, source } = this.#options;
+    const { freshUntil, load, source } = this.#options;
     const loadedAt = new Date();
     const loaded = { loadedAt, value: await load(key, deadline, previous) };
     if (deadline.signal.aborted) return loaded;
 
     this.#kept.delete(key);
     this.#kept.set(key, loaded);
-    for (const oldest of this.#kept.keys()) {
-      if (this.#kept.size <= maxEntries) break;
-      this.#kept.delete(oldest);
-    }
+    this.#makeRoom();
     const nextUpdateAt = freshUntil(loadedAt, key);
     if (nextUpdateAt) recordNextUpdate(source, nextUpdateAt);
     return loaded;
+  }
+
+  /** Drops the values used least recently until the others are within the limits. A value above them alone goes too. */
+  #makeRoom(): void {
+    const { maxEntries, maxSize } = this.#options;
+    const sizeOf = ({ value }: Loaded<T>) => maxSize?.sizeOf(value) ?? 0;
+    const mostBytes = maxSize?.bytes ?? 0;
+    let bytes = this.#kept.values().reduce((sum, kept) => sum + sizeOf(kept), 0);
+    for (const [oldest, kept] of this.#kept) {
+      if (this.#kept.size <= maxEntries && bytes <= mostBytes) break;
+      this.#kept.delete(oldest);
+      bytes -= sizeOf(kept);
+    }
   }
 
   async #wait(key: string, running: RunningLoad<T>, deadline: Deadline): Promise<Loaded<T>> {

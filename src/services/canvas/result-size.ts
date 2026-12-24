@@ -14,8 +14,8 @@ import { quoteText } from './sql-text.js';
 /** The most the rows may take as JSON. */
 const MAX_RESULT_BYTES = 1_000_000;
 
-/** Far more than all staged tables have together. */
-const MAX_COLUMNS = 1000;
+/** The most characters that the types of all lists and records in a result may have, as the engine writes them. */
+const MAX_TYPE_LENGTH = 4000;
 
 /** What the engine's error says when it ended a query for its size. */
 const SIZE_ERROR = 'The result is too large to read.';
@@ -96,7 +96,7 @@ export async function readRows(
 }
 
 function tooLarge(): McpError {
-  return resultTooLarge('The result is larger than 1 MB.');
+  return resultTooLarge(`The result is larger than ${MAX_RESULT_BYTES / 1_000_000} MB.`);
 }
 
 /**
@@ -108,12 +108,8 @@ async function readColumns(
   sql: string,
   signal: AbortSignal,
 ): Promise<ResultColumn[]> {
-  const { rows, truncated } = await canvas.query(`DESCRIBE ${sql}`, {
-    denySystemCatalogs: true,
-    rowLimit: MAX_COLUMNS,
-    signal,
-  });
-  if (truncated) throw resultTooLarge('The result has more than 1,000 columns.');
+  // `checkSize` has bounded their number.
+  const { rows } = await canvas.query(`DESCRIBE ${sql}`, { denySystemCatalogs: true, signal });
 
   // Setting this one on an object does nothing, so it gets a number like a name that is there already.
   const taken = new Set(['__proto__']);
@@ -134,6 +130,15 @@ async function parseTypes(
 ): Promise<Type[]> {
   const isComposed = ({ type }: ResultColumn) => !/^[\w ]+$/.test(type);
   const composed = columns.filter(isComposed);
+  const length = composed.reduce(
+    (sum, { type }) => sum + (type.startsWith('DECIMAL') ? 0 : type.length),
+    0,
+  );
+  if (length > MAX_TYPE_LENGTH) {
+    throw resultTooLarge(
+      'The lists and records in the result have more fields than can be returned. Take out the ones you need, as in x.name.',
+    );
+  }
   const parsed: Type[] = [];
   if (composed.length > 0) {
     const select = `SELECT ${composed.map(({ type }) => `NULL::${type}`).join(', ')}`;

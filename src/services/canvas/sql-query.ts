@@ -10,6 +10,7 @@ import { readRows, type SqlResult } from './result-size.js';
 import { queryTimeout, sqlTooLong, tableNotFound, toSqlError } from './sql-errors.js';
 import { checkStatement } from './sql-guard.js';
 import type { StagedTables } from './staged-tables.js';
+import { checkSize } from './statement-size.js';
 
 /** The most rows a query can ask for. */
 export const MAX_SQL_ROWS = 1000;
@@ -61,10 +62,11 @@ export class SqlRunner {
     } catch (error) {
       ctx.signal.throwIfAborted();
       if (timer.signal.aborted) {
+        const seconds = TIME_LIMIT_MS / 1000;
         throw queryTimeout(
           hasStarted
-            ? 'The query was stopped after 20 seconds.'
-            : 'Other queries were still running after 20 seconds, so this one was not run.',
+            ? `The query was stopped after ${seconds} seconds.`
+            : `Other queries were still running after ${seconds} seconds, so this one was not run.`,
         );
       }
       if (error instanceof McpError && error.data?.reason === 'pacer_shed') {
@@ -79,7 +81,8 @@ export class SqlRunner {
   async #runNow(ctx: Context, sql: string, limit: number, signal: AbortSignal): Promise<SqlResult> {
     const canvas = await this.#tables.open(ctx);
     if (!canvas) throw tableNotFound();
-    this.#tables.use(ctx, await checkStatement(canvas, sql, signal));
+    const { query, tables } = await checkStatement(canvas, sql, signal);
+    checkSize(query, this.#tables.use(ctx, tables));
     return await readRows(canvas, sql, limit, signal);
   }
 

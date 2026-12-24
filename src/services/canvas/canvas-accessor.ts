@@ -6,7 +6,7 @@
 
 import type { DisabledMetadata } from '@cyanheads/mcp-ts-core';
 import type { DataCanvas } from '@cyanheads/mcp-ts-core/canvas';
-import { config } from '@cyanheads/mcp-ts-core/config';
+import { normalizeEnv } from '@cyanheads/mcp-ts-core/config';
 import { tableNotFound } from './sql-errors.js';
 import { SqlRunner } from './sql-query.js';
 import { StagedTables } from './staged-tables.js';
@@ -30,11 +30,12 @@ let missing: DisabledMetadata | undefined = TURNED_OFF;
 let sqlTables: SqlTables | undefined;
 
 /**
- * Finds out whether there can be SQL tables, by the configuration and by loading DuckDB: a package can arrive without
- * its native part. Call it once at startup, after `CANVAS_PROVIDER_TYPE` has its default.
+ * Finds out whether there can be SQL tables, by `CANVAS_PROVIDER_TYPE` and by loading DuckDB: a package can arrive
+ * without its native part. Call it once at startup, after the variable has its default. It takes the variable itself,
+ * because reading the framework's configuration would throw for any invalid setting.
  */
 export async function detectSqlEngine(): Promise<void> {
-  if (config.canvas.providerType === 'none') {
+  if (normalizeEnv(process.env).CANVAS_PROVIDER_TYPE !== 'duckdb') {
     missing = TURNED_OFF;
     return;
   }

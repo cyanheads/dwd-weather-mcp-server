@@ -76,3 +76,8 @@ export const DOUBTFUL_FLAGS = QUALITY_FLAGS.filter(({ doubtful }) => doubtful).m
 export function isDoubtful(flag: number | undefined): boolean {
   return flag !== undefined && flagsByCode.get(flag)?.doubtful === true;
 }
+
+/** {@link isDoubtful} for a whole row, which then is known to have a flag. */
+export const isObjectedTo = <T extends { readonly flag?: number }>(
+  row: T,
+): row is T & { readonly flag: number } => isDoubtful(row.flag);

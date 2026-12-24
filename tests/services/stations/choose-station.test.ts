@@ -11,6 +11,7 @@ import {
   type Candidate,
   type ChoicePlace,
   type ChoiceRules,
+  type ClimateNeed,
   chooseStation,
   climateStationRules,
   FORECAST_POINT_RULES,
@@ -221,17 +222,20 @@ const climateRules = (
   spans: Spans,
   {
     also,
+    closureOf = () => undefined,
     element = 'temperature',
     interval = 'day',
     period,
   }: {
     also?: Spans;
+    closureOf?: ClimateNeed['closureOf'];
     element?: ElementName;
     interval?: ClimateInterval;
     period?: readonly [from: string, to: string];
   } = {},
 ): ChoiceRules =>
   climateStationRules({
+    closureOf,
     elements: also ? [element, 'precipitation'] : [element],
     interval,
     inventories: new Map([
@@ -392,6 +396,22 @@ describe('a climate station for a period', () => {
     expect(choose(TOWN, STATIONS, climateRules(spans, { period: PERIOD }))?.id).toBe('Long');
   });
 
+  it('is not one that was closed at its start or end, though its record goes on later', () => {
+    const spans = { Closed: LONG, Long: LONG };
+    const closed =
+      (from: string, to: string): ClimateNeed['closureOf'] =>
+      (id, date) =>
+        id === 'Closed' && from <= date && date <= to ? { from, to } : undefined;
+    const chosenWith = (closureOf: ClimateNeed['closureOf']) =>
+      choose(TOWN, STATIONS, climateRules(spans, { closureOf, period: PERIOD }))?.id;
+    expect(chosenWith(closed('1955-01-01', '1970-12-31'))).toBe('Long');
+    expect(chosenWith(closed('1959-01-01', '1960-01-01'))).toBe('Long');
+    expect(chosenWith(closed('1965-12-31', '1970-12-31'))).toBe('Long');
+    // It has values at both ends, and the gap is shown.
+    expect(chosenWith(closed('1962-01-01', '1962-12-31'))).toBe('Closed');
+    expect(chosenWith(closed('1966-01-01', '1970-12-31'))).toBe('Closed');
+  });
+
   it('is within 30 km and in the valley, or else chosen as for a record', () => {
     const spans = { Closed: PERIOD, Long: ['1990-01-01', TODAY] } as const;
     const rules = climateRules(spans, { period: PERIOD });
@@ -500,6 +520,7 @@ describe('one climate station for several elements', () => {
   it('names three elements in a row', () => {
     const inventory = inventoryOf({ Long: LONG });
     const rules = climateStationRules({
+      closureOf: () => undefined,
       elements: ['temperature', 'precipitation', 'sunshine'],
       interval: 'day',
       inventories: new Map([

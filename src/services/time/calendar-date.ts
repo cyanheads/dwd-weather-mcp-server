@@ -12,6 +12,14 @@ function toMs(date: string): number {
   return Date.parse(`${date}T00:00:00Z`);
 }
 
+const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** Whether the text is a date that exists, written `YYYY-MM-DD`. */
+export function isCalendarDate(text: string): boolean {
+  const [year = 0, month = 0, day = 0] = DATE.exec(text)?.slice(1).map(Number) ?? [];
+  return month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month);
+}
+
 /** The date `days` later, or earlier when negative, and never after 9999-12-31. */
 export function addDays(date: string, days: number): string {
   const ms = Math.min(toMs(date) + days * DAY_MS, LAST_DATE_MS);

@@ -155,7 +155,7 @@ const DATA =
   'Based on data from Deutscher Wetterdienst (CC BY 4.0); units converted and values selected or summarised by this server.';
 const PLACES = 'Places and warning areas: © GeoBasis-DE / BKG (data modified)';
 const LINGEN =
-  "DWD withdrew the 42.6 °C reported at Lingen on 2019-07-25 and that station's data from 2017 on, so it is not in this record: https://www.dwd.de/DE/presse/pressemitteilungen/DE/2020/20201217_annulierung_lingen_news.html";
+  "DWD withdrew the 42.6 °C reported at Lingen (cdc:3023) on 2019-07-25 and that station's data from 2017 on, because plants east of the site had made it read too high, so it is not in this record. dwd_list_reference with topic quality has the details. DWD's announcement: https://www.dwd.de/DE/presse/pressemitteilungen/DE/2020/20201217_annulierung_lingen_news.html";
 const MOUNTAINS = 'Mountain stations are included; elevation_m shows them.';
 const NOTHING = 'No station has a value to rank for this request.';
 
@@ -681,7 +681,7 @@ describe('the notice of a ranking', () => {
     expect(capped.ranking).toHaveLength(100);
     expect(capped).toMatchObject({ cap: 100, next_offset: 100, shown: 100, totalCount: 101 });
     expect(capped.notice).toBe(
-      `limit 5000 is above this tool's maximum; 100 were returned. ${LINGEN}`,
+      `limit 5000 is above this tool's maximum of 100; 100 were returned. ${LINGEN}`,
     );
     const largest = await read({ ...input, limit: 100 });
     expect(largest.ranking).toHaveLength(100);
@@ -921,7 +921,7 @@ describe('a call that cannot be answered', () => {
       declared(
         'element_not_in_interval',
         JsonRpcErrorCode.ValidationError,
-        'Choose an interval or period that DWD has for this element; dwd_list_reference with topic elements lists them.',
+        'Choose an interval or period that DWD has for this element. dwd_get_observations serves all of them, and dwd_list_reference with topic elements lists them.',
       ),
     );
   });
@@ -935,7 +935,7 @@ describe('a call that cannot be answered', () => {
       declared(
         'invalid_date',
         JsonRpcErrorCode.ValidationError,
-        'Send dates as YYYY-MM-DD, YYYY-MM or YYYY, with start on or before end.',
+        'Correct the date as the message says. Dates are YYYY-MM-DD, YYYY-MM or YYYY; a time such as 2026-07-01T17:00 is German time, and 2026-07-01T15:00Z is UTC.',
       ),
     );
   });

@@ -90,7 +90,7 @@ export function applyLimit(
   clamped.add(1, { tool });
   return {
     notice: (returned) =>
-      `${name} ${requested} is above this tool's maximum; ${returned} were returned.`,
+      `${name} ${requested} is above this tool's maximum of ${cap}; ${returned} were returned.`,
     value: cap,
   };
 }
