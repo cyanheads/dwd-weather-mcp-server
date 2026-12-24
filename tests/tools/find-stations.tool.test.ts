@@ -9,6 +9,16 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getPlaceIndex } from '@/services/places/place-index.js';
+import {
+  pastFileName,
+  pastFolder,
+  pastListing,
+  recentFileName,
+  recentFolder,
+  recentListing,
+  stationDescriptionAnswer,
+  stationDescriptionFile,
+} from '../helpers/climate-files.js';
 import { htmlPage } from '../helpers/dwd-answers.js';
 import { type Answer, never, useFakeDwd } from '../helpers/fake-dwd.js';
 import { cellsAnswer, MAPS } from '../helpers/fake-map.js';
@@ -68,6 +78,17 @@ function serve({ catalogue, pairs, reports, ...climate }: Lists = {}): void {
   dwd.answer(CATALOGUE, catalogue ?? (() => catalogueAnswer()));
   dwd.answer(STATION_LIST, ...times(2, pairs ?? (() => stationListAnswer(PAIRS))));
   dwd.answer(REPORT_FOLDER, reports ?? (() => reportsAnswer()));
+  for (const group of ['FX', 'TF'] as const) {
+    dwd.answer(stationDescriptionFile(group), () =>
+      stationDescriptionAnswer([
+        ['01443', '19900701', '20261223', 'Freiburg', 'Baden-Württemberg', 'Frei'],
+      ]),
+    );
+    dwd.answer(pastFolder(group), () =>
+      pastListing(group, [pastFileName(group, '01443', '19900701')]),
+    );
+    dwd.answer(recentFolder(group), () => recentListing(group, [recentFileName(group, '01443')]));
+  }
 }
 
 /** Answers of the climate server in which one list goes its own way. */
@@ -530,6 +551,70 @@ describe('an element', () => {
         id: 'cdc:10510',
       },
     ]);
+  });
+
+  it('finds stations measuring archive-only hourly wind_gust_max and vapor_pressure and lists them in inventory and bare station_id', async () => {
+    const gust = await find({ element: 'wind_gust_max', interval: 'hour', state: 'BW' });
+    expect(gust.data.stations).toMatchObject([
+      {
+        active: true,
+        coverage: [
+          {
+            element: 'wind_gust_max',
+            first: '1990-07-01T00:00:00Z',
+            interval: 'hour',
+            last: '2026-12-23T23:00:00Z',
+          },
+        ],
+        id: 'cdc:1443',
+        measures: ['wind_gust_max'],
+      },
+    ]);
+    expectSameInText(gust);
+
+    const bare = await find({ interval: 'hour', station_id: 'cdc:1443' });
+    expect(bare.data.stations[0].measures).toEqual(['wind_gust_max', 'vapor_pressure']);
+    expectSameInText(bare);
+
+    const withInv = await find({ include: ['inventory'], station_id: 'cdc:1443' });
+    expect(
+      withInv.data.stations[0].inventory.map(
+        ({ element, interval }: Record<string, string>) => `${element} ${interval}`,
+      ),
+    ).toEqual([
+      'temperature day',
+      'precipitation day',
+      'wind_gust_max hour',
+      'vapor_pressure hour',
+    ]);
+    expectSameInText(withInv);
+
+    const vapor = await find({ element: 'vapor_pressure', interval: 'hour', state: 'BW' });
+    expect(vapor.data.stations[0]).toMatchObject({
+      id: 'cdc:1443',
+      measures: ['vapor_pressure'],
+    });
+    expectSameInText(vapor);
+  });
+
+  it('still returns WFS inventory when opendata.dwd.de archive listings fail', async () => {
+    const tool = await startTool();
+    dwd.answer(CLIMATE, ...times(8, climateAnswer()));
+    dwd.answer(CATALOGUE, () => catalogueAnswer());
+    dwd.answer(STATION_LIST, ...times(2, () => stationListAnswer(PAIRS)));
+    dwd.answer(REPORT_FOLDER, () => reportsAnswer());
+    for (const group of ['FX', 'TF'] as const) {
+      dwd.answer(stationDescriptionFile(group), htmlPage(504));
+      dwd.answer(pastFolder(group), htmlPage(504));
+      dwd.answer(recentFolder(group), htmlPage(504));
+    }
+    const { data, isError } = await run(tool, { include: ['inventory'], station_id: 'cdc:1443' });
+    expect(isError).toBeFalsy();
+    expect(
+      data.stations[0].inventory.map(
+        ({ element, interval }: Record<string, string>) => `${element} ${interval}`,
+      ),
+    ).toEqual(['temperature day', 'precipitation day']);
   });
 });
 
@@ -1017,11 +1102,11 @@ describe('a list that does not come', () => {
     dwd.answer(CATALOGUE, catalogueAnswer());
     dwd.answer(STATION_LIST, stationListAnswer(PAIRS));
     dwd.answer(REPORT_FOLDER, reportsAnswer());
-    // Two requests run and thirty wait.
+    // Two requests run and thirty wait on cdc.dwd.de.
     const series = ELEMENT_NAMES.flatMap((element) =>
-      CLIMATE_INTERVALS.filter((interval) => getClimateElement(element).layers[interval]).map(
-        (interval) => ({ element, interval }),
-      ),
+      CLIMATE_INTERVALS.filter(
+        (interval) => getClimateElement(element).layers[interval]?.property,
+      ).map((interval) => ({ element, interval })),
     ).slice(0, 32);
     expect(series).toHaveLength(32);
     const waiting = series.map(({ element, interval }) =>

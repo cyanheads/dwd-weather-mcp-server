@@ -6,7 +6,10 @@
 
 import type { ClimateInterval, ElementName } from '@/services/climate/elements.js';
 import { INTERVAL_WORDS } from '@/services/climate/time-steps.js';
+import { OWN_STATION_KM } from '@/services/places/find-named.js';
 import { distanceKm, type GeoPoint } from '@/services/places/geo-point.js';
+import { placeKey } from '@/services/places/normalize-name.js';
+import type { ResolvedPlace } from '@/services/places/resolved-place.js';
 import type { Closure } from './closures.js';
 import {
   firstDay,
@@ -21,7 +24,13 @@ import {
 export interface ChoicePlace {
   /** Lowest ground of the place in metres. Without it distance alone decides. */
   readonly lowestGroundM?: number | undefined;
+  /** Place name, when passed directly rather than through `resolved`. */
+  readonly name?: string | undefined;
   readonly point: GeoPoint;
+  /** From `PointLocation`: carries the place name when `kind` is not bare coordinates (`point`). */
+  readonly resolved?: Pick<ResolvedPlace, 'kind' | 'name'> | undefined;
+  /** `cdc:` id when a synoptic station itself was named as the place. Absent for towns, villages and coordinates. */
+  readonly stationId?: string | undefined;
 }
 
 /** Climate stations, forecast points and forecast towns all have these fields. */
@@ -96,6 +105,8 @@ export const forecastTownRules = (noun: string): ChoiceRules => ({
 
 const NEAR_KM = 30;
 const FAR_KM = 100;
+/** Kilometres within which a nearer ended station with a long record is mentioned, even under another name. */
+const NEAR_ENDED_KM = 5;
 /** The length of a climate normal. */
 const LONG_RECORD_YEARS = 30;
 
@@ -106,14 +117,15 @@ export interface ClimateNeed {
   readonly elements: readonly [ElementName, ...ElementName[]];
   readonly interval: ClimateInterval;
   readonly inventories: ReadonlyMap<ElementName, Inventory>;
-  /** The dates asked for, `YYYY-MM-DD`. Absent for a record, a rank or the newest values. */
+  /** The dates that values are wanted for, `YYYY-MM-DD`. Absent for a record or a rank, which need a long series. */
   readonly period?: { readonly from: string; readonly to: string };
+  /** A date to find in a long series. Stations whose series goes back to it come first. */
+  readonly target?: string | undefined;
 }
 
 /** For climate stations, by what the inventory says about their series. */
-export function climateStationRules(need: ClimateNeed): ChoiceRules {
-  const { closureOf, elements, interval, inventories, period } = need;
-  const now = new Date();
+export function climateStationRules(need: ClimateNeed, now: Date = new Date()): ChoiceRules {
+  const { closureOf, elements, interval, inventories, period, target } = need;
   const [first, ...others] = elements;
 
   /** A rule that every one of the elements has to meet. */
@@ -159,11 +171,18 @@ export function climateStationRules(need: ClimateNeed): ChoiceRules {
       }),
     ];
   };
-  const longRecord = (wanted: readonly ElementName[]): ChoiceRule =>
-    rule(wanted, (span) => isReporting(span, interval, now) && hasYears(span, LONG_RECORD_YEARS), {
-      maxKm: NEAR_KM,
-      that: `still reports ${series(wanted)} and has at least ${LONG_RECORD_YEARS} years of ${wanted.length > 1 ? 'each' : 'it'}`,
-    });
+  const longRecord = (wanted: readonly ElementName[], date?: string): ChoiceRule =>
+    rule(
+      wanted,
+      (span, _element, id) =>
+        isReporting(span, interval, now) &&
+        hasYears(span, LONG_RECORD_YEARS) &&
+        (date === undefined || (firstDay(span) <= date && !closureOf(id, date))),
+      {
+        maxKm: NEAR_KM,
+        that: `still reports ${series(wanted)} and has at least ${LONG_RECORD_YEARS} years of ${wanted.length > 1 ? 'each' : 'it'}${date === undefined ? '' : `, back to ${date} or earlier`}`,
+      },
+    );
   const reporting = (rest: Pick<ChoiceRule, 'anyHeight' | 'maxKm'>): ChoiceRule =>
     rule([first], (span) => isReporting(span, interval, now), {
       ...rest,
@@ -176,8 +195,9 @@ export function climateStationRules(need: ClimateNeed): ChoiceRules {
     noun: 'station',
     rules: [
       ...wantedInTurn.flatMap(covering),
+      ...(target === undefined ? [] : wantedInTurn.map((wanted) => longRecord(wanted, target))),
       // No 10-minute record is that long: the first ones began in November 2001.
-      ...(interval === '10min' ? [] : wantedInTurn.map(longRecord)),
+      ...(interval === '10min' ? [] : wantedInTurn.map((wanted) => longRecord(wanted))),
       // A short record in the valley comes before a long one on the summit.
       reporting({ maxKm: NEAR_KM }),
       reporting({ anyHeight: true, maxKm: FAR_KM }),
@@ -242,6 +262,16 @@ export function keepRequested<T extends Candidate>(
   candidates: Iterable<T>,
   rules: ChoiceRules,
 ): StationChoice<T> {
+  return keepStation(station, place, candidates, rules, 'This station was requested.');
+}
+
+function keepStation<T extends Candidate>(
+  station: T,
+  place: ChoicePlace | undefined,
+  candidates: Iterable<T>,
+  rules: ChoiceRules,
+  because: string,
+): StationChoice<T> {
   const others = [...candidates].filter(({ id }) => id !== station.id);
   const instead = chooseStation(place ?? { point: station.point }, others, rules);
   return {
@@ -251,10 +281,124 @@ export function keepRequested<T extends Candidate>(
           ...instead.alternatives.slice(0, MOST_ALTERNATIVES - 1),
         ].sort((a, b) => a.distanceKm - b.distanceKm)
       : [],
-    because: 'This station was requested.',
+    because,
     station,
     ...(place && { distanceKm: distanceKm(place.point, station.point) }),
   };
+}
+
+export interface EndedOwnChoice<T extends Candidate> {
+  readonly choice: StationChoice<T>;
+  readonly span: RecordSpan;
+}
+
+/**
+ * Uses the synoptic station named as the place when its own long record of the first element has ended and still covers
+ * `target` (or no `target` was sent). `alternatives` are the reporting stations that would have been chosen instead.
+ */
+export function chooseEndedOwnStation<T extends Candidate>(
+  place: ChoicePlace,
+  stations: ReadonlyMap<string, T>,
+  need: Pick<ClimateNeed, 'elements' | 'interval' | 'inventories' | 'target'>,
+  rules: ChoiceRules,
+  now: Date = new Date(),
+): EndedOwnChoice<T> | undefined {
+  if (place.stationId === undefined) return;
+  const own = stations.get(place.stationId);
+  if (!own) return;
+  const [element] = need.elements;
+  const span = need.inventories.get(element)?.get(own.id);
+  if (!span || !hasYears(span, LONG_RECORD_YEARS) || isReporting(span, need.interval, now)) {
+    return;
+  }
+  if (need.target !== undefined && need.target > lastDay(span)) return;
+  const choice = keepStation(
+    own,
+    place,
+    stations.values(),
+    rules,
+    `This is the station named as the place; its ${INTERVAL_WORDS[need.interval]} ${element} record ended on ${span.last}.`,
+  );
+  return { choice, span };
+}
+
+export interface PassedOverStation<T extends Candidate> {
+  readonly element: ElementName;
+  readonly span: RecordSpan;
+  readonly station: T;
+}
+
+/**
+ * An ended station of the place that was passed over because it no longer reports, to name in `notice`.
+ * For a synoptic station named as the place, inspects that station across `elements` in order (first ended element
+ * decides). For towns, villages and coordinates, finds the nearest unused station (unrounded km) within 5 km or
+ * matching the place name within 20 km, strictly nearer than `chosen`, within 300 m above `lowestGroundM` when known,
+ * with an ended 30-year record of the first element starting before `chosen`'s record.
+ */
+export function findPassedOverEndedStation<T extends Candidate>(
+  place: ChoicePlace,
+  chosen: Located<T>,
+  stations: ReadonlyMap<string, T>,
+  need: Pick<ClimateNeed, 'elements' | 'interval' | 'inventories'>,
+  now: Date = new Date(),
+): PassedOverStation<T> | undefined {
+  const { elements, interval, inventories } = need;
+  if (place.stationId !== undefined) {
+    if (chosen.station.id === place.stationId) return;
+    const own = stations.get(place.stationId);
+    if (!own) return;
+    for (const element of elements) {
+      const span = inventories.get(element)?.get(own.id);
+      if (span && !isReporting(span, interval, now)) {
+        return { element, span, station: own };
+      }
+    }
+    return;
+  }
+
+  const [firstElement] = elements;
+  const inventory = inventories.get(firstElement);
+  const chosenSpan = inventory?.get(chosen.station.id);
+  if (!inventory || !chosenSpan) return;
+  const chosenFirst = firstDay(chosenSpan);
+  const placeName = placeNameOf(place);
+  const nameKey = placeName === undefined ? '' : placeKey(placeName);
+  const maxElevation =
+    place.lowestGroundM === undefined
+      ? Number.POSITIVE_INFINITY
+      : place.lowestGroundM + MOST_METRES_ABOVE;
+
+  let best:
+    | { readonly distanceKm: number; readonly span: RecordSpan; readonly station: T }
+    | undefined;
+  for (const station of stations.values()) {
+    if (station.id === chosen.station.id) continue;
+    if (station.elevationM > maxElevation) continue;
+    const span = inventory.get(station.id);
+    if (!span || !hasYears(span, LONG_RECORD_YEARS) || isReporting(span, interval, now)) {
+      continue;
+    }
+    if (firstDay(span) >= chosenFirst) continue;
+    const km = distanceKm(place.point, station.point);
+    if (km >= chosen.distanceKm) continue;
+    if (
+      best &&
+      (km > best.distanceKm || (km === best.distanceKm && station.id >= best.station.id))
+    ) {
+      continue;
+    }
+    const isNear =
+      km <= NEAR_ENDED_KM ||
+      (nameKey !== '' && km <= OWN_STATION_KM && placeKey(station.name) === nameKey);
+    if (!isNear) continue;
+    best = { distanceKm: km, span, station };
+  }
+  return best && { element: firstElement, span: best.span, station: best.station };
+}
+
+function placeNameOf({ name, resolved }: ChoicePlace): string | undefined {
+  if (name !== undefined) return name;
+  return resolved && resolved.kind !== 'point' ? resolved.name : undefined;
 }
 
 function sortByDistance<T extends Candidate>(

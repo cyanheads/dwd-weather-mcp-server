@@ -1486,6 +1486,18 @@ describe('a call that cannot be answered', () => {
       { ...FLOOD, ...IDS, element: 'snow_depth', interval: 'hour' },
     ],
     [
+      'hourly wind_gust_max (archive-only)',
+      'element_not_in_interval',
+      ValidationError,
+      { ...FLOOD, ...IDS, element: 'wind_gust_max', interval: 'hour' },
+    ],
+    [
+      'hourly vapor_pressure (archive-only)',
+      'element_not_in_interval',
+      ValidationError,
+      { ...FLOOD, ...IDS, element: 'vapor_pressure', interval: 'hour' },
+    ],
+    [
       'a day that does not exist',
       'invalid_date',
       ValidationError,
@@ -1507,6 +1519,17 @@ describe('a call that cannot be answered', () => {
     dwd.answer(CLIMATE, ...times(3, usual()));
     expect(await errorOf(input)).toMatchObject({ code, reason });
   });
+
+  it.each(['wind_gust_max', 'vapor_pressure'] as const)(
+    'rejects archive-only hourly %s with element_not_in_interval and zero upstream requests',
+    async (element) => {
+      expect(await errorOf({ ...FLOOD, ...IDS, element, interval: 'hour' })).toMatchObject({
+        code: ValidationError,
+        reason: 'element_not_in_interval',
+      });
+      expect(dwd.sent).toEqual([]);
+    },
+  );
 
   it('says when hourly values end, where a period has none', async () => {
     const minutes = { end: '2021-07-14T10:50', start: '2021-07-14T10:10' };

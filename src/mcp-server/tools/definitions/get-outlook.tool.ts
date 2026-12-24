@@ -8,7 +8,6 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { ATTRIBUTION } from '@/services/dwd/attribution.js';
 import { startDeadline } from '@/services/dwd/deadline.js';
-import { locationMissing } from '@/services/dwd/dwd-errors.js';
 import {
   OUTLOOK_LANGUAGES,
   OUTLOOK_SCOPES,
@@ -100,7 +99,7 @@ export const getOutlook = tool(NAME, {
       ),
     ...locationInput,
     place: locationInput.place.describe(
-      'German state, such as Bavaria, or a town, city quarter or district, which gives the outlook of its state. When several places share the name, add the district or state after a comma: Neuenkirchen, Steinfurt. Only with scope state, which needs it or coordinates.',
+      'German state, such as Bavaria, or a town, village, city quarter or district, which gives the outlook of its state. When several places share the name, add the district or state after a comma: Neuenkirchen, Steinfurt. Only with scope state, which needs it or coordinates.',
     ),
     sections: z
       .array(
@@ -139,8 +138,7 @@ export const getOutlook = tool(NAME, {
       code: JsonRpcErrorCode.ValidationError,
       when: 'Scope state without a place or coordinates.',
       recovery:
-        'Repeat the call with place (a German town or city quarter) or with both latitude and longitude.',
-      thrownBy: 'service',
+        'Repeat the call with place (a German state, town or city quarter) or with both latitude and longitude. The other scopes need no place.',
     },
     {
       reason: 'location_conflict',
@@ -234,7 +232,9 @@ export const getOutlook = tool(NAME, {
     }
 
     const location = readLocation(input);
-    if (!location) throw locationMissing();
+    if (!location) {
+      throw ctx.fail('location_missing', 'scope state needs a place or coordinates.');
+    }
     const { attribution, notices, resolved, state } = await resolveState(location, deadline);
     const { outlooks, unread } = await readStateOutlooks(state, deadline);
     const chosen = chooseSections(scope, sections);

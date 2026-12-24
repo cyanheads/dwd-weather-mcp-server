@@ -9,6 +9,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  type ArchiveStationRow,
   hourlyArchive,
   type NowGroup,
   notFound,
@@ -18,6 +19,11 @@ import {
   pastFolder,
   pastListing,
   recentFile,
+  recentFileName,
+  recentFolder,
+  recentListing,
+  stationDescriptionAnswer,
+  stationDescriptionFile,
   zipAnswer,
 } from '../helpers/climate-files.js';
 import { htmlPage } from '../helpers/dwd-answers.js';
@@ -248,6 +254,20 @@ describe('daily values of two elements', () => {
           meaning: 'highest air temperature of the day, 2 m above ground',
           source: 'wfs',
           status: 'has_gaps',
+          // Of the three days one is doubtful and one is missing.
+          summary: {
+            day_counts: [
+              { days: 0, measure: 'summer days, with a maximum of 25 °C or more' },
+              { days: 0, measure: 'hot days, with a maximum of 30 °C or more' },
+              { days: 0, measure: 'ice days, with a maximum below 0 °C' },
+            ],
+            highest: { time: '2026-12-20', value: 8.1 },
+            lowest: { time: '2026-12-20', value: 8.1 },
+            mean: 8.1,
+            values_doubtful: 1,
+            values_expected: 3,
+            values_used: 1,
+          },
           unit: '°C',
         },
         {
@@ -271,6 +291,20 @@ describe('daily values of two elements', () => {
           meaning: 'precipitation total of the day',
           source: 'wfs',
           status: 'has_gaps',
+          summary: {
+            day_counts: [
+              { days: 1, measure: 'days with 0.1 mm or more' },
+              { days: 1, measure: 'days with 10 mm or more' },
+              { days: 0, measure: 'days with 20 mm or more' },
+            ],
+            highest: { time: '2026-12-22', value: 12.3 },
+            lowest: { time: '2026-12-20', value: 0 },
+            mean: 6.15,
+            total: 12.3,
+            values_doubtful: 0,
+            values_expected: 3,
+            values_used: 2,
+          },
           unit: 'mm',
         },
       ],
@@ -314,6 +348,39 @@ describe('daily values of two elements', () => {
       },
       totalCount: 3,
     });
+  });
+
+  it('are summed up over the whole month, whatever the page, and against all of its days', async () => {
+    serve();
+    const december = { ...BOTH, end: '2026-12-31', start: '2026-12-01' };
+    const { data, text } = await get({ ...december, limit: 2 });
+    expect(data.rows).toHaveLength(2);
+    const [maximum, rain] = data.elements;
+    // 6.1 to 7.9 on the first 19 days make 133.0; 8.1 and 6.6 follow. The 21st is doubtful, the 22nd missing.
+    expect(maximum.summary).toMatchObject({
+      highest: { time: '2026-12-20', value: 8.1 },
+      lowest: { time: '2026-12-01', value: 6.1 },
+      mean: 7.03,
+      values_doubtful: 1,
+      values_expected: 31,
+      values_used: 21,
+    });
+    expect(maximum.summary).not.toHaveProperty('total');
+    expect(rain.summary).toMatchObject({ total: 12.7, values_expected: 31, values_used: 3 });
+    // The month is not over, though the record has no gap after its newest value.
+    expect(rain.coverage.expected).toBe(23);
+    expect(text).toContain(
+      'These figures are partial: they rest on 3 of the 31 values the period should have.',
+    );
+    const next = await get({ ...december, limit: 2, offset: 2 });
+    expect(next.data.elements).toEqual(data.elements);
+  });
+
+  it('have no summary without a value to sum up', async () => {
+    serve();
+    const { data } = await get({ ...MAXIMUM, end: '2026-12-22', start: '2026-12-21' });
+    expect(data.rows).toHaveLength(1);
+    expect(data.elements[0]).not.toHaveProperty('summary');
   });
 
   it('are asked for once each, and without a date', async () => {
@@ -1168,6 +1235,261 @@ describe('hours of long periods', () => {
   });
 });
 
+describe('hourly gusts and vapour pressure from archive files', () => {
+  const FX_LIST: readonly ArchiveStationRow[] = [
+    ['01443', '19900701', '20261223', 'Freiburg', 'Baden-Württemberg', 'Frei'],
+    ['00757', '19950101', '20261223', 'Buchenbach', 'Baden-Württemberg', 'Frei'],
+    ['00706', '19900921', '19920602', 'Eschbach', 'Baden-Württemberg', 'Frei'],
+  ];
+  const TF_LIST: readonly ArchiveStationRow[] = [
+    ['01443', '19750701', '20261223', 'Freiburg', 'Baden-Württemberg', 'Frei'],
+    ['07325', '20110901', '20151231', 'Schneefernerhaus', 'Bayern', 'Frei'],
+  ];
+  const serveArchiveIndex = (
+    group: 'FX' | 'TF',
+    rows: readonly ArchiveStationRow[],
+    pastIds: readonly string[],
+    recentIds: readonly string[],
+  ) => {
+    dwd.answer(stationDescriptionFile(group), stationDescriptionAnswer(rows));
+    dwd.answer(
+      pastFolder(group),
+      pastListing(
+        group,
+        pastIds.map((id) => pastFileName(group, id, '19900701')),
+      ),
+    );
+    dwd.answer(
+      recentFolder(group),
+      recentListing(
+        group,
+        recentIds.map((id) => recentFileName(group, id)),
+      ),
+    );
+  };
+
+  it('serve short hourly wind_gust_max via akt.zip only with an accurate notice (never >366 days) and round-trip text', async () => {
+    serve();
+    serveArchiveIndex('FX', FX_LIST, ['01443'], ['01443', '00757']);
+    dwd.answer(
+      recentFile('FX', '1443'),
+      zipAnswer(
+        hourlyArchive({
+          clock: [{ column: 'FX_911', from: '19900701', info: 'in UTC' }],
+          group: 'FX',
+          rows: [
+            ['2025062200', 3, 4.4],
+            ['2026122321', 1, -999],
+            ['2026122322', 1, 10.0],
+            ['2026122323', 3, 11.7],
+          ],
+          station: '1443',
+        }),
+      ),
+    );
+    const result = await get({
+      elements: ['FX_911'],
+      end: '2026-12-23T23:00Z',
+      interval: 'hour',
+      place: 'Freiburg im Breisgau',
+      quality: 'all',
+      start: '2026-12-23T21:00Z',
+    });
+    const { data, text, trailer } = result;
+    expect(data.station.id).toBe('cdc:1443');
+    expect(data.elements[0]).toMatchObject({
+      coverage: { expected: 3, gap_count: 1, present: 2 },
+      element: 'wind_gust_max',
+      source: 'files',
+      status: 'has_gaps',
+      summary: { highest: { time: '2026-12-23T23:00:00Z', value: 42.1 }, values_used: 2 },
+      unit: 'km/h',
+    });
+    expect(data.rows).toEqual([
+      {
+        quality: { wind_gust_max: { level: 1, level_text: 'formal check only' } },
+        time: '2026-12-23T22:00:00Z',
+        values: { wind_gust_max: 36 },
+      },
+      {
+        quality: {
+          wind_gust_max: { level: 3, level_text: 'automatic check and correction' },
+        },
+        time: '2026-12-23T23:00:00Z',
+        values: { wind_gust_max: 42.1 },
+      },
+    ]);
+    expect(data.notice).toBe(
+      'Hourly values of wind_gust_max come from archive files, which have no quality flags, so doubtful values are not marked.',
+    );
+    expect(data.notice).not.toContain('366');
+    // No WFS measurement or inventory query, and no hist.zip download.
+    expect(asked().filter((what) => what.startsWith('PT1H') || what.includes('series'))).toEqual(
+      [],
+    );
+    expect(dwd.sent.map(({ url }) => url.pathname).filter((p) => p.endsWith('_hist.zip'))).toEqual(
+      [],
+    );
+    const [quote] = readMarkdown([/^>.*$/m.exec(trailer)?.[0] ?? ''])[0] ?? [];
+    expect(readBack(readMarkdown([text])[0] ?? [], quote, trailer)).toEqual(asText(data));
+  });
+
+  it('skips -99.9 rows in hourly vapor_pressure over a historical window and reports not_measured with source files', async () => {
+    serve({
+      sites: [
+        ...STATIONS,
+        ['7325', 'Schneefernerhaus', '2011-09-01', '2015-12-31', '10.9794', '47.4165', '2650'],
+      ],
+    });
+    serveArchiveIndex('TF', TF_LIST, ['01443'], ['01443']);
+    dwd.answer(
+      recentFile('TF', '1443'),
+      zipAnswer(
+        hourlyArchive({
+          clock: [{ column: 'VP_STD', from: '19750701', info: 'in UTC' }],
+          group: 'TF',
+          rows: [['2026122323', 3, 5.1, 7.3, 2.7, 1003.6, 4.0, 80.7, 1.0]],
+          station: '1443',
+        }),
+      ),
+    );
+    dwd.answer(
+      `${pastFolder('TF')}${pastFileName('TF', '1443', '19900701')}`,
+      zipAnswer(
+        hourlyArchive({
+          clock: [{ column: 'VP_STD', from: '19750701', info: 'in UTC' }],
+          group: 'TF',
+          rows: [
+            ['1977092721', 3, 5.1, 6.6, 2.7, 1003.6, 4.0, 80.7, 1.0],
+            ['1977092722', 3, -99.9, -99.9, 2.7, 1003.6, 4.0, -99.9, 1.0],
+            ['1977092723', 3, 5.2, 6.8, 2.8, 1003.7, 4.1, 81.0, 1.1],
+          ],
+          station: '1443',
+        }),
+      ),
+    );
+    const hist = await get({
+      elements: ['VP_STD'],
+      end: '1977-09-27T23:00Z',
+      interval: 'hour',
+      start: '1977-09-27T21:00Z',
+      station_id: 'cdc:1443',
+    });
+    expect(hist.data.elements[0]).toMatchObject({
+      coverage: { expected: 3, gap_count: 1, present: 2 },
+      element: 'vapor_pressure',
+      source: 'files',
+      status: 'has_gaps',
+      summary: { highest: { value: 6.8 }, lowest: { value: 6.6 }, values_used: 2 },
+      unit: 'hPa',
+    });
+    expect(hist.data.rows).toEqual([
+      { time: '1977-09-27T21:00:00Z', values: { vapor_pressure: 6.6 } },
+      { time: '1977-09-27T23:00:00Z', values: { vapor_pressure: 6.8 } },
+    ]);
+
+    // Schneefernerhaus (Frei without zip) is excluded from TF inventory -> not_measured, source: files, nearest_station_with_element.
+    const missing = await get({
+      elements: ['vapor_pressure'],
+      end: '2026-12-23T23:00Z',
+      interval: 'hour',
+      start: '2026-12-23T21:00Z',
+      station_id: 'cdc:7325',
+    });
+    expect(missing.data.elements[0]).toMatchObject({
+      element: 'vapor_pressure',
+      nearest_station_with_element: { id: 'cdc:1443', name: 'Freiburg' },
+      source: 'files',
+      status: 'not_measured',
+    });
+    expect(missing.data.notice).not.toContain('archive files');
+  });
+
+  it('handles mixed WFS + archive-only hourly call over a short period with accurate per-element sources', async () => {
+    serve({
+      values: {
+        PT1H_T2M: [at('2026-12-23T22:00:00', 5.2), at('2026-12-23T23:00:00', 4.9)],
+      },
+    });
+    serveArchiveIndex('FX', FX_LIST, ['01443'], ['01443', '00757']);
+    dwd.answer(
+      recentFile('FX', '1443'),
+      zipAnswer(
+        hourlyArchive({
+          clock: [{ column: 'FX_911', from: '19900701', info: 'in UTC' }],
+          group: 'FX',
+          rows: [
+            ['2026122322', 3, 10.0],
+            ['2026122323', 3, 11.7],
+          ],
+          station: '1443',
+        }),
+      ),
+    );
+    const { data } = await get({
+      elements: ['temperature', 'wind_gust_max'],
+      end: '2026-12-23T23:00Z',
+      interval: 'hour',
+      start: '2026-12-23T22:00Z',
+      station_id: 'cdc:1443',
+    });
+    expect(
+      data.elements.map(({ element, source }: Record<string, string>) => [element, source]),
+    ).toEqual([
+      ['temperature', 'wfs'],
+      ['wind_gust_max', 'files'],
+    ]);
+    expect(data.rows).toEqual([
+      { time: '2026-12-23T22:00:00Z', values: { temperature: 5.2, wind_gust_max: 36 } },
+      { time: '2026-12-23T23:00:00Z', values: { temperature: 4.9, wind_gust_max: 42.1 } },
+    ]);
+    expect(data.notice).toBe(
+      'Hourly values of wind_gust_max come from archive files, which have no quality flags, so doubtful values are not marked.',
+    );
+  });
+
+  it('names both archive-only elements in the notice when requested together over a short window', async () => {
+    serve();
+    serveArchiveIndex('FX', FX_LIST, ['01443'], ['01443', '00757']);
+    serveArchiveIndex('TF', TF_LIST, ['01443'], ['01443']);
+    dwd.answer(
+      recentFile('FX', '1443'),
+      zipAnswer(
+        hourlyArchive({
+          clock: [{ column: 'FX_911', from: '19900701', info: 'in UTC' }],
+          group: 'FX',
+          rows: [['2026122323', 3, 10.0]],
+          station: '1443',
+        }),
+      ),
+    );
+    dwd.answer(
+      recentFile('TF', '1443'),
+      zipAnswer(
+        hourlyArchive({
+          clock: [{ column: 'VP_STD', from: '19750701', info: 'in UTC' }],
+          group: 'TF',
+          rows: [['2026122323', 3, 5.1, 7.3, 2.7, 1003.6, 4.0, 80.7, 1.0]],
+          station: '1443',
+        }),
+      ),
+    );
+    const { data } = await get({
+      elements: ['wind_gust_max', 'vapor_pressure'],
+      end: '2026-12-23T23:00Z',
+      interval: 'hour',
+      start: '2026-12-23T23:00Z',
+      station_id: 'cdc:1443',
+    });
+    expect(data.rows).toEqual([
+      { time: '2026-12-23T23:00:00Z', values: { vapor_pressure: 7.3, wind_gust_max: 36 } },
+    ]);
+    expect(data.notice).toBe(
+      'Hourly values of wind_gust_max and vapor_pressure come from archive files, which have no quality flags, so doubtful values are not marked.',
+    );
+  });
+});
+
 describe('hours of sunshine', () => {
   it('are hours, with the nights left out and the last day in true solar time named', async () => {
     serve({
@@ -1284,6 +1606,27 @@ describe('what else a result says of the period', () => {
     expect(data.resolved).toMatchObject({ kind: 'municipality', name: 'Freiburg im Breisgau' });
     expect(data.station).toMatchObject({ distance_km: 3.4, id: 'cdc:1443' });
     expect(data.station.chosen_because).toContain('2026-12-01 to 2026-12-23');
+  });
+
+  it.each([
+    ['without dates', {}],
+    ['with a start', { start: '2026-12-01' }],
+  ])('the nearest station with the values, however short its record, %s', async (_, dates) => {
+    serve({
+      series: [...RECORDS, ['99', 'P1D_T2M_X', '2019-01-01T00:00:00', NEWEST_DAY]],
+      sites: [
+        ...STATIONS,
+        ['99', 'Freiburg-Wiehre', '2019-01-01', '2026-12-31', '7.85', '47.99', '280'],
+      ],
+      values: { P1D_T2M_X: daily('2026-10-01', '2026-12-23', { code: '99' }) },
+    });
+    const { data } = await get({
+      elements: ['temperature_max'],
+      place: 'Freiburg im Breisgau',
+      ...dates,
+    });
+    expect(data.station.id).toBe('cdc:99');
+    expect(data.station.alternatives[0].id).toBe('cdc:1443');
   });
 });
 
@@ -1656,17 +1999,20 @@ function readBack(blocks: readonly ReadBlock[], quote: ReadBlock | undefined, tr
   const elements: Fields[] = [];
   const result: Fields = { attribution: [], elements, relocations: [], rows: [] };
   let heading = '';
+  let isCalledPartial = false;
   let label = '';
   const current = (): Fields => elements.at(-1) ?? {};
   for (const block of blocks) {
     if (block.kind === 'heading') {
       heading = block.text;
       label = '';
+      isCalledPartial = false;
       const [, element] = /^Element (.*)$/.exec(heading) ?? [];
       if (element) elements.push({ element });
       if (heading === 'Station') result.station = { alternatives: [] };
     } else if (block.kind === 'paragraph') {
       label = block.label ?? '';
+      isCalledPartial = block.text.startsWith('These figures are partial: ');
       if (label === 'Next offset') result.next_offset = block.text;
       if (block.text === 'DWD gives no definition for this period.') current().day_definitions = [];
     } else if (block.kind === 'list') {
@@ -1714,6 +2060,32 @@ function readBack(blocks: readonly ReadBlock[], quote: ReadBlock | undefined, tr
             }),
           );
         }
+      } else if (heading.startsWith('Summary of ')) {
+        const { element, unit } = current();
+        expect(heading).toBe(`Summary of ${element} over the whole period`);
+        const { highest, highest_at, lowest, lowest_at, mean, total, ...counts } = facts(
+          block.items,
+          {
+            'Doubtful values left out': 'values_doubtful',
+            Highest: 'highest',
+            'Highest at': 'highest_at',
+            Lowest: 'lowest',
+            'Lowest at': 'lowest_at',
+            Mean: 'mean',
+            Total: 'total',
+            'Values a complete period has': 'values_expected',
+            'Values used': 'values_used',
+          },
+        );
+        // Who reads the text alone is told in words that a sum is not the whole one.
+        expect(isCalledPartial).toBe(Number(counts.values_used) < Number(counts.values_expected));
+        current().summary = {
+          ...counts,
+          ...(total !== undefined && { total: withoutUnit(total, unit) }),
+          highest: { time: highest_at, value: withoutUnit(highest, unit) },
+          lowest: { time: lowest_at, value: withoutUnit(lowest, unit) },
+          mean: withoutUnit(mean, unit),
+        };
       } else if (heading.startsWith('Coverage of ')) {
         expect(heading).toBe(`Coverage of ${current().element}`);
         current().coverage = {
@@ -1731,7 +2103,9 @@ function readBack(blocks: readonly ReadBlock[], quote: ReadBlock | undefined, tr
       }
     } else if (block.kind === 'table') {
       if (heading === 'Station') result.station.alternatives = table(block, STATION);
-      else if (heading.startsWith('Coverage of ')) {
+      else if (heading.startsWith('Summary of ')) {
+        current().summary.day_counts = table(block, { 'Days counted': 'measure', Number: 'days' });
+      } else if (heading.startsWith('Coverage of ')) {
         current().coverage.gaps = table(block, {
           'Gap from': 'from',
           'Gap to': 'to',
@@ -1893,5 +2267,126 @@ describe('the text of a result', () => {
       { elements: [{ rows_outside_record: 1 }] },
       { elements_not_read: ['precipitation'] },
     ]);
+  });
+});
+
+describe('passed-over ended station notices', () => {
+  const ZUGSPITZE_SITES: readonly SiteRow[] = [
+    ['5792', 'Zugspitze', '1900-07-19', '2026-12-31', '10.9848', '47.4210', '2956'],
+    ['1734', 'Grainau-Eibsee', '1936-01-01', '2026-12-31', '10.9963', '47.4567', '1008'],
+    ['1550', 'Garmisch-Partenkirchen', '1936-01-01', '2026-12-31', '11.0622', '47.4830', '719'],
+  ];
+  const ZUGSPITZE_SERIES: readonly SeriesRow[] = [
+    ['5792', 'P1D_SH', '1901-01-01T07:00:00', '2026-02-01T06:00:00'],
+    ['5792', 'P1D_T2M_X', '1901-01-01T00:00:00', NEWEST_DAY],
+    ['1734', 'P1D_SH', '1936-01-01T07:00:00', '2026-12-23T06:00:00'],
+    ['1550', 'P1D_SH', '1936-01-01T07:00:00', '2026-12-23T06:00:00'],
+    ['1550', 'P1D_T2M_X', '1936-01-01T00:00:00', NEWEST_DAY],
+  ];
+  const KARLSRUHE_SITES: readonly SiteRow[] = [
+    ['2522', 'Karlsruhe', '1876-01-01', '2008-10-31', '8.3652', '49.0382', '112'],
+    ['4177', 'Rheinstetten', '1948-01-01', '2026-12-31', '8.3301', '48.9726', '116'],
+  ];
+
+  function answerZugspitze(): void {
+    dwd.answer(STATION_LIST, stationListAnswer());
+    dwd.answer(MAPS, ...times(4, cellsAnswer({ Gemeinden: ['809180117,Garmisch-Partenkirchen'] })));
+  }
+
+  it('names the ended synoptic station when no dates are sent, for single and multi-element calls', async () => {
+    answerZugspitze();
+    serve({
+      series: ZUGSPITZE_SERIES,
+      sites: ZUGSPITZE_SITES,
+      values: {
+        P1D_SH: [
+          at('2026-12-23T06:00:00', 12, { code: '1734' }),
+          at('2026-12-23T06:00:00', 5, { code: '1550' }),
+        ],
+        P1D_T2M_X: [at('2026-12-23', 4.1, { code: '1550' })],
+      },
+    });
+    const single = await get({ elements: ['snow_depth'], place: 'Zugspitze' });
+    expect(single.data.station.id).toBe('cdc:1734');
+    const expectedNotice =
+      'Zugspitze (cdc:5792) has an ended daily snow_depth record from 1901-01-01 to 2026-02-01; send station_id cdc:5792 to read it.';
+    expect(single.data.notice).toContain(expectedNotice);
+    expect(single.trailer).toContain(expectedNotice);
+
+    const multi = await get({ elements: ['temperature_max', 'snow_depth'], place: 'Zugspitze' });
+    expect(multi.data.station.id).toBe('cdc:1550');
+    expect(multi.data.notice).toContain(expectedNotice);
+    expect(multi.trailer).toContain(expectedNotice);
+  });
+
+  it('omits the passed-over notice when explicit dates are served directly by the ended station', async () => {
+    answerZugspitze();
+    serve({
+      series: ZUGSPITZE_SERIES,
+      sites: ZUGSPITZE_SITES,
+      values: { P1D_SH: [at('2026-01-15T06:00:00', 210, { code: '5792' })] },
+    });
+    const { data } = await get({
+      elements: ['snow_depth'],
+      end: '2026-01-31',
+      place: 'Zugspitze',
+      start: '2026-01-01',
+    });
+    expect(data.station.id).toBe('cdc:5792');
+    expect(data.notice ?? '').not.toContain('has an ended');
+  });
+
+  it('names a passed-over town station for daily WFS and archive-only hourly series alike', async () => {
+    serve({
+      series: [
+        ['2522', 'P1D_T2M_X', '1876-01-01T00:00:00', '2008-10-31T00:00:00'],
+        ['4177', 'P1D_T2M_X', '1948-01-01T00:00:00', NEWEST_DAY],
+      ],
+      sites: KARLSRUHE_SITES,
+      values: { P1D_T2M_X: [at('2026-12-23', 7.2, { code: '4177' })] },
+    });
+    const dailyResult = await get({ elements: ['temperature_max'], place: 'Karlsruhe' });
+    expect(dailyResult.data.station.id).toBe('cdc:4177');
+    expect(dailyResult.data.notice).toContain(
+      'Karlsruhe (cdc:2522) has an ended daily temperature_max record from 1876-01-01 to 2008-10-31; send station_id cdc:2522 to read it.',
+    );
+
+    const rows: ArchiveStationRow[] = [
+      ['2522', '19700101', '20081031', 'Karlsruhe', 'Baden-Württemberg'],
+      ['4177', '20081101', '20261223', 'Rheinstetten', 'Baden-Württemberg'],
+    ];
+    dwd.answer(stationDescriptionFile('FX'), stationDescriptionAnswer(rows));
+    dwd.answer(
+      pastFolder('FX'),
+      pastListing('FX', [pastFileName('FX', '2522'), pastFileName('FX', '4177')]),
+    );
+    dwd.answer(recentFolder('FX'), recentListing('FX', [recentFileName('FX', '4177')]));
+    dwd.answer(
+      recentFile('FX', '4177'),
+      zipAnswer(
+        hourlyArchive({
+          clock: [{ column: 'FX_911', from: '20081101' }],
+          group: 'FX',
+          rows: [
+            ['2026122200', 3, 5.0],
+            ['2026122323', 1, 8.5],
+          ],
+          station: '4177',
+        }),
+      ),
+    );
+    const hourlyResult = await get({
+      elements: ['wind_gust_max'],
+      interval: 'hour',
+      place: 'Karlsruhe',
+    });
+    expect(hourlyResult.data.station.id).toBe('cdc:4177');
+    expect(hourlyResult.data.elements[0]?.source).toBe('files');
+    expect(hourlyResult.data.notice).toContain(
+      'Karlsruhe (cdc:2522) has an ended hourly wind_gust_max record from 1970-01-01T00:00:00Z to 2008-10-31T23:00:00Z; send station_id cdc:2522 to read it.',
+    );
+    expect(hourlyResult.data.notice).toContain(
+      'Hourly values of wind_gust_max come from archive files, which have no quality flags, so doubtful values are not marked.',
+    );
   });
 });

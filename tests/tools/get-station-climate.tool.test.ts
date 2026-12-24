@@ -277,6 +277,7 @@ describe('was 27 June 2026 a heat record for Freiburg?', () => {
       date: '2026-06-27',
       difference_to_top: -0.5,
       of: RANKED,
+      of_in_month: 3,
       rank: 2,
       rank_in_month: 1,
       status: 'ranked',
@@ -407,7 +408,9 @@ it('a month is returned whole, with its difference from the normal', async () =>
       date: '2025-06',
       difference_to_top: -1.11,
       of: 44,
+      of_in_month: 4,
       rank: 2,
+      rank_in_month: 2,
       status: 'ranked',
       value: 21.3,
     },
@@ -594,6 +597,7 @@ describe('one calendar month', () => {
       date: '2026-07-29',
       difference_to_top: -1.7,
       of: 6,
+      of_in_month: 6,
       rank: 4,
       rank_in_month: 4,
       status: 'ranked',
@@ -801,7 +805,14 @@ describe('what a target is', () => {
       const extra =
         expected.status !== 'ranked'
           ? {}
-          : { difference_to_top: 0, ...(period === 'day' && { rank_in_month: 1 }) };
+          : {
+              difference_to_top: 0,
+              // Six sound days of August, and one August.
+              ...(period !== 'year' && {
+                of_in_month: period === 'day' ? 6 : 1,
+                rank_in_month: 1,
+              }),
+            };
       expect(known.data.target).toEqual({ date: target, ...expected, ...extra });
       if (sentence) expect(known.data.notice).toContain(sentence);
       else expect(known.data.notice).not.toMatch(/objected|no values from|newest value is|ended/);
@@ -1337,6 +1348,197 @@ describe('the station', () => {
     });
     expect(error.message).toContain('inventory');
   });
+
+  describe('when the place has an ended long record', () => {
+    const ENDED_SITES: readonly SiteRow[] = [
+      ...STATIONS,
+      ['722', 'Brocken', '1938-01-01', '2026-12-31', '10.6183', '51.7986', '1134.68'],
+      ['1734', 'Grainau-Eibsee', '1970-01-01', '2026-12-31', '10.9963', '47.456', '1008'],
+      ['2522', 'Karlsruhe', '1876-01-01', '2008-10-31', '8.3627', '49.0382', '112'],
+      ['2925', 'Leinefelde', '1956-01-01', '2026-12-31', '10.3125', '51.3932', '356'],
+      ['4177', 'Rheinstetten', '1948-01-01', '2026-12-31', '8.3301', '48.9726', '116'],
+      ['5480', 'Westerland', '1950-01-01', '2010-12-31', '8.3081', '54.9078', '10'],
+      ['3032', 'List auf Sylt', '1937-01-01', '2026-12-31', '8.4126', '55.011', '26'],
+      ['7370', 'Waldmünchen', '2006-12-11', '2026-12-31', '12.6838', '49.391', '498'],
+    ];
+    const ENDED_SERIES: readonly SeriesRow[] = [
+      ...RECORDS,
+      ['5792', 'P1D_SH', '1901-01-01T07:00:00', '2026-02-01T07:00:00'],
+      ['1734', 'P1D_SH', '1970-01-01T07:00:00', '2026-12-23T07:00:00'],
+      ['722', 'P1D_SD', '1938-01-01T00:00:00', '2025-09-16T00:00:00'],
+      ['2925', 'P1D_SD', '1956-01-01T00:00:00', NEWEST_DAY],
+      ['2522', 'P1D_T2M_X', '1876-01-01T00:00:00', '2008-10-31T00:00:00'],
+      ['4177', 'P1D_T2M_X', '1948-01-01T00:00:00', NEWEST_DAY],
+      ['4104', 'P1D_SD', '1947-12-01T00:00:00', '2026-04-22T00:00:00'],
+      ['7370', 'P1D_SD', '2006-12-11T00:00:00', NEWEST_DAY],
+      ['5480', 'P1D_SH', '1950-01-01T07:00:00', '2010-12-31T07:00:00'],
+      ['3032', 'P1D_SH', '1951-01-01T07:00:00', '2026-12-23T07:00:00'],
+      ['5792', 'P1M_SD_S', '1901-01-01T00:00:00', '2025-09-01T00:00:00'],
+      ['1734', 'P1M_SD_S', '1970-01-01T00:00:00', '2026-11-01T00:00:00'],
+      ['5792', 'P1Y_SD_S', '1901-01-01T00:00:00', '2023-01-01T00:00:00'],
+      ['1734', 'P1Y_SD_S', '1970-01-01T00:00:00', '2025-01-01T00:00:00'],
+    ];
+    const ENDED_VALUES: Measurements = {
+      P1D_SD: [
+        at('1969-06-15', 16.6, { code: '722', level: 1 }),
+        at('2025-09-16', 5.2, { code: '722', level: 1 }),
+        at('2026-06-21', 15.8, { code: '7370', level: 1 }),
+        at('2026-12-23', 1.2, { code: '7370', level: 1 }),
+      ],
+      P1D_SH: [
+        at('1944-04-20', 780, { code: '5792', level: 5 }),
+        at('1980-04-26', 650, { code: '5792', level: 5 }),
+        at('2026-02-01', 210, { code: '5792', level: 1 }),
+        at('2026-12-20', 42, { code: '1734', level: 1 }),
+        at('2026-12-23', 38, { code: '1734', level: 1 }),
+        at('1979-02-15', 55, { code: '3032', level: 5 }),
+        at('2026-12-23', 0, { code: '3032', level: 1 }),
+      ],
+      P1D_T2M_X: [
+        ...DAILY_MAXIMA,
+        at('2015-08-07', 40.3, { code: '4177', level: 9 }),
+        at('2026-12-23', 6.4, { code: '4177', level: 1 }),
+      ],
+      P1M_SD_S: [
+        at('2003-08-01', 280, { code: '5792', level: 1 }),
+        at('2025-09-01', 140, { code: '5792', level: 1 }),
+        at('2025-10-01', 120, { code: '1734', level: 1 }),
+        at('2026-11-01', 80, { code: '1734', level: 1 }),
+      ],
+      P1Y_SD_S: [
+        at('2003-01-01', 2100, { code: '5792', level: 1 }),
+        at('2023-01-01', 1800, { code: '5792', level: 1 }),
+        at('2024-01-01', 1750, { code: '1734', level: 1 }),
+        at('2025-01-01', 1760, { code: '1734', level: 1 }),
+      ],
+    };
+    const serveEnded = () => {
+      serve({ series: ENDED_SERIES, sites: ENDED_SITES, values: ENDED_VALUES });
+      dwd.answer(STATION_LIST, ...times(4, () => stationListAnswer()));
+    };
+
+    it('uses the synoptic station itself for Zugspitze snow_depth, with reporting alternatives and end-date notice', async () => {
+      serveEnded();
+      dwd.answer(
+        MAPS,
+        ...times(4, cellsAnswer({ Gemeinden: ['809180117,Gemeinde Garmisch-Partenkirchen'] })),
+      );
+      const { data, text, trailer } = await get({ element: 'snow_depth', place: 'Zugspitze' });
+      expect(data.station).toMatchObject({
+        chosen_because:
+          'This is the station named as the place; its daily snow_depth record ended on 2026-02-01.',
+        id: 'cdc:5792',
+        name: 'Zugspitze',
+      });
+      expect(data.station.alternatives.map(({ id }: Record<string, any>) => id)).toEqual([
+        'cdc:1734',
+      ]);
+      expect(rowsOf(data)[0]).toEqual([1, '1944-04-20', 780]);
+      expect(data).not.toHaveProperty('provisional');
+      expect(askedForToday()).toEqual([]);
+      expect(data.notice).not.toContain(UNCHECKED);
+      expect(data.notice).toContain(
+        'The daily snow_depth record of Zugspitze (cdc:5792) ended on 2026-02-01; dates after that are not covered.',
+      );
+      expect(text).toContain('cdc:5792');
+      expect(text).toContain('780');
+      expect(trailer).toContain('ended on 2026-02-01');
+    });
+
+    it('uses Zugspitze for a target on or before the end date, and keeps Grainau-Eibsee with a notice after it', async () => {
+      serveEnded();
+      dwd.answer(
+        MAPS,
+        ...times(4, cellsAnswer({ Gemeinden: ['809180117,Gemeinde Garmisch-Partenkirchen'] })),
+      );
+      const before = await get({ element: 'snow_depth', place: 'Zugspitze', target: '1980-04-26' });
+      expect(before.data.station.id).toBe('cdc:5792');
+      expect(before.data.target).toMatchObject({
+        date: '1980-04-26',
+        rank: 2,
+        status: 'ranked',
+        value: 650,
+      });
+
+      const after = await get({ element: 'snow_depth', place: 'Zugspitze', target: '2026-12-20' });
+      expect(after.data.station.id).toBe('cdc:1734');
+      expect(after.data.target).toMatchObject({ date: '2026-12-20', status: 'ranked', value: 42 });
+      expect(after.data.notice).toContain(
+        'Zugspitze (cdc:5792) has an ended daily snow_depth record from 1901-01-01 to 2026-02-01; send station_id cdc:5792 to read it.',
+      );
+      expect(after.trailer).toContain('cdc:5792');
+    });
+
+    it('uses Brocken itself for daily sunshine when its own record ended', async () => {
+      serveEnded();
+      dwd.answer(MAPS, ...times(4, cellsAnswer({ Gemeinden: ['815085370,Stadt Wernigerode'] })));
+      const { data } = await get({ element: 'sunshine', place: 'Brocken' });
+      expect(data.station.id).toBe('cdc:722');
+      expect(rowsOf(data)[0]).toEqual([1, '1969-06-15', 16.6]);
+      expect(data.notice).toContain(
+        'The daily sunshine record of Brocken (cdc:722) ended on 2025-09-16; dates after that are not covered.',
+      );
+    });
+
+    it('applies the target boundary across month and year periods too', async () => {
+      serveEnded();
+      dwd.answer(
+        MAPS,
+        ...times(6, cellsAnswer({ Gemeinden: ['809180117,Gemeinde Garmisch-Partenkirchen'] })),
+      );
+      expect(
+        (await get({ element: 'sunshine', period: 'month', place: 'Zugspitze', target: '2025-09' }))
+          .data.station.id,
+      ).toBe('cdc:5792');
+      const afterMonth = await get({
+        element: 'sunshine',
+        period: 'month',
+        place: 'Zugspitze',
+        target: '2025-10',
+      });
+      expect(afterMonth.data.station.id).toBe('cdc:1734');
+      expect(afterMonth.data.notice).toContain('Zugspitze (cdc:5792)');
+
+      expect(
+        (await get({ element: 'sunshine', period: 'year', place: 'Zugspitze', target: '2023' }))
+          .data.station.id,
+      ).toBe('cdc:5792');
+      const afterYear = await get({
+        element: 'sunshine',
+        period: 'year',
+        place: 'Zugspitze',
+        target: '2024',
+      });
+      expect(afterYear.data.station.id).toBe('cdc:1734');
+      expect(afterYear.data.notice).toContain('Zugspitze (cdc:5792)');
+    });
+
+    it('keeps the reporting station for a town and names the nearer ended record in notice', async () => {
+      serveEnded();
+      const karlsruhe = await get({ element: 'temperature_max', place: 'Karlsruhe' });
+      expect(karlsruhe.data.station.id).toBe('cdc:4177');
+      expect(karlsruhe.data.notice).toContain(
+        'Karlsruhe (cdc:2522) has an ended daily temperature_max record from 1876-01-01 to 2008-10-31; send station_id cdc:2522 to read it.',
+      );
+      expect(karlsruhe.trailer).toContain('cdc:2522');
+
+      const regensburg = await get({ element: 'sunshine', place: 'Regensburg' });
+      expect(regensburg.data.station.id).toBe('cdc:7370');
+      expect(regensburg.data.notice).toContain(
+        'Regensburg (cdc:4104) has an ended daily sunshine record from 1947-12-01 to 2026-04-22; send station_id cdc:4104 to read it.',
+      );
+    });
+
+    it('never switches for a climate-station village, and follows the town notice rule instead', async () => {
+      serveEnded();
+      dwd.answer(MAPS, ...times(4, cellsAnswer({ Gemeinden: ['801054168,Gemeinde Sylt'] })));
+      const { data } = await get({ element: 'snow_depth', place: 'Westerland' });
+      expect(data.station.id).toBe('cdc:3032');
+      expect(data.notice).toContain(
+        'Westerland (cdc:5480) has an ended daily snow_depth record from 1950-01-01 to 2010-12-31; send station_id cdc:5480 to read it.',
+      );
+    });
+  });
 });
 
 describe('what people type', () => {
@@ -1834,6 +2036,7 @@ const FACTS: Readonly<Record<string, string>> = {
   'Values expected': 'expected',
   'Values present': 'present',
   'Values ranked': 'of',
+  'Values ranked in that calendar month': 'of_in_month',
   'Would rank': 'would_rank',
 };
 

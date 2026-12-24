@@ -53,7 +53,7 @@ import {
   toStep,
 } from '@/services/climate/time-steps.js';
 import { type Deadline, startDeadline } from '@/services/dwd/deadline.js';
-import { locationMissing, upstreamUnavailable } from '@/services/dwd/dwd-errors.js';
+import { locationOrStationMissing, upstreamUnavailable } from '@/services/dwd/dwd-errors.js';
 import { ifReadable } from '@/services/dwd/if-readable.js';
 import { resolvePoint } from '@/services/places/resolve-location.js';
 import {
@@ -121,7 +121,13 @@ const targetOutput = z
     rank_in_month: z
       .number()
       .optional()
-      .describe('Its rank among the days of the same calendar month. Only for a ranked day.'),
+      .describe(
+        'Its rank among the values of the same calendar month in every year: a July day among all July days, a July among all Julys. Only for a ranked day or month.',
+      ),
+    of_in_month: z
+      .number()
+      .optional()
+      .describe('Number of values ranked in that calendar month. Only with rank_in_month.'),
     difference_to_top: z
       .number()
       .optional()
@@ -315,7 +321,7 @@ export const getStationClimate = tool(NAME, {
       code: JsonRpcErrorCode.ValidationError,
       when: 'No place, coordinates or station was sent.',
       recovery:
-        'Repeat the call with place (a German town or city quarter) or with both latitude and longitude.',
+        'Repeat the call with place (a German town or city quarter), with both latitude and longitude, or with station_id.',
       thrownBy: 'service',
     },
     {
@@ -473,11 +479,21 @@ export const getStationClimate = tool(NAME, {
       }
     }
     const location = readLocation(input);
-    if (!location && station_id === undefined) throw locationMissing();
+    if (!location && station_id === undefined) throw locationOrStationMissing();
 
     const place = location && (await resolvePoint(location, deadline));
     const chosen = await chooseClimateStation(
-      { elements: [element], interval: period, place, stationId: station_id },
+      {
+        allowEndedOwn: true,
+        elements: [element],
+        interval: period,
+        place,
+        stationId: station_id,
+        target:
+          targetStep === undefined
+            ? undefined
+            : datesOfSteps({ from: targetStep, to: targetStep }, period).first,
+      },
       deadline,
     );
     const { station } = chosen.choice;
@@ -660,6 +676,9 @@ export const getStationClimate = tool(NAME, {
             target.rank_in_month === undefined
               ? undefined
               : fact('Rank in its calendar month', target.rank_in_month),
+            target.of_in_month === undefined
+              ? undefined
+              : fact('Values ranked in that calendar month', target.of_in_month),
             fact('Difference to rank 1', target.difference_to_top, unit),
           ]),
         ]),
@@ -834,10 +853,12 @@ function findTarget(
   const { order, ranked } = ranking;
   const rank = rankOf(ranking, value);
   const top = ranked[0]?.value ?? value;
-  const inMonth = () =>
-    month === undefined
+  const isWithinYear = interval !== 'year';
+  /** Without it, a month would only be ranked among those of all seasons. */
+  const inMonth =
+    isWithinYear && month === undefined
       ? rankInMonth(record, { month: monthOf(step, interval), order, value })
-      : rank;
+      : { of: ranked.length, rank };
   return {
     notices: [],
     step,
@@ -847,7 +868,7 @@ function findTarget(
       value,
       rank,
       of: ranked.length,
-      ...(interval === 'day' && { rank_in_month: inMonth() }),
+      ...(isWithinYear && { rank_in_month: inMonth.rank, of_in_month: inMonth.of }),
       difference_to_top: Number((value - top).toFixed(2)),
     },
   };

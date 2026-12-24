@@ -145,16 +145,22 @@ function* valuesOf(record: SeriesRecord, month?: number): Generator<RecordValue>
   }
 }
 
-/** The rank a value has among those of one calendar month: one more than the number of better values. */
+/**
+ * The rank a value has among those of one calendar month, one more than the number of better values, and how many values
+ * are ranked there.
+ */
 export function rankInMonth(
   record: SeriesRecord,
   { month, order, value }: { month: number; order: RankOrder; value: number },
-): number {
+): { of: number; rank: number } {
+  let of = 0;
   let rank = 1;
   for (const other of valuesOf(record, month)) {
-    if (!isObjectedTo(other) && ranksAbove[order](other.value, value)) rank++;
+    if (isObjectedTo(other)) continue;
+    of++;
+    if (ranksAbove[order](other.value, value)) rank++;
   }
-  return rank;
+  return { of, rank };
 }
 
 /** The calendar month of a day or month, 1 to 12. */

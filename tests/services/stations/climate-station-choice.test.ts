@@ -249,3 +249,133 @@ it('fails when the caller cancels, though the element of a requested station may
   expect(call.error).toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
   expect(dwd.sent[2]?.request.signal.aborted).toBe(true);
 });
+
+describe('ended stations of the place asked for', () => {
+  const ZUGSPITZE_PLACE = {
+    point: { latitude: 47.421037, longitude: 10.984761 },
+    resolved: { kind: 'station' as const, name: 'Zugspitze' },
+    stationId: 'cdc:5792',
+  };
+  const KARLSRUHE_PLACE = {
+    lowestGroundM: 100,
+    point: { latitude: 49.0069, longitude: 8.4037 },
+    resolved: { kind: 'municipality' as const, name: 'Karlsruhe' },
+  };
+  const EXTRA_SITES = [
+    ['1734', 'Grainau-Eibsee', '1970-01-01', '2026-12-31', '10.9963', '47.456', '1008'],
+    ['2522', 'Karlsruhe', '1876-01-01', '2008-10-31', '8.3627', '49.0382', '112'],
+    ['4177', 'Rheinstetten', '1948-01-01', '2026-12-31', '8.3301', '48.9726', '116'],
+    ['5792', 'Zugspitze', '2007-10-17', '2026-12-31', '10.9848', '47.421', '2956'],
+    ['1550', 'Garmisch-Partenkirchen', '1967-12-28', '2026-12-31', '11.0621', '47.483', '719.25'],
+  ] as const;
+  const EXTRA_SERIES = [
+    ['5792', 'P1D_SH', '1901-01-01T07:00:00', '2026-02-01T07:00:00'],
+    ['5792', 'P1D_T2M_X', '1900-08-01T00:00:00', '2026-12-23T00:00:00'],
+    ['1734', 'P1D_SH', '1970-01-01T07:00:00', '2026-12-23T07:00:00'],
+    ['1550', 'P1D_SH', '1936-01-01T07:00:00', '2026-12-23T07:00:00'],
+    ['1550', 'P1D_T2M_X', '1936-01-01T00:00:00', '2026-12-23T00:00:00'],
+    ['2522', 'P1D_T2M_X', '1876-01-01T00:00:00', '2008-10-31T00:00:00'],
+    ['4177', 'P1D_T2M_X', '1948-01-01T00:00:00', '2026-12-23T00:00:00'],
+  ] as const;
+
+  it('switches only when allowEndedOwn is true, and costs zero extra upstream requests', async () => {
+    answer(3, { series: EXTRA_SERIES, sites: EXTRA_SITES });
+    const switched = await blockFor({
+      allowEndedOwn: true,
+      elements: ['snow_depth'],
+      interval: 'day',
+      place: ZUGSPITZE_PLACE,
+    });
+    expect(switched.id).toBe('cdc:5792');
+    expect(switched.chosen_because).toBe(
+      'This is the station named as the place; its daily snow_depth record ended on 2026-02-01.',
+    );
+    expect(switched.alternatives.map(({ id }) => id)).toEqual(['cdc:1734', 'cdc:1550']);
+    expect(switched.notices).toEqual([
+      'The daily snow_depth record of Zugspitze (cdc:5792) ended on 2026-02-01; dates after that are not covered.',
+    ]);
+    // Exactly 3 requests: sites, snow_depth inventory, and state outlines (zero extra).
+    expect(dwd.sent).toHaveLength(3);
+  });
+
+  it('switches before throwing no_station_nearby when no reporting station is within 100 km', async () => {
+    answer(3, {
+      series: [['5792', 'P1D_SH', '1901-01-01T07:00:00', '2026-02-01T07:00:00']],
+      sites: [['5792', 'Zugspitze', '2007-10-17', '2026-12-31', '10.9848', '47.421', '2956']],
+    });
+    const isolated = await blockFor({
+      allowEndedOwn: true,
+      elements: ['snow_depth'],
+      interval: 'day',
+      place: ZUGSPITZE_PLACE,
+    });
+    expect(isolated.id).toBe('cdc:5792');
+    expect(isolated.alternatives).toEqual([]);
+    expect(isolated.notices).toEqual([
+      'The daily snow_depth record of Zugspitze (cdc:5792) ended on 2026-02-01; dates after that are not covered.',
+    ]);
+  });
+
+  it('defaults allowEndedOwn off (for dwd_get_observations), emitting notice-only for single and multi-element calls', async () => {
+    answer(4, { series: EXTRA_SERIES, sites: EXTRA_SITES });
+    const single = await blockFor({
+      elements: ['snow_depth'],
+      interval: 'day',
+      period: { from: '2026-11-24', to: '2026-12-24' },
+      place: ZUGSPITZE_PLACE,
+    });
+    expect(single.id).toBe('cdc:1734');
+    expect(single.notices).toEqual([
+      'Zugspitze (cdc:5792) has an ended daily snow_depth record from 1901-01-01 to 2026-02-01; send station_id cdc:5792 to read it.',
+    ]);
+
+    const multi = await blockFor({
+      elements: ['temperature_max', 'snow_depth'],
+      interval: 'day',
+      period: { from: '2026-11-24', to: '2026-12-24' },
+      place: ZUGSPITZE_PLACE,
+    });
+    expect(multi.id).toBe('cdc:1550');
+    expect(multi.notices).toEqual([
+      'Zugspitze (cdc:5792) has an ended daily snow_depth record from 1901-01-01 to 2026-02-01; send station_id cdc:5792 to read it.',
+    ]);
+
+    // When an explicit period selects Zugspitze itself, no passed-over notice is emitted.
+    const covered = await blockFor({
+      elements: ['snow_depth'],
+      interval: 'day',
+      period: { from: '2026-01-01', to: '2026-01-31' },
+      place: ZUGSPITZE_PLACE,
+    });
+    expect(covered.id).toBe('cdc:5792');
+    expect(covered.notices).toEqual([]);
+  });
+
+  it('emits no ended-station notice when station_id was explicitly requested, even beside a place', async () => {
+    answer(3, { series: EXTRA_SERIES, sites: EXTRA_SITES });
+    const requested = await blockFor({
+      allowEndedOwn: true,
+      elements: ['temperature_max'],
+      interval: 'day',
+      place: KARLSRUHE_PLACE,
+      stationId: 'cdc:4177',
+    });
+    expect(requested.id).toBe('cdc:4177');
+    expect(requested.chosen_because).toBe('This station was requested.');
+    expect(requested.notices).toEqual([]);
+  });
+
+  it('names the nearer ended record for a town without switching', async () => {
+    answer(3, { series: EXTRA_SERIES, sites: EXTRA_SITES });
+    const block = await blockFor({
+      allowEndedOwn: true,
+      elements: ['temperature_max'],
+      interval: 'day',
+      place: KARLSRUHE_PLACE,
+    });
+    expect(block.id).toBe('cdc:4177');
+    expect(block.notices).toEqual([
+      'Karlsruhe (cdc:2522) has an ended daily temperature_max record from 1876-01-01 to 2008-10-31; send station_id cdc:2522 to read it.',
+    ]);
+  });
+});

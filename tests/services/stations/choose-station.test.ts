@@ -7,14 +7,17 @@
 
 import { describe, expect, it } from 'vitest';
 import type { ClimateInterval, ElementName } from '@/services/climate/elements.js';
+import { distanceKm } from '@/services/places/geo-point.js';
 import {
   type Candidate,
   type ChoicePlace,
   type ChoiceRules,
   type ClimateNeed,
+  chooseEndedOwnStation,
   chooseStation,
   climateStationRules,
   FORECAST_POINT_RULES,
+  findPassedOverEndedStation,
   forecastTownRules,
   keepRequested,
   REPORT_POINT_RULES,
@@ -226,12 +229,14 @@ const climateRules = (
     element = 'temperature',
     interval = 'day',
     period,
+    target,
   }: {
     also?: Spans;
     closureOf?: ClimateNeed['closureOf'];
     element?: ElementName;
     interval?: ClimateInterval;
     period?: readonly [from: string, to: string];
+    target?: string;
   } = {},
 ): ChoiceRules =>
   climateStationRules({
@@ -243,9 +248,42 @@ const climateRules = (
       ...(also ? [['precipitation', inventoryOf(also)] as const] : []),
     ]),
     ...(period && { period: { from: period[0], to: period[1] } }),
+    target,
   });
 
 describe('a climate station for a record or a rank', () => {
+  describe('of a date', () => {
+    const stations = [at('Near', 4), at('Old', 9), at('Oldest', 12)];
+    const spans: Spans = {
+      Near: ['1990-01-01', TODAY],
+      Old: ['1950-01-01', TODAY],
+      Oldest: ['1900-01-01', TODAY],
+    };
+
+    it('is the nearest long record that goes back to it', () => {
+      const rules = climateRules(spans, { target: '1983-07-27' });
+      expect(choose(TOWN, stations, rules)).toMatchObject({
+        because:
+          'Nearest station that still reports daily temperature and has at least 30 years of it, back to 1983-07-27 or earlier, 9 km away.',
+        id: 'Old',
+      });
+      const recent = climateRules(spans, { target: '2003-08-13' });
+      expect(choose(TOWN, stations, recent)?.id).toBe('Near');
+    });
+
+    it('is not one that was closed on it', () => {
+      const closureOf: ClimateNeed['closureOf'] = (id, date) =>
+        id === 'Old' && date === '1983-07-27' ? { from: date, to: date } : undefined;
+      const rules = climateRules(spans, { closureOf, target: '1983-07-27' });
+      expect(choose(TOWN, stations, rules)?.id).toBe('Oldest');
+    });
+
+    it('is the nearest long record when none goes back to it', () => {
+      const rules = climateRules(spans, { target: '1881-01-01' });
+      expect(choose(TOWN, stations, rules)?.id).toBe('Near');
+    });
+  });
+
   it('is the nearest that still reports and has 30 years', () => {
     const stations = [at('Closed', 1), at('Short', 2), at('Other', 3), at('Long', 4)];
     const rules = climateRules({ Closed: ['1900-01-01', '2005-12-31'], Long: LONG, Short: SHORT });
@@ -613,4 +651,307 @@ describe('a requested station', () => {
 
 it('rounds kilometres to one decimal', () => {
   expect([0, 0.04, 0.05, 3.849, 41, 99.96].map(roundKm)).toEqual([0, 0, 0.1, 3.8, 41, 100]);
+});
+
+describe('an ended long record of the synoptic station named as the place', () => {
+  const ZUGSPITZE = real('cdc:5792', 'Zugspitze', 47.421, 10.9848, 2956);
+  const EIBSEE = real('cdc:1734', 'Grainau-Eibsee', 47.456, 10.9963, 1008);
+  const SYNOPTIC_PLACE: ChoicePlace = {
+    point: ZUGSPITZE.point,
+    resolved: { kind: 'station', name: 'Zugspitze' },
+    stationId: 'cdc:5792',
+  };
+  const stationMap = (...list: readonly Candidate[]) => new Map(list.map((s) => [s.id, s]));
+
+  const runSwitch = (
+    place: ChoicePlace,
+    candidates: readonly Candidate[],
+    spans: Spans,
+    opts: { element?: ElementName; interval?: ClimateInterval; target?: string } = {},
+  ) => {
+    const { element = 'snow_depth', interval = 'day', target } = opts;
+    const need: ClimateNeed = {
+      closureOf: () => undefined,
+      elements: [element],
+      interval,
+      inventories: new Map([[element, inventoryOf(spans)]]),
+      target,
+    };
+    const rules = climateStationRules(need);
+    return chooseEndedOwnStation(place, stationMap(...candidates), need, rules);
+  };
+
+  it('switches when the record is at least 30 years, ended, and has no target or a target on or before lastDay', () => {
+    const spans: Spans = {
+      'cdc:1734': ['1970-01-01', TODAY],
+      'cdc:5792': ['1901-01-01', '2026-02-01'],
+    };
+    const noTarget = runSwitch(SYNOPTIC_PLACE, [ZUGSPITZE, EIBSEE], spans);
+    expect(noTarget?.choice.station.id).toBe('cdc:5792');
+    expect(noTarget?.choice.because).toBe(
+      'This is the station named as the place; its daily snow_depth record ended on 2026-02-01.',
+    );
+    expect(noTarget?.choice.alternatives.map(({ station }) => station.id)).toEqual(['cdc:1734']);
+    expect(noTarget?.span).toEqual({ first: '1901-01-01', last: '2026-02-01' });
+
+    expect(
+      runSwitch(SYNOPTIC_PLACE, [ZUGSPITZE, EIBSEE], spans, { target: '2026-02-01' })?.choice
+        .station.id,
+    ).toBe('cdc:5792');
+    expect(
+      runSwitch(SYNOPTIC_PLACE, [ZUGSPITZE, EIBSEE], spans, { target: '2026-02-02' }),
+    ).toBeUndefined();
+  });
+
+  it('switches even when no reporting station exists within 100 km, with empty alternatives', () => {
+    const spans: Spans = { 'cdc:5792': ['1901-01-01', '2026-02-01'] };
+    const result = runSwitch(SYNOPTIC_PLACE, [ZUGSPITZE], spans);
+    expect(result?.choice.station.id).toBe('cdc:5792');
+    expect(result?.choice.alternatives).toEqual([]);
+  });
+
+  it.each([
+    ['a town (no stationId)', { lowestGroundM: 700, name: 'Zugspitze', point: ZUGSPITZE.point }],
+    [
+      'a village (no stationId)',
+      {
+        lowestGroundM: 2956,
+        resolved: { kind: 'station', name: 'Zugspitze' },
+        point: ZUGSPITZE.point,
+      },
+    ],
+    [
+      'a synoptic station absent from the climate station map',
+      { ...SYNOPTIC_PLACE, stationId: 'cdc:99999' },
+    ],
+  ] as const)('never switches for %s', (_, place) => {
+    const spans: Spans = {
+      'cdc:1734': ['1970-01-01', TODAY],
+      'cdc:5792': ['1901-01-01', '2026-02-01'],
+    };
+    expect(runSwitch(place, [ZUGSPITZE, EIBSEE], spans)).toBeUndefined();
+  });
+
+  it('does not switch when the own record is under 30 years, still reporting, or absent', () => {
+    expect(
+      runSwitch(SYNOPTIC_PLACE, [ZUGSPITZE, EIBSEE], {
+        'cdc:1734': ['1970-01-01', TODAY],
+        'cdc:5792': ['2000-01-01', '2026-02-01'],
+      }),
+    ).toBeUndefined();
+    expect(
+      runSwitch(SYNOPTIC_PLACE, [ZUGSPITZE, EIBSEE], {
+        'cdc:1734': ['1970-01-01', TODAY],
+        'cdc:5792': ['1901-01-01', TODAY],
+      }),
+    ).toBeUndefined();
+    expect(
+      runSwitch(SYNOPTIC_PLACE, [ZUGSPITZE, EIBSEE], {
+        'cdc:1734': ['1970-01-01', TODAY],
+      }),
+    ).toBeUndefined();
+  });
+
+  it('compares target against lastDay for month and year intervals', () => {
+    const monthSpans: Spans = {
+      'cdc:1734': ['1970-01', '2026-11'],
+      'cdc:5792': ['1901-01', '2025-09'],
+    };
+    expect(
+      runSwitch(SYNOPTIC_PLACE, [ZUGSPITZE, EIBSEE], monthSpans, {
+        element: 'sunshine',
+        interval: 'month',
+        target: '2025-09-01',
+      })?.choice.station.id,
+    ).toBe('cdc:5792');
+    expect(
+      runSwitch(SYNOPTIC_PLACE, [ZUGSPITZE, EIBSEE], monthSpans, {
+        element: 'sunshine',
+        interval: 'month',
+        target: '2025-10-01',
+      }),
+    ).toBeUndefined();
+
+    const yearSpans: Spans = {
+      'cdc:1734': ['1970', '2025'],
+      'cdc:5792': ['1901', '2023'],
+    };
+    expect(
+      runSwitch(SYNOPTIC_PLACE, [ZUGSPITZE, EIBSEE], yearSpans, {
+        element: 'sunshine',
+        interval: 'year',
+        target: '2023-01-01',
+      })?.choice.station.id,
+    ).toBe('cdc:5792');
+    expect(
+      runSwitch(SYNOPTIC_PLACE, [ZUGSPITZE, EIBSEE], yearSpans, {
+        element: 'sunshine',
+        interval: 'year',
+        target: '2024-01-01',
+      }),
+    ).toBeUndefined();
+  });
+});
+
+describe('a passed-over ended station to name in notice', () => {
+  const stationMap = (...list: readonly Candidate[]) => new Map(list.map((s) => [s.id, s]));
+
+  it('for a synoptic place checks elements in order and returns the first ended element when unused', () => {
+    const zug = real('cdc:5792', 'Zugspitze', 47.421, 10.9848, 2956);
+    const garmisch = real('cdc:1550', 'Garmisch-Partenkirchen', 47.483, 11.0621, 719);
+    const place: ChoicePlace = { point: zug.point, stationId: 'cdc:5792' };
+    const inventories = new Map<ElementName, Inventory>([
+      ['temperature_max', inventoryOf({ 'cdc:1550': LONG, 'cdc:5792': LONG })],
+      ['snow_depth', inventoryOf({ 'cdc:1550': LONG, 'cdc:5792': ['1901-01-01', '2026-02-01'] })],
+    ]);
+    const stations = stationMap(zug, garmisch);
+
+    expect(
+      findPassedOverEndedStation(place, { distanceKm: 8.9, station: garmisch }, stations, {
+        elements: ['temperature_max', 'snow_depth'],
+        interval: 'day',
+        inventories,
+      }),
+    ).toEqual({
+      element: 'snow_depth',
+      span: { first: '1901-01-01', last: '2026-02-01' },
+      station: zug,
+    });
+
+    expect(
+      findPassedOverEndedStation(place, { distanceKm: 8.9, station: garmisch }, stations, {
+        elements: ['snow_depth', 'temperature_max'],
+        interval: 'day',
+        inventories,
+      }),
+    ).toMatchObject({ element: 'snow_depth', station: zug });
+
+    // No notice when the synoptic station itself was chosen.
+    expect(
+      findPassedOverEndedStation(place, { distanceKm: 0, station: zug }, stations, {
+        elements: ['snow_depth'],
+        interval: 'day',
+        inventories,
+      }),
+    ).toBeUndefined();
+
+    // Fails safely when stationId is absent from the climate stations map.
+    expect(
+      findPassedOverEndedStation(
+        { point: zug.point, stationId: 'cdc:7377' },
+        { distanceKm: 8.9, station: garmisch },
+        stations,
+        { elements: ['snow_depth'], interval: 'day', inventories },
+      ),
+    ).toBeUndefined();
+  });
+
+  it('for a town checks unrounded distance, 5 km proximity, 20 km name cap, height, length and earlier start', () => {
+    const place: ChoicePlace = { lowestGroundM: 100, name: 'Grünow', point: TOWN.point };
+    const chosen = at('Chosen', 45);
+    const endedSpan = ['1930-01-01', '2008-10-31'] as const;
+    const chosenSpan = ['1960-01-01', TODAY] as const;
+
+    const find = (
+      candidates: readonly Candidate[],
+      spans: Spans,
+      overridePlace: ChoicePlace = place,
+      chosenDist = 45,
+    ) => {
+      const need = {
+        elements: ['temperature_max'] as const,
+        interval: 'day' as const,
+        inventories: new Map<ElementName, Inventory>([['temperature_max', inventoryOf(spans)]]),
+      };
+      const fwd = findPassedOverEndedStation(
+        overridePlace,
+        { distanceKm: chosenDist, station: chosen },
+        stationMap(chosen, ...candidates),
+        need,
+      );
+      const rev = findPassedOverEndedStation(
+        overridePlace,
+        { distanceKm: chosenDist, station: chosen },
+        stationMap(...candidates.toReversed(), chosen),
+        need,
+      );
+      expect(rev).toEqual(fwd);
+      return fwd;
+    };
+
+    // Within 5 km regardless of name; beyond 5 km without name match excluded.
+    expect(find([at('Other', 4.999)], { Chosen: chosenSpan, Other: endedSpan })?.station.id).toBe(
+      'Other',
+    );
+    expect(find([at('Other', 5.01)], { Chosen: chosenSpan, Other: endedSpan })).toBeUndefined();
+
+    // Name match works up to 20 km (OWN_STATION_KM), rejected beyond 20 km (Grünow 41.39 km).
+    const sameNameAt = (km: number): Candidate => ({ ...at('Own', km), name: 'Grünow' });
+    expect(find([sameNameAt(19.999)], { Chosen: chosenSpan, Own: endedSpan })?.station.id).toBe(
+      'Own',
+    );
+    expect(find([sameNameAt(20.01)], { Chosen: chosenSpan, Own: endedSpan })).toBeUndefined();
+    expect(find([sameNameAt(41.39)], { Chosen: chosenSpan, Own: endedSpan })).toBeUndefined();
+
+    // Unrounded distance strictly nearer than chosen (Frankfurt am Main: 1.9555 km < 2.0061 km).
+    const frankfurtPlace: ChoicePlace = {
+      lowestGroundM: 90,
+      name: 'Frankfurt am Main',
+      point: TOWN.point,
+    };
+    const atChosen = at('Equal', 2.0061);
+    const exactChosenDist = distanceKm(TOWN.point, atChosen.point);
+    expect(
+      find(
+        [at('Older', 1.9555)],
+        { Chosen: chosenSpan, Older: endedSpan },
+        frankfurtPlace,
+        exactChosenDist,
+      )?.station.id,
+    ).toBe('Older');
+    expect(
+      find([atChosen], { Chosen: chosenSpan, Equal: endedSpan }, frankfurtPlace, exactChosenDist),
+    ).toBeUndefined();
+
+    // Height > 300 m above lowestGroundM excluded (Hohenpeißenberg); bare coordinates ignore height.
+    expect(find([at('Summit', 2, 401)], { Chosen: chosenSpan, Summit: endedSpan })).toBeUndefined();
+    expect(find([at('Slope', 2, 400)], { Chosen: chosenSpan, Slope: endedSpan })?.station.id).toBe(
+      'Slope',
+    );
+    expect(
+      find(
+        [at('Summit', 2, 401)],
+        { Chosen: chosenSpan, Summit: endedSpan },
+        { point: TOWN.point, resolved: { kind: 'point', name: '50, 8' } },
+      )?.station.id,
+    ).toBe('Summit');
+
+    // Must start strictly before chosen (Freiburg cdc:1447 starts 1947 vs cdc:1443 1881).
+    expect(
+      find([at('Later', 2)], {
+        Chosen: ['1881-01-01', TODAY],
+        Later: ['1947-01-01', '1985-06-30'],
+      }),
+    ).toBeUndefined();
+    expect(
+      find([at('Same', 2)], { Chosen: ['1947-01-01', TODAY], Same: ['1947-01-01', '1985-06-30'] }),
+    ).toBeUndefined();
+
+    // Must have >= 30 years and not be reporting.
+    expect(
+      find([at('Short', 2)], { Chosen: chosenSpan, Short: ['1950-01-01', '1979-12-30'] }),
+    ).toBeUndefined();
+    expect(
+      find([at('Active', 2)], { Active: ['1900-01-01', TODAY], Chosen: chosenSpan }),
+    ).toBeUndefined();
+
+    // Nearest qualifying candidate wins.
+    expect(
+      find([at('Farther', 4), at('Nearer', 2)], {
+        Chosen: chosenSpan,
+        Farther: endedSpan,
+        Nearer: endedSpan,
+      })?.station.id,
+    ).toBe('Nearer');
+  });
 });

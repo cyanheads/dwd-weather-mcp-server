@@ -400,7 +400,15 @@ describe('the rank in one calendar month', () => {
     ]);
     const rank = (value: number, order: 'highest' | 'lowest') =>
       rankInMonth(record, { month: 7, order, value });
-    expect([rank(33, 'highest'), rank(30, 'highest'), rank(29, 'highest')]).toEqual([1, 2, 4]);
-    expect([rank(30, 'lowest'), rank(33, 'lowest')]).toEqual([1, 3]);
+    // Three July days are ranked: the one of 2003 is doubtful, and the 40 was in August.
+    expect([rank(33, 'highest'), rank(30, 'highest'), rank(29, 'highest')]).toEqual([
+      { of: 3, rank: 1 },
+      { of: 3, rank: 2 },
+      { of: 3, rank: 4 },
+    ]);
+    expect([rank(30, 'lowest'), rank(33, 'lowest')]).toEqual([
+      { of: 3, rank: 1 },
+      { of: 3, rank: 3 },
+    ]);
   });
 });

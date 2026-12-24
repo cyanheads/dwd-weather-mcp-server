@@ -1104,6 +1104,23 @@ describe('past_time', () => {
     });
   });
 
+  const LATER: CapInput = { ...YESTERDAY, id: 'later', onset: '2026-12-23T18:00:01+01:00' };
+  it.each([
+    [[YESTERDAY, LATER], '1 of the 2 warnings in force for the place begins'],
+    [
+      [YESTERDAY, LATER, { ...LATER, id: 'too' }],
+      '2 of the 3 warnings in force for the place begin',
+    ],
+    [[LATER], 'The warning in force for the place begins'],
+  ])('says how many of the warnings in force begin later: %#', async (warnings, which) => {
+    serveDated(['20261223165500'], warnings);
+    const data = await ask({ past_time: '2026-12-23T18:00', place: FREIBURG });
+    expect(idsOf(data)).toEqual(warnings.map(({ id }) => id));
+    expect(data.notice).toBe(
+      `This is what was in force at 2026-12-23T18:00:00+01:00, not now. ${which} only after 2026-12-23T18:00:00+01:00; onset gives the time.`,
+    );
+  });
+
   it('with nothing in force says one sentence in the past tense, and nothing on what is expected', async () => {
     serveDated(['20261223165500'], []);
     expect(await ask({ past_time: '2026-12-23T18:00', place: FREIBURG })).toMatchObject({

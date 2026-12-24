@@ -40,6 +40,7 @@ import {
 import { TEN_MINUTE_FLAGS_NOTICE } from '@/services/climate/quality.js';
 import { SERIES_SOURCES } from '@/services/climate/read-series.js';
 import { sliceRecord } from '@/services/climate/series-record.js';
+import { summarizeRecord } from '@/services/climate/summarize-record.js';
 import {
   countSteps,
   currentStep,
@@ -52,7 +53,7 @@ import {
   stepText,
 } from '@/services/climate/time-steps.js';
 import { startDeadline } from '@/services/dwd/deadline.js';
-import { locationMissing } from '@/services/dwd/dwd-errors.js';
+import { locationOrStationMissing } from '@/services/dwd/dwd-errors.js';
 import { ifReadable } from '@/services/dwd/if-readable.js';
 import { nextTurn } from '@/services/dwd/turns.js';
 import { resolvePoint } from '@/services/places/resolve-location.js';
@@ -76,7 +77,7 @@ import {
   joinBlocks,
   renderTable,
 } from '../render/markdown.js';
-import { addNotice, noticeTrailer } from '../render/notice.js';
+import { addNotice, listInWords, noticeTrailer } from '../render/notice.js';
 import {
   renderAttribution,
   renderNextOffset,
@@ -118,6 +119,46 @@ const ORDERS = ['oldest_first', 'newest_first'] as const;
 /** `not_checked` stands for a record without its inventory, which alone tells why values are missing. */
 const STATUSES = [...SERIES_STATUSES, 'not_checked'] as const;
 
+const extremeOutput = z.object({
+  value: z.number().describe('The value.'),
+  time: z.string().describe('The first time it was reached, as in rows.'),
+});
+
+const summaryOutput = z
+  .object({
+    values_used: z.number().describe('Number of values behind every figure here.'),
+    values_expected: z
+      .number()
+      .describe(
+        'Number of values the whole period should have. When values_used is lower, the figures are partial: values are missing, doubtful or not published yet, so a total or a count of days can be too low. Of hourly sunshine only the hours that end at 03:00 to 20:00 UTC count.',
+      ),
+    values_doubtful: z
+      .number()
+      .describe('Number of values left out of every figure because DWD objected to them.'),
+    total: z
+      .number()
+      .optional()
+      .describe('Sum of the values. Only for precipitation, sunshine and fresh_snow.'),
+    mean: z.number().describe('Mean of the values.'),
+    highest: extremeOutput.describe('The highest value.'),
+    lowest: extremeOutput.describe('The lowest value.'),
+    day_counts: z
+      .array(
+        z
+          .object({
+            measure: z.string().describe('Which days are counted.'),
+            days: z.number().describe('How many there are.'),
+          })
+          .describe('One count of days.'),
+      )
+      .optional()
+      .describe(
+        'Hot days, frost days, days with rain and the like. Only for interval day of temperature_max, temperature_min and precipitation.',
+      ),
+  })
+  .describe('The values of the whole period in a few figures, in the unit of the element.');
+type Summary = z.infer<typeof summaryOutput>;
+
 const elementResult = z
   .object({
     element: z.enum(ELEMENT_NAMES).describe('Climate element.'),
@@ -141,6 +182,11 @@ const elementResult = z
       .optional()
       .describe(
         'How complete the record is over the period asked for, not over this page. Absent when never measured or not checked.',
+      ),
+    summary: summaryOutput
+      .optional()
+      .describe(
+        'Total, mean, highest and lowest value and counts of days over the whole period, not over this page. Absent when the period has no usable value, and for wind_direction.',
       ),
     rows_outside_record: z
       .number()
@@ -193,7 +239,7 @@ type ObservationRow = z.infer<typeof observationRow>;
 
 export const getObservations = tool(NAME, {
   description:
-    'Get measured values at one DWD station: 10-minute, hourly, daily, monthly or yearly, as far back as the record goes. Give a place or a station_id; the station used is named with the reason. The result reports gaps, station moves and doubtful values, and tells apart a gap, an element the station never measured and data not published yet. Daily data ends yesterday or the day before; interval 10min reaches today. For a long period set stage to true and analyse it with SQL.',
+    'Get measured values at one DWD station: 10-minute, hourly, daily, monthly or yearly, as far back as the record goes. Give a place or a station_id; the station used is named with the reason. For each element the result sums up the whole period, with its total, mean, highest and lowest value and counts such as hot days and days with rain, so neither needs adding up. It reports gaps, station moves and doubtful values, and tells apart a gap, an element the station never measured and data not published yet. Daily data ends yesterday or the day before; interval 10min reaches today. For a long period set stage to true and analyse it with SQL. For several stations side by side use dwd_compare_stations, for records and normals of one station dwd_get_station_climate.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -285,7 +331,7 @@ export const getObservations = tool(NAME, {
       code: JsonRpcErrorCode.ValidationError,
       when: 'No place, coordinates or station was sent.',
       recovery:
-        'Repeat the call with place (a German town or city quarter) or with both latitude and longitude.',
+        'Repeat the call with place (a German town or city quarter), with both latitude and longitude, or with station_id.',
       thrownBy: 'service',
     },
     {
@@ -430,7 +476,7 @@ export const getObservations = tool(NAME, {
     };
     if (asked && range.end) checkLength(asked);
     const location = readLocation(input);
-    if (!location && station_id === undefined) throw locationMissing();
+    if (!location && station_id === undefined) throw locationOrStationMissing();
 
     const place = location && (await resolvePoint(location, deadline));
     const chosen = await chooseClimateStation(
@@ -439,7 +485,12 @@ export const getObservations = tool(NAME, {
         interval,
         place,
         stationId: station_id,
-        ...(asked && { period: toChoicePeriod(range, asked, interval) }),
+        // Without dates too the nearest station with the values counts, however short its record.
+        period: toChoicePeriod(
+          range,
+          asked ?? usualPeriod(currentStep(now, interval), interval),
+          interval,
+        ),
       },
       deadline,
     );
@@ -510,9 +561,7 @@ export const getObservations = tool(NAME, {
       ),
       ...observed.map(({ element }) => meanOfExtremesNotice(element, interval)),
       interval === '10min' ? TEN_MINUTE_FLAGS_NOTICE : undefined,
-      observed.some(({ reading }) => interval === 'hour' && reading.source === 'files')
-        ? 'Hours of a period longer than 366 days come from archive files, which have no quality flags, so doubtful values are not marked.'
-        : undefined,
+      hourlyArchiveNotice(observed, interval),
       solarTimeEnd === undefined ? SOLAR_TIME_UNREAD : undefined,
       solarTimeEnd == null
         ? undefined
@@ -535,7 +584,12 @@ export const getObservations = tool(NAME, {
         end,
         timezone: isClockTime(interval) ? ('UTC' as const) : ('date' as const),
       },
-      elements: observed.map((one) => toElementResult(one, interval)),
+      elements: observed.map((one, index) => {
+        const inPeriod = records[index]?.record;
+        const summary =
+          inPeriod && summarizeRecord(inPeriod, { element: one.element, interval }, period);
+        return toElementResult(one, interval, summary);
+      }),
       rows,
       elements_not_read: [...failed.keys()],
       relocations,
@@ -586,9 +640,14 @@ function toAskedPeriod(
   const to = end
     ? stepsCovered(end, interval).to
     : Math.max(currentStep(now, interval), from ?? -Infinity);
-  const period = { from: from ?? to - DEFAULT_STEPS[interval] + 1, to };
+  const period = from === undefined ? usualPeriod(to, interval) : { from, to };
   if (countSteps(period) === 0 && isClockTime(interval)) throw noValueBetween(interval);
   return period;
+}
+
+/** The period of the usual length that ends with a step. */
+function usualPeriod(to: number, interval: ClimateInterval): StepRange {
+  return { from: to - DEFAULT_STEPS[interval] + 1, to };
 }
 
 /** The dates a station should have values for: those the caller sent, not the UTC dates of the steps. */
@@ -610,13 +669,14 @@ function endAtNewest(
   newest: number,
   interval: ClimateInterval,
 ): StepRange {
-  if (!asked) return { from: newest - DEFAULT_STEPS[interval] + 1, to: newest };
+  if (!asked) return usualPeriod(newest, interval);
   return { from: asked.from, to: Math.max(asked.from, newest) };
 }
 
 function toElementResult(
   { covered, dayDefinitions, element, nearest, reading }: ElementObservation,
   interval: ClimateInterval,
+  summary: Summary | undefined,
 ): ElementResult {
   return {
     element,
@@ -625,6 +685,7 @@ function toElementResult(
     status: covered?.status ?? 'not_checked',
     source: reading.source,
     ...(covered?.coverage && { coverage: covered.coverage }),
+    ...(summary && { summary }),
     ...(reading.outsideRecord !== undefined && { rows_outside_record: reading.outsideRecord }),
     ...(nearest && { nearest_station_with_element: nearest }),
     ...(dayDefinitions && { day_definitions: dayDefinitions }),
@@ -653,6 +714,28 @@ function movedNotice(times: number): string {
   return `The station moved ${times === 1 ? 'once' : `${times} times`} in this period.`;
 }
 
+function hourlyArchiveNotice(
+  observed: readonly ElementObservation[],
+  interval: ClimateInterval,
+): string | undefined {
+  if (interval !== 'hour') return;
+  const fromFiles = observed.filter(
+    ({ covered, reading }) =>
+      reading.source === 'files' &&
+      covered?.status !== 'not_measured' &&
+      reading.record.steps.length > 0,
+  );
+  if (fromFiles.length === 0) return;
+  const fromLongPeriod = fromFiles.some(
+    ({ element }) => getClimateLayer(element, 'hour').property !== undefined,
+  );
+  if (fromLongPeriod) {
+    return 'Hours of a period longer than 366 days come from archive files, which have no quality flags, so doubtful values are not marked.';
+  }
+  const names = listInWords(fromFiles.map(({ element }) => element));
+  return `Hourly values of ${names} come from archive files, which have no quality flags, so doubtful values are not marked.`;
+}
+
 function renderElement(result: ElementResult): string {
   const { coverage, day_definitions, element, nearest_station_with_element: nearest } = result;
   return joinBlocks([
@@ -678,8 +761,38 @@ function renderElement(result: ElementResult): string {
           fact('Last', nearest.last),
         ]),
       ]),
+    result.summary && renderSummary(result.summary, result),
     coverage && renderCoverage(coverage, { title: `Coverage of ${inline(element)}` }),
     day_definitions && renderDayDefinitions(day_definitions),
+  ]);
+}
+
+function renderSummary(
+  { day_counts, highest, lowest, mean, total, ...values }: Summary,
+  { element, unit }: Pick<ElementResult, 'element' | 'unit'>,
+): string {
+  const { values_doubtful: doubtful, values_expected: expected, values_used: used } = values;
+  return joinBlocks([
+    `### Summary of ${inline(element)} over the whole period`,
+    used < expected
+      ? `These figures are partial: they rest on ${used} of the ${expected} values the period should have.`
+      : undefined,
+    factList([
+      total === undefined ? undefined : fact('Total', total, unit),
+      fact('Mean', mean, unit),
+      fact('Highest', highest.value, unit),
+      fact('Highest at', highest.time),
+      fact('Lowest', lowest.value, unit),
+      fact('Lowest at', lowest.time),
+      fact('Values used', used),
+      fact('Values a complete period has', expected),
+      fact('Doubtful values left out', doubtful),
+    ]),
+    day_counts &&
+      renderTable(day_counts, [
+        { heading: 'Days counted', show: ({ measure }) => measure },
+        { heading: 'Number', show: ({ days }) => days },
+      ]),
   ]);
 }
 

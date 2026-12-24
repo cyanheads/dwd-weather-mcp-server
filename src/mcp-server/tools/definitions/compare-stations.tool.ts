@@ -14,7 +14,8 @@ import {
   ELEMENT_NAMES,
   type ElementName,
   getClimateElement,
-  getClimateLayer,
+  getWfsClimateLayer,
+  isSummed,
   meanOfExtremesNotice,
 } from '@/services/climate/elements.js';
 import { isDoubtful } from '@/services/climate/quality.js';
@@ -41,6 +42,7 @@ import {
   type StationSelection,
   selectStations,
 } from '@/services/climate/station-set.js';
+import { roundTotal } from '@/services/climate/summarize-record.js';
 import {
   countSteps,
   datesOfSteps,
@@ -103,9 +105,6 @@ const LONGEST: Record<SetInterval, { readonly steps: number; readonly words: str
   year: { steps: 150, words: '150 years' },
 };
 
-/** Elements whose values add up over time. */
-const SUMMED: ReadonlySet<ElementName> = new Set(['precipitation', 'sunshine', 'fresh_snow']);
-
 const gapOutput = z
   .object({
     from: z
@@ -153,7 +152,7 @@ const comparedStation = z
       .number()
       .optional()
       .describe(
-        'Sum of the values, for precipitation, sunshine and fresh_snow. Absent when a value is missing.',
+        'Sum of the values, for precipitation, sunshine and fresh_snow, doubtful ones included. Absent when a value is missing.',
       ),
     missing: z.number().describe('Number of missing values.'),
     gaps: z.array(gapOutput).describe('All runs of missing values, oldest first.'),
@@ -215,7 +214,7 @@ export const compareStations = tool(NAME, {
       .string()
       .max(200)
       .describe(
-        'First day, month or year: YYYY-MM-DD, YYYY-MM or YYYY, for hours also a time. With end it may span at most 92 days, 7 days of hours, 120 months or 150 years.',
+        'First day, month or year: YYYY-MM-DD, yesterday, YYYY-MM or YYYY, for hours also a time. With end it may span at most 92 days, 7 days of hours, 120 months or 150 years.',
       ),
     end: z.string().max(200).describe('Last day, month or year, in the same forms as start.'),
     quality: z
@@ -357,7 +356,7 @@ export const compareStations = tool(NAME, {
     {
       reason: 'element_not_in_interval',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'DWD does not have the element in this interval.',
+      when: 'DWD does not have the element in this interval, or serves it only in per-station archive files.',
       recovery:
         'Choose an interval or period that DWD has for this element. dwd_get_observations serves all of them, and dwd_list_reference with topic elements lists them.',
       thrownBy: 'service',
@@ -421,7 +420,7 @@ export const compareStations = tool(NAME, {
     const { element, interval, offset } = input;
     const series: SetSeries = { element, interval };
     const limit = applyLimit({ cap: MOST_STATIONS, requested: input.limit, tool: NAME }, ctx);
-    const { meaning } = getClimateLayer(element, interval);
+    const { meaning } = getWfsClimateLayer(element, interval);
     const asked = readPeriod(input, interval, now);
     const longest = LONGEST[interval];
     if (countSteps(asked) > longest.steps) {
@@ -684,7 +683,7 @@ function toComparedStation(
 ): ComparedStation {
   const values = new Array<number | null>(countSteps(period)).fill(null);
   const quality: ComparedStation['quality'] = [];
-  const hasTotal = SUMMED.has(element) && missing.length === 0 && record.steps.length > 0;
+  const hasTotal = isSummed(element) && missing.length === 0 && record.steps.length > 0;
   let sum = 0;
   for (const { flag, level, step, value } of readValues(record)) {
     values[step - period.from] = value;
@@ -700,8 +699,7 @@ function toComparedStation(
     elevation_m: site.elevationM,
     ...(distanceKm !== undefined && { distance_km: roundKm(distanceKm) }),
     values,
-    // Rounded, because sums of decimal fractions are not exact.
-    ...(hasTotal && { total: Number(sum.toFixed(3)) }),
+    ...(hasTotal && { total: roundTotal(sum) }),
     missing: missing.reduce((count, gap) => count + countSteps(gap), 0),
     gaps,
     quality,

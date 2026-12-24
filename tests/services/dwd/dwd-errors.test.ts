@@ -31,8 +31,22 @@ const ROWS: readonly Row[] = [
     code: ValidationError,
     error: errors.locationMissing(),
     hint: 'Repeat the call with place (a German town or city quarter) or with both latitude and longitude.',
+    message: 'No place or coordinates were given.',
+    reason: 'location_missing',
+  },
+  {
+    code: ValidationError,
+    error: errors.locationOrStationMissing(),
+    hint: 'Repeat the call with place (a German town or city quarter), with both latitude and longitude, or with station_id.',
     message: 'No place, coordinates or station were given.',
     reason: 'location_missing',
+  },
+  {
+    code: ValidationError,
+    error: errors.stateConflict('place is Bayern, but state is Hessen.'),
+    hint: 'Repeat the call with either place alone or latitude and longitude together, and with the same state wherever state, place or query names one.',
+    message: 'place is Bayern, but state is Hessen.',
+    reason: 'location_conflict',
   },
   {
     code: ValidationError,

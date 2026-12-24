@@ -15,6 +15,7 @@ const THROWN: readonly McpError[] = [
   errors.limitTooLarge('limit', 2, 1),
   errors.locationConflict('text'),
   errors.locationMissing(),
+  errors.locationOrStationMissing(),
   errors.noStationNearby('text'),
   errors.outsideGermany(0, 0),
   errors.outsideWarningArea(0, 0),
@@ -23,6 +24,7 @@ const THROWN: readonly McpError[] = [
   errors.placeNotFound('text'),
   errors.placeTooBroad('Bayern', []),
   errors.serverBusy(1),
+  errors.stateConflict('text'),
   errors.stateNotFound('text'),
   errors.stationIdAmbiguous('text'),
   errors.stationNotFound('text'),
@@ -41,16 +43,22 @@ const SQL_REASONS = [
   'table_not_found',
 ];
 
-const thrownByReason = new Map(
-  THROWN.map(({ code, data }) => [
-    data?.reason,
-    {
-      code,
-      recovery: (data as { recovery: { hint: string } }).recovery.hint,
-      retryable: data?.retryable as boolean | undefined,
-    },
-  ]),
+/** Two reasons have two recovery texts each, and {@link SPECIAL_TEXTS} says which tools throw the second one. */
+const thrownByReason = Map.groupBy(
+  THROWN.map(({ code, data }) => ({
+    code,
+    reason: data?.reason,
+    recovery: (data as { recovery: { hint: string } }).recovery.hint,
+    retryable: data?.retryable as boolean | undefined,
+  })),
+  ({ reason }) => reason,
 );
+
+/** A tool that takes a station has to offer it, and one that does not must not. */
+const SPECIAL_TEXTS: Readonly<Record<string, readonly string[]>> = {
+  location_conflict: ['dwd_find_stations'],
+  location_missing: ['dwd_get_observations', 'dwd_get_station_climate', 'dwd_get_weather'],
+};
 
 const rows = allToolDefinitions.flatMap(({ errors: declared = [], name }) =>
   declared
@@ -75,9 +83,10 @@ describe('error rows for the service layer', () => {
 
   it.each(rows.filter(({ reason }) => thrownByReason.has(reason)))(
     '$name declares $reason as it is thrown',
-    ({ reason, row }) => {
+    ({ name, reason, row }) => {
       const { code, recovery, retryable } = row;
-      expect({ code, recovery, retryable }).toEqual(thrownByReason.get(reason));
+      const which = SPECIAL_TEXTS[reason]?.includes(name) ? 1 : 0;
+      expect({ code, reason, recovery, retryable }).toEqual(thrownByReason.get(reason)?.[which]);
     },
   );
 });

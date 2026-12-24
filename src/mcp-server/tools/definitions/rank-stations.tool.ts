@@ -106,9 +106,11 @@ export const rankStations = tool(NAME, {
       'One day, month or year: YYYY-MM-DD, YYYY-MM or YYYY. A month or year ranks its monthly or yearly values, so precipitation is the total and temperature_max the mean of the daily maxima. Default: the latest day with values.',
     ),
     start: optionalText.describe(
-      `First day of a period of up to ${MOST_DAYS} days, ranked by daily values. Needs end.`,
+      `First day of a period of up to ${MOST_DAYS} days, ranked by daily values: YYYY-MM-DD, or a month or year for its first day. Needs end.`,
     ),
-    end: optionalText.describe('Last day of the period. Needs start.'),
+    end: optionalText.describe(
+      'Last day of the period: YYYY-MM-DD, or a month or year for its last day. Needs start.',
+    ),
     all_time: z
       .boolean()
       .default(false)

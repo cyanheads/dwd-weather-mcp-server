@@ -10,7 +10,7 @@ import { type Deadline, startDeadline } from '@/services/dwd/deadline.js';
 import {
   hasReason,
   isUpstreamFailure,
-  locationMissing,
+  locationOrStationMissing,
   stationNotFound,
 } from '@/services/dwd/dwd-errors.js';
 import { findCurrentReport } from '@/services/forecast/current-report.js';
@@ -104,7 +104,7 @@ const currentOutput = z
   })
   .nullable()
   .describe(
-    'The latest report of the nearest station that has sent a temperature in the last 2 hours. null when there is none.',
+    'The latest report of the nearest station that has sent a temperature in the last 2 hours, or of one up to 10 km farther away when only that one says what the weather is. null when none of the 3 stations tried within 60 km has one.',
   );
 
 const pointOutput = z
@@ -227,13 +227,13 @@ type Output = z.infer<typeof outputSchema>;
 
 export const getWeather = tool(NAME, {
   description:
-    "Get current measured conditions and DWD's forecast for up to 10 days for a place in Germany, or for coordinates anywhere DWD has a forecast point. Returns the latest station report, one row per calendar day, with detail hourly also one per hour, and how many official warnings are in force; dwd_get_warnings has their text. Station and forecast point are named with distance and elevation. For rain in the next two hours use dwd_get_rain_radar.",
+    "Get current measured conditions and DWD's forecast for up to 10 days for a place in Germany, or for coordinates anywhere DWD has a forecast point. Returns the latest station report, one row per calendar day, with detail hourly also one per hour, and how many official warnings are in force; dwd_get_warnings has their text. Station and forecast point are named with distance and elevation. For rain in the next two hours use dwd_get_rain_radar, for the weather of past days dwd_get_observations.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
     ...locationInput,
     station_id: stationIdInput.describe(
-      'Chooses the forecast point: mosmix: and its id (mosmix:10803), or cdc: and the number of a climate station (cdc:1443) for the point that goes with it. The current report still comes from the reporting station nearest to the place, or nearest to this one when no place is sent.',
+      'Chooses the forecast point: its own id, listed under alternatives (mosmix:10803), or the id of a climate station from dwd_find_stations (cdc:1443) for the point that goes with it. The current report still comes from a reporting station near the place, or near this one when no place is sent.',
     ),
     days: limitInput({
       cap: MOST_DAYS,
@@ -278,7 +278,7 @@ export const getWeather = tool(NAME, {
       code: JsonRpcErrorCode.ValidationError,
       when: 'Neither a place, coordinates nor a station were sent.',
       recovery:
-        'Repeat the call with place (a German town or city quarter) or with both latitude and longitude.',
+        'Repeat the call with place (a German town or city quarter), with both latitude and longitude, or with station_id.',
       thrownBy: 'service',
     },
     {
@@ -556,7 +556,7 @@ async function findTarget(
     const location = resolvePointAnywhere(query, deadline);
     return { hasPlace: true, location, place: { point }, requested };
   }
-  if (stationId === undefined || !requested) throw locationMissing();
+  if (stationId === undefined || !requested) throw locationOrStationMissing();
   const { name, point } = requested.kind === 'forecast_point' ? requested.point : requested.station;
   const location = resolvePointAnywhere({ by: 'point', point }, deadline).then((around) => ({
     ...around,

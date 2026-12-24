@@ -5,14 +5,17 @@
  */
 
 import type { ClimateInterval, ElementName } from '@/services/climate/elements.js';
+import { INTERVAL_WORDS } from '@/services/climate/time-steps.js';
 import type { Deadline } from '@/services/dwd/deadline.js';
-import { locationMissing, noStationNearby } from '@/services/dwd/dwd-errors.js';
+import { locationOrStationMissing, noStationNearby } from '@/services/dwd/dwd-errors.js';
 import { ifReadable } from '@/services/dwd/if-readable.js';
 import {
   type ChoicePlace,
   type ClimateNeed,
+  chooseEndedOwnStation,
   chooseStation,
   climateStationRules,
+  findPassedOverEndedStation,
   keepRequested,
   roundKm,
   type StationChoice,
@@ -31,6 +34,11 @@ import { type ClimateStation, getClimateStations } from './station-index.js';
 
 /** One of the two is needed. With both the id decides, and the place gives the distance. */
 export interface ClimateStationRequest extends Omit<ClimateNeed, 'closureOf' | 'inventories'> {
+  /**
+   * When true, a synoptic station named as the place whose own long record of the first element has ended is kept
+   * directly unless `target` is after its last date. Default false.
+   */
+  readonly allowEndedOwn?: boolean | undefined;
   readonly place?: ChoicePlace | undefined;
   readonly stationId?: string | undefined;
 }
@@ -39,6 +47,8 @@ export interface ChosenClimateStation {
   readonly choice: StationChoice<ClimateStation>;
   /** By element. One that could not be read is missing, which happens only for a requested station. */
   readonly inventories: ReadonlyMap<ElementName, Inventory>;
+  /** Sentences on an ended station chosen directly or passed over for this place. */
+  readonly notices?: readonly string[] | undefined;
 }
 
 /**
@@ -47,17 +57,21 @@ export interface ChosenClimateStation {
  * `element_not_in_interval`
  */
 export async function chooseClimateStation(
-  { place, stationId, ...need }: ClimateStationRequest,
+  { allowEndedOwn = false, place, stationId, ...need }: ClimateStationRequest,
   deadline: Deadline,
 ): Promise<ChosenClimateStation> {
   const { elements, interval } = need;
+  const now = new Date();
   if (stationId !== undefined) {
     const [station, stations, inventories] = await Promise.all([
       findClimateStation(stationId, deadline),
       getClimateStations(deadline),
       readInventories(elements, interval, (load) => ifReadable(load), deadline),
     ]);
-    const rules = climateStationRules({ ...need, closureOf: closureIn(stations), inventories });
+    const rules = climateStationRules(
+      { ...need, closureOf: closureIn(stations), inventories },
+      now,
+    );
     const choice = keepRequested(station, place, stations.values(), rules);
     const pairedWith = forecastPointNamed(stationId, station.id);
     return {
@@ -70,24 +84,45 @@ export async function chooseClimateStation(
       inventories,
     };
   }
-  if (!place) throw locationMissing();
+  if (!place) throw locationOrStationMissing();
 
   const [stations, inventories] = await Promise.all([
     getClimateStations(deadline),
     readInventories(elements, interval, (load) => load, deadline),
   ]);
-  const choice = chooseStation(
-    place,
-    stations.values(),
-    climateStationRules({ ...need, closureOf: closureIn(stations), inventories }),
-  );
+  const fullNeed = { ...need, closureOf: closureIn(stations), inventories };
+  const rules = climateStationRules(fullNeed, now);
+
+  if (allowEndedOwn) {
+    const ended = chooseEndedOwnStation(place, stations, fullNeed, rules, now);
+    if (ended) {
+      return {
+        choice: ended.choice,
+        inventories,
+        notices: [
+          `The ${INTERVAL_WORDS[interval]} ${elements[0]} record of ${ended.choice.station.name} (${ended.choice.station.id}) ended on ${ended.span.last}; dates after that are not covered.`,
+        ],
+      };
+    }
+  }
+
+  const choice = chooseStation(place, stations.values(), rules);
   if (!choice) {
     throw noStationNearby(
       `No station within 100 km still reports ${elements[0]} for the interval ${interval}.`,
       { element: elements[0], interval },
     );
   }
-  return { choice, inventories };
+  const passed = findPassedOverEndedStation(place, choice, stations, fullNeed, now);
+  return {
+    choice,
+    inventories,
+    ...(passed && {
+      notices: [
+        `${passed.station.name} (${passed.station.id}) has an ended ${INTERVAL_WORDS[interval]} ${passed.element} record from ${passed.span.first} to ${passed.span.last}; send station_id ${passed.station.id} to read it.`,
+      ],
+    }),
+  };
 }
 
 /** The forecast point an id names, when the climate station was found only through it. */
@@ -156,7 +191,7 @@ export interface StationBlock {
  * and last date the alternatives show.
  */
 export async function describeChoice(
-  { choice, inventories }: ChosenClimateStation,
+  { choice, inventories, notices: choiceNotices = [] }: ChosenClimateStation,
   element: ElementName,
   deadline: Deadline,
 ): Promise<{ block: StationBlock; notices: string[] }> {
@@ -178,6 +213,7 @@ export async function describeChoice(
     }),
   };
   const notices = [
+    ...choiceNotices,
     ...(stateOf ? [] : [STATE_UNREAD]),
     ...(inventory
       ? []

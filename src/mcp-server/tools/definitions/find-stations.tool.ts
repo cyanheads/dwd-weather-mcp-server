@@ -14,7 +14,7 @@ import {
   getClimateLayer,
 } from '@/services/climate/elements.js';
 import { type Deadline, startDeadline } from '@/services/dwd/deadline.js';
-import { locationConflict } from '@/services/dwd/dwd-errors.js';
+import { stateConflict } from '@/services/dwd/dwd-errors.js';
 import { ifReadable } from '@/services/dwd/if-readable.js';
 import { findState, type GermanState, isGermany } from '@/services/places/regions.js';
 import { resolvePointOrState } from '@/services/places/resolve-location.js';
@@ -147,7 +147,7 @@ export const findStations = tool(NAME, {
   input: z.object({
     ...locationInput,
     place: locationInput.place.describe(
-      'German town or city quarter to search around, such as Freiburg im Breisgau or Köln-Porz, or a state to search in. When several places share the name, add the district or state after a comma: Neuenkirchen, Steinfurt. Leave out when sending coordinates.',
+      'German town, village or city quarter to search around, such as Freiburg im Breisgau, Köln-Porz or Warnemünde, or a state to search in. When several places share the name, add the district or state after a comma: Neuenkirchen, Steinfurt. Leave out when sending coordinates.',
     ),
     query: optionalText.describe(
       'Words of the station name, in any order: Freiburg Herdern. Every word must be in the name.',
@@ -241,7 +241,8 @@ export const findStations = tool(NAME, {
       reason: 'location_conflict',
       code: JsonRpcErrorCode.ValidationError,
       when: 'Place and coordinates were sent together, one coordinate alone, or two states.',
-      recovery: 'Repeat the call with either place alone or latitude and longitude together.',
+      recovery:
+        'Repeat the call with either place alone or latitude and longitude together, and with the same state wherever state, place or query names one.',
       thrownBy: 'service',
     },
     {
@@ -394,8 +395,11 @@ export const findStations = tool(NAME, {
     const stateOf = outlines ?? (state && (await getStateLookup(deadline)));
 
     // A single station without an element is searched for everything it has.
+    const includeArchive = interval === 'hour' || include.includes('inventory');
     const own =
-      requested && !element ? await fetchStationInventories([requested.id], deadline) : undefined;
+      requested && !element
+        ? await fetchStationInventories([requested.id], deadline, { includeArchive })
+        : undefined;
     const searched = requested ? [requested] : [...stations.values()];
     const search: StationSearch = {
       activeOnly: input.active_only,
@@ -556,9 +560,7 @@ function oneState(
   const [first, ...others] = sent.filter(([, state]) => state !== undefined);
   const other = others.find(([, state]) => state !== first?.[1]);
   if (first && other) {
-    throw locationConflict(
-      `${other[0]} is ${other[1]?.name}, but ${first[0]} is ${first[1]?.name}.`,
-    );
+    throw stateConflict(`${other[0]} is ${other[1]?.name}, but ${first[0]} is ${first[1]?.name}.`);
   }
   return first?.[1];
 }

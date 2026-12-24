@@ -1,6 +1,6 @@
 /**
- * @fileoverview Stations with values that DWD's list of stations lacks, so that nobody can tell their state: six rain
- * gauges in December 2026. Whatever lists the stations of a state names them.
+ * @fileoverview Stations with values that DWD's list of stations lacks, so that nobody can tell their state: a few
+ * rain gauges. Whatever lists the stations of a state names them.
  * @module services/stations/unplaced-stations
  */
 

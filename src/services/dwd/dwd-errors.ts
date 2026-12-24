@@ -113,9 +113,12 @@ function build(
   message: string,
   data?: ErrorData,
   options?: ErrorFactoryOptions,
+  /** In place of the shared recovery text, for tools with more inputs to correct. */
+  ownHint?: string,
 ): McpError {
-  const { code, hint, ...rest } = REASONS[reason];
-  return new McpError(code, message, { ...data, ...rest, reason, recovery: { hint } }, options);
+  const { code, hint: sharedHint, ...rest } = REASONS[reason];
+  const recovery = { hint: ownHint ?? sharedHint };
+  return new McpError(code, message, { ...data, ...rest, reason, recovery }, options);
 }
 
 /** Whether `error` was thrown for `reason`. */
@@ -144,10 +147,30 @@ export function isCancelled(
 }
 
 export const locationMissing = (): McpError =>
-  build('location_missing', 'No place, coordinates or station were given.');
+  build('location_missing', 'No place or coordinates were given.');
+
+/** {@link locationMissing} for the tools that also take a `station_id`. */
+export const locationOrStationMissing = (): McpError =>
+  build(
+    'location_missing',
+    'No place, coordinates or station were given.',
+    undefined,
+    undefined,
+    'Repeat the call with place (a German town or city quarter), with both latitude and longitude, or with station_id.',
+  );
 
 /** `message` says what clashes: place with coordinates, or one coordinate without the other. */
 export const locationConflict = (message: string): McpError => build('location_conflict', message);
+
+/** For inputs that name different states. `message` says which ones. */
+export const stateConflict = (message: string): McpError =>
+  build(
+    'location_conflict',
+    message,
+    undefined,
+    undefined,
+    'Repeat the call with either place alone or latitude and longitude together, and with the same state wherever state, place or query names one.',
+  );
 
 export const invalidDate = (message: string): McpError => build('invalid_date', message);
 

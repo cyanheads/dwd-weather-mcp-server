@@ -819,7 +819,11 @@ describe('a place', () => {
   it('that is blank is none', async () => {
     serveBulletin('seaWarnings', transmission(NO_SEA_WARNING_LINES));
     expect(sourceIds(await ask({ place: ' \n', scope: 'sea_warnings' }))).toEqual(['WODL45']);
-    expect((await errorOf({ place: ' \n' })).reason).toBe('location_missing');
+    expect(await errorOf({ place: ' \n' })).toMatchObject({
+      reason: 'location_missing',
+      recovery:
+        'Repeat the call with place (a German state, town or city quarter) or with both latitude and longitude. The other scopes need no place.',
+    });
   });
 
   it.each([

@@ -158,7 +158,7 @@ const outputSchema = z.object({
   status: z
     .enum(['warnings_active', 'no_active_warnings'])
     .describe(
-      'Whether any official warning is in force for the place, before min_level and hazard.',
+      'Whether any official warning is in force for the place, before min_level and hazard. One already issued counts from then on, also when its onset is still to come.',
     ),
   snapshot_time: z.string().describe('When DWD wrote the file this was read from, German time.'),
   checked_at: z.string().describe('The moment the answer is for: now, or past_time.'),
@@ -196,7 +196,7 @@ export const getWarnings = tool(NAME, {
   input: z.object({
     ...locationInput,
     place: locationInput.place.describe(
-      'German town, city quarter, district, state, coast or lake, such as Freiburg im Breisgau, Landkreis Harz, Bavaria, Nordfriesische Küste or Chiemsee. When several places share the name, add the district or state after a comma: Neuenkirchen, Steinfurt. Leave out for all of Germany or when sending coordinates.',
+      'German town, village, city quarter, district, state, coast or lake, such as Freiburg im Breisgau, Landkreis Harz, Bavaria, Nordfriesische Küste or Chiemsee. When several places share the name, add the district or state after a comma: Neuenkirchen, Steinfurt. Leave out for all of Germany or when sending coordinates.',
     ),
     min_level: z
       .number()
@@ -451,6 +451,7 @@ export const getWarnings = tool(NAME, {
         ? `offset ${offset} is past the end: there are ${total}.`
         : undefined,
       moment && inForce.length > 0 ? `This is what was in force at ${asOf}, not now.` : undefined,
+      laterOnsetNotice(inForce, checkedAt),
       standardTextNotice(warnings),
       mayLackWarnings(snapshot, checkedAt)
         ? `These are the warnings in DWD's file from ${file}. One issued after that is not among them.`
@@ -561,6 +562,17 @@ function filteredNotice(count: number, minLevel: number, hazard: string | undefi
   const leftOut = filters.map(({ leavesOut }) => leavesOut).join(' or ');
   const inputs = filters.map(({ input }) => input).join(' and ');
   return `${count} ${warnings} ${leftOut} ${are} in force; leave out ${inputs} to see ${count === 1 ? 'it' : 'them'}.`;
+}
+
+/** A warning is in force from the time it is issued, often a day before the weather it is about. */
+function laterOnsetNotice(inForce: readonly PlaceWarning[], at: Date): string | undefined {
+  const later = inForce.filter(({ warning }) => Date.parse(warning.onset) > at.getTime()).length;
+  if (later === 0) return;
+  const which =
+    inForce.length === 1
+      ? 'The warning in force for the place begins'
+      : `${later} of the ${inForce.length} warnings in force for the place ${later === 1 ? 'begins' : 'begin'}`;
+  return `${which} only after ${toBerlinIso(at)}; onset gives the time.`;
 }
 
 function standardTextNotice(warnings: readonly WarningRow[]): string | undefined {
