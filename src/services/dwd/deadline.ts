@@ -22,7 +22,8 @@ export const TOOL_LIMITS = {
   dwd_get_observations: { requestMs: 50_000, totalMs: 52_000 },
   dwd_get_outlook: { requestMs: 20_000, totalMs: 30_000 },
   dwd_get_rain_radar: { requestMs: 40_000, totalMs: 45_000 },
-  dwd_get_regional_climate: { requestMs: 20_000, totalMs: 30_000 },
+  // A year so far reads up to 13 files, two at a time.
+  dwd_get_regional_climate: { requestMs: 20_000, totalMs: 45_000 },
   dwd_get_station_climate: { requestMs: 50_000, totalMs: 52_000 },
   dwd_get_warnings: { requestMs: 20_000, totalMs: 30_000 },
   dwd_get_weather: { requestMs: 15_000, totalMs: 40_000 },

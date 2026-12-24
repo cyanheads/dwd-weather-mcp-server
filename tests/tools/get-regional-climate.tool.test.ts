@@ -85,6 +85,18 @@ const serveGermany = (address: string, valueIn: (year: number) => number, file =
     ...file,
   });
 
+/** The files of January to a month. */
+function serveMonths(
+  last: number,
+  fileOf: (month: number) => RegionalFileInput,
+  element = 'air_temperature_mean/regional_averages_tm',
+): void {
+  for (let month = 1; month <= last; month++) {
+    const period = String(month).padStart(2, '0');
+    serve(regionalAddress(`monthly/${element}_${period}.txt`), { period, ...fileOf(month) });
+  }
+}
+
 const DATA =
   'Based on data from Deutscher Wetterdienst (CC BY 4.0); units converted and values selected or summarised by this server.';
 const NOT_ALONE =
@@ -414,6 +426,7 @@ describe('the period', () => {
     [{ period: 'month', season: 'summer' }, undefined],
     [{ month: 6, period: 'month' }, 'month'],
     [{ month: 6, period: 'month', season: 'summer' }, undefined],
+    [{ period: 'year_so_far', season: 'summer' }, undefined],
   ] as const;
   const NOT_AVAILABLE = {
     code: JsonRpcErrorCode.ValidationError,
@@ -460,7 +473,11 @@ describe('the period', () => {
     'wet_days_10mm',
     'wet_days_20mm',
   ] as const)('of %s is never a season or a month', async (element) => {
-    for (const period of [{ season: 'winter' as const }, { month: 1 }]) {
+    for (const period of [
+      { season: 'winter' as const },
+      { month: 1 },
+      { period: 'year_so_far' as const },
+    ]) {
       const error = await errorOf({ element, ...period });
       expect(error).toMatchObject(NOT_AVAILABLE);
       expect(error.message).toContain(element);
@@ -499,7 +516,7 @@ describe('the period', () => {
 describe('the year', () => {
   const NOT_AVAILABLE = {
     code: JsonRpcErrorCode.ValidationError,
-    hint: 'Choose a year between the first and last named in the message; a running year can be read month by month with period month.',
+    hint: 'Choose a year between the first and last named in the message. DWD adds a year, season or month once it has ended. For temperature, precipitation and sunshine of a running year send period year_so_far, or period month and a month that is over.',
     reason: 'year_not_available',
   };
 
@@ -519,11 +536,24 @@ describe('the year', () => {
     });
   });
 
-  it.each([1880, 2026, 1, 9999])('%i is refused with the years there are', async (year) => {
+  it.each([1880, 2027, 1, 9999])('%i is refused with the years there are', async (year) => {
     serve(YEARLY_TEMPERATURE);
     const error = await errorOf({ region: 'all', year });
     expect(error).toMatchObject(NOT_AVAILABLE);
     for (const named of [1881, 2025, year]) expect(error.message).toContain(String(named));
+    expect(dwd.sent).toHaveLength(1);
+  });
+
+  it('that has begun is refused as a whole one, and when none of its months is over', async () => {
+    serve(YEARLY_TEMPERATURE);
+    const asWhole = await errorOf({ period: 'year', year: 2026 });
+    expect(asWhole).toMatchObject(NOT_AVAILABLE);
+    expect(dwd.sent).toHaveLength(1);
+
+    serveMonths(12, () => ({ last: 2025 }));
+    const inJanuary = await errorOf({ year: 2026 });
+    expect(inJanuary).toMatchObject(NOT_AVAILABLE);
+    expect(inJanuary.message).toBe(asWhole.message);
   });
 
   it('of a winter is that of its January, so the first is 1882', async () => {
@@ -550,6 +580,158 @@ describe('the year', () => {
   it.each([0, -1, 2025.5, 10_000])('%d is no year at all', async (year) => {
     expect((await call({ year })).isError).toBe(true);
     expect(dwd.sent).toEqual([]);
+  });
+});
+
+describe('a year so far', () => {
+  /** Germany from January to November, from DWD's monthly files of 2 December 2026. */
+  const MONTHS: Record<number, readonly number[]> = {
+    2018: [3.72, -1.87, 2.36, 12.32, 16.03, 17.73, 20.29, 19.91, 15.09, 10.72, 5.21],
+    2023: [3.62, 3.21, 5.74, 7.53, 13.08, 18.56, 18.72, 18.26, 17.29, 11.85, 5.63],
+    2024: [1.5, 6.58, 7.48, 10.07, 15.05, 16.76, 18.81, 19.87, 15.41, 11.03, 5.14],
+    2026: [-0.79, 2.77, 6.3, 9.17, 14.05, 19.39, 19.53, 19.74, 15.86, 10.62, 3.44],
+  };
+  /** 5 °C in every month of the other years. December 2026 is not over. */
+  const serveNovember = () =>
+    serveMonths(12, (month) => ({
+      last: month === 12 ? 2025 : 2026,
+      valueAt: (region, year) => (region === 'Deutschland' ? (MONTHS[year]?.[month - 1] ?? 5) : 1),
+    }));
+
+  it('answers for the running year when only that is sent, ranked among the same months', async () => {
+    serve(YEARLY_TEMPERATURE);
+    serveNovember();
+    const { data } = await get({ limit: 5, year: 2026 });
+    // The eleven values of 2026 add up to 120.08, those of 2024 to 127.70, of 2023 to 123.49 and of 2018 to 121.51.
+    // 29 years with 5 and one with 11.05 have the mean 156.05 / 30.
+    expect(data).toMatchObject({
+      file_date: '2026-12-02',
+      first_year: 1881,
+      last_complete_year: 2026,
+      method:
+        "DWD publishes no value for a year so far. This server computed those for January to November of every year, each the plain mean of the 11 monthly values that DWD publishes, as DWD's own yearly values follow from all twelve.",
+      month: 11,
+      notice: '2026 is not over, so the values are for January to November of each year.',
+      period: 'year_so_far',
+      ranking: [
+        { rank: 1, value: 11.61, year: 2024 },
+        { rank: 2, value: 11.23, year: 2023 },
+        { rank: 3, value: 11.05, year: 2018 },
+        { rank: 4, value: 10.92, year: 2026 },
+        { rank: 5, value: 5, year: 1881 },
+      ],
+      regions: [
+        {
+          of: 146,
+          rank: 4,
+          references: [
+            {
+              difference: 5.72,
+              difference_unit: 'K',
+              mean: 5.2,
+              method:
+                'Plain average of the 30 January to November values from 1991 to 2020; the difference was computed before rounding.',
+              period: '1991-2020',
+            },
+          ],
+          value: 10.92,
+        },
+      ],
+      year: 2026,
+    });
+  });
+
+  it.each(['year_so_far', 'Year to date', 'YTD'])(
+    'is the newest one for the period %s, and any other year has the same months',
+    async (period) => {
+      serveNovember();
+      const { data } = await get({ period } as Input);
+      expect(data).toMatchObject({ month: 11, regions: [{ rank: 4, value: 10.92 }], year: 2026 });
+      expect(data.notice).toBeUndefined();
+      const earlier = await get({ period, year: 2018 } as Input);
+      expect(earlier.data).toMatchObject({ month: 11, regions: [{ rank: 3, value: 11.05 }] });
+    },
+  );
+
+  it('ends with the month asked for, whose files alone are read, and rain is added up', async () => {
+    const rain = [10.1, 20.2, 30.4];
+    serveMonths(
+      3,
+      (month) => ({
+        decimals: 1,
+        last: 2026,
+        valueAt: (_, year) => (year === 2026 ? (rain[month - 1] ?? 0) : 20),
+      }),
+      'precipitation/regional_averages_rr',
+    );
+    const { data } = await get({ element: 'precipitation', month: 3, period: 'year_so_far' });
+    expect(data).toMatchObject({
+      method: expect.stringContaining(
+        'January to March of every year, each the sum of the 3 monthly values',
+      ),
+      month: 3,
+      regions: [
+        {
+          rank: 1,
+          references: [{ difference: 0.7, mean: 60, percent_of_normal: 101 }],
+          value: 60.7,
+        },
+      ],
+      year: 2026,
+    });
+    expect(dwd.sent).toHaveLength(3);
+  });
+
+  it('can be January alone', async () => {
+    serveMonths(1, () => ({ last: 2026, valueAt: () => 1 }));
+    const { data } = await get({ month: 1, period: 'year_so_far' });
+    expect(data.method).toContain(
+      'for January of every year, each the plain mean of the one monthly',
+    );
+  });
+
+  it('rounds a half away from zero, above it and below', async () => {
+    // 1.00 and 1.01 have the mean 1.005, which no binary fraction holds.
+    const sign = (region: string) => (region === 'Bayern' ? -1 : 1);
+    serveMonths(2, (month) => ({ valueAt: (region) => sign(region) * (month === 1 ? 1 : 1.01) }));
+    const meanOf = async (region: string) =>
+      (await get({ month: 2, period: 'year_so_far', region })).data.regions[0].value;
+    expect([await meanOf('Hessen'), await meanOf('Bayern')]).toEqual([1.01, -1.01]);
+  });
+
+  it('with all twelve months is the year as DWD publishes it', async () => {
+    serve(YEARLY_TEMPERATURE);
+    const whole = {
+      period: 'year',
+      regions: [{ value: ownValue('Deutschland', 2025) }],
+      year: 2025,
+    };
+    const asked = await get({ month: 12, period: 'year_so_far' });
+    expect(asked.data).toMatchObject(whole);
+    expect(asked.data).not.toHaveProperty('method');
+    expect(dwd.sent).toHaveLength(1);
+
+    serveMonths(12, () => ({ valueAt: () => 1 }));
+    expect((await get({ period: 'year_so_far' })).data).toMatchObject(whole);
+  });
+
+  it('is read for three elements at once, whose 36 files are more than may wait for DWD', async () => {
+    const elements = {
+      precipitation: 'precipitation/regional_averages_rr',
+      sunshine: 'sunshine_duration/regional_averages_sd',
+      temperature: 'air_temperature_mean/regional_averages_tm',
+    } as const;
+    for (const name of Object.values(elements)) {
+      serveMonths(12, (month) => ({ first: 1951, last: month === 12 ? 2025 : 2026 }), name);
+    }
+    const names = Object.keys(elements) as (keyof typeof elements)[];
+    const results = await Promise.all(
+      names.map((element) => get({ element, period: 'year_so_far' })),
+    );
+    expect(results.map(({ data }) => [data.element, data.month, data.regions[0].of])).toEqual(
+      names.map((element) => [element, 11, 76]),
+    );
+    expect(dwd.sent).toHaveLength(36);
   });
 });
 
@@ -907,7 +1089,7 @@ describe('an error', () => {
     upstream_unavailable:
       "DWD's server did not answer usably. Wait a minute and repeat the same call. dwd_list_reference with topic data_status shows when each source last answered.",
     year_not_available:
-      'Choose a year between the first and last named in the message; a running year can be read month by month with period month.',
+      'Choose a year between the first and last named in the message. DWD adds a year, season or month once it has ended. For temperature, precipitation and sunshine of a running year send period year_so_far, or period month and a month that is over.',
   };
 
   it('is one of those the design gives this tool', () => {
@@ -1060,7 +1242,8 @@ function readBack(blocks: readonly ReadBlock[], quote: ReadBlock | undefined, tr
     file_date: facts.get('Computed by DWD on'),
     first_year: facts.get('First year'),
     last_complete_year: facts.get('Last complete year'),
-    month: facts.get('Month'),
+    method: facts.get('Method'),
+    month: facts.get('Month') ?? facts.get('Last month'),
     next_offset: next && 'text' in next ? next.text : undefined,
     notice: quote && 'text' in quote ? quote.text : undefined,
     order: facts.get('Rank 1')?.replace(' value', ''),
@@ -1115,7 +1298,7 @@ describe('the text of a result', () => {
     dwd.answer(SUMMER_RAIN, regionalAnswer(summerRainFile()));
     serve(YEARLY_TEMPERATURE);
     serve(WINTER, { first: 1882, last: 2026, period: 'winter', valueAt: (_, year) => 1990 - year });
-    serve(JUNE, { last: 2026, period: '06' });
+    serveMonths(12, (month) => ({ last: month === 12 ? 2025 : 2026 }));
     serve(HOT_DAYS, { first: 1951 });
     const FOUR = ['1961-1990', '1991-2020', '1971-2000', '1981-2010'] as const;
     const summer = { element: 'precipitation', season: 'summer' } as const;
@@ -1129,6 +1312,7 @@ describe('the text of a result', () => {
       await get({ order: 'lowest', season: 'winter' }),
       await get({ element: 'hot_days', offset: 75, reference_periods: [] }),
       await get({ reference_periods: [], region: 'all', stage: true }),
+      await get({ year: 2026 }),
     ];
     const quotes = results.map(({ trailer }) => /^>.*$/m.exec(trailer)?.[0] ?? '');
     const read = readMarkdown([...results.map(({ text }) => text), ...quotes]);
@@ -1147,6 +1331,7 @@ describe('the text of a result', () => {
       [1, 10],
       [1, 0],
       [17, 0],
+      [1, 10],
     ]);
   });
 });

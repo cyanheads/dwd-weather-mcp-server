@@ -205,4 +205,34 @@ describe('a SQL table of area averages', () => {
     expect(described.year.description).toContain('January');
     expect(described.combined.description).toContain('Berlin, Hamburg and Bremen');
   });
+
+  it('of a year so far has the values this server computed, and names their months', async () => {
+    for (const [month, share] of [
+      ['01', 10.5],
+      ['02', 20],
+      ['03', 30],
+    ] as const) {
+      dwd.answer(
+        regionalAddress(`monthly/sunshine_duration/regional_averages_sd_${month}.txt`),
+        regionalAnswer(
+          regionalFile({
+            decimals: 1,
+            first: 1951,
+            last: 2026,
+            period: month,
+            valueAt: (region) => (region === 'Hessen' ? 2 * share : share),
+          }),
+        ),
+      );
+    }
+    const { data, name } = await stage({ element: 'sunshine', month: 3, period: 'year_so_far' });
+    expect(data.table.row_count).toBe(17 * 76);
+    const { rows } = await sql.query(
+      `SELECT DISTINCT region = 'Hessen' AS hessen, value, period FROM ${name} ORDER BY 1`,
+    );
+    expect(rows).toEqual([
+      { hessen: false, period: '01-03', value: 60.5 },
+      { hessen: true, period: '01-03', value: 121 },
+    ]);
+  });
 });

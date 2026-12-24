@@ -1,7 +1,7 @@
 /**
  * @fileoverview DWD's area averages for Germany and its states: one text file for each element and year, season or
- * month, with a column for each region and a row for each year. Also the names a region goes by, the rank of a year, and
- * the mean of a reference period.
+ * month, with a column for each region and a row for each year. Also the first months of a year put together, the names
+ * a region goes by, the rank of a year, and the mean of a reference period.
  * @module services/regional/regional-series
  */
 
@@ -50,11 +50,15 @@ export type RegionalElement = (typeof REGIONAL_ELEMENTS)[number];
 export const SEASONS = ['spring', 'summer', 'autumn', 'winter'] as const;
 export type Season = (typeof SEASONS)[number];
 
-/** The part of a year that is averaged or summed up. */
-export type RegionalPeriod =
+/** What DWD has a file for. */
+export type PublishedPeriod =
   | { readonly kind: 'month'; readonly month: number }
   | { readonly kind: 'season'; readonly season: Season }
   | { readonly kind: 'year' };
+
+/** The part of a year that is averaged or summed up. `year_so_far` is January to `month`, which DWD has no file for. */
+export type RegionalPeriod =
+  PublishedPeriod | { readonly kind: 'year_so_far'; readonly month: number };
 
 export interface ElementFacts {
   /** DWD's short name in the file names. */
@@ -172,9 +176,9 @@ export const REGIONAL_SPELLINGS: ReadonlyMap<string, string> = new Map([
   [spellingKey('Hitzetage'), 'hot_days'],
 ]);
 
-/** One file. */
+/** One file, or the monthly ones of a year so far put together. */
 export interface RegionalSeries {
-  /** The day DWD computed the file, `YYYY-MM-DD`. */
+  /** The day DWD computed it, `YYYY-MM-DD`. */
   readonly fileDate: string;
   readonly firstYear: number;
   /** The last complete one: DWD adds a year once its last month is in. */
@@ -215,37 +219,142 @@ const files = new SharedLoad<{ readonly etag?: string; readonly series: Regional
   source: 'regional_averages',
 });
 
-/**
- * The averages of all regions. For a day count only the period `year` exists. `stale` says that the kept copy was due to
- * be read again and DWD did not answer.
- */
+export interface RegionalAverages {
+  readonly series: RegionalSeries;
+  /** The kept copy was due to be read again and DWD did not answer. */
+  readonly stale: boolean;
+}
+
+/** The averages of all regions from one file. For a day count only the period `year` exists. */
 export async function getRegionalSeries(
   element: RegionalElement,
-  period: RegionalPeriod,
+  period: PublishedPeriod,
   deadline: Deadline,
-): Promise<{ readonly series: RegionalSeries; readonly stale: boolean }> {
+): Promise<RegionalAverages> {
   const { stale, value } = await files.get(filePath(element, period), deadline);
   return { series: value.series, stale };
 }
 
+const MONTHS_PER_YEAR = 12;
+
+/**
+ * The first months of every year put together, for which DWD has no file. All twelve are the year, and that is DWD's own
+ * value. Only for the elements with monthly averages.
+ * @param lastMonth the last month to count, 1 to 12. Without it, the last one that the newest year has.
+ */
+export async function getYearSoFar(
+  element: RegionalElement,
+  lastMonth: number | undefined,
+  deadline: Deadline,
+): Promise<RegionalAverages & { readonly period: RegionalPeriod }> {
+  const read =
+    lastMonth === MONTHS_PER_YEAR
+      ? []
+      : await readMonths(element, lastMonth ?? MONTHS_PER_YEAR, deadline);
+  const newestYear = read[0]?.series.lastYear;
+  const isOver = read.map(({ series }) => series.lastYear === newestYear);
+  const month = lastMonth ?? (isOver.includes(false) ? isOver.indexOf(false) : MONTHS_PER_YEAR);
+  if (month === MONTHS_PER_YEAR) {
+    const period = { kind: 'year' } as const;
+    return { ...(await getRegionalSeries(element, period, deadline)), period };
+  }
+  const counted = read.slice(0, month);
+  return {
+    period: { kind: 'year_so_far', month },
+    series: joinMonths(
+      counted.map(({ series }) => series),
+      ELEMENT_FACTS[element],
+    ),
+    stale: counted.some(({ stale }) => stale),
+  };
+}
+
+/** January to a month. Two at a time, as DWD is asked: more would only fill the queue that other calls wait in. */
+async function readMonths(
+  element: RegionalElement,
+  last: number,
+  deadline: Deadline,
+): Promise<RegionalAverages[]> {
+  const read: RegionalAverages[] = [];
+  for (let month = 1; month <= last; month += 2) {
+    const pair = month < last ? [month, month + 1] : [month];
+    const loads = pair.map((each) =>
+      getRegionalSeries(element, { kind: 'month', month: each }, deadline),
+    );
+    read.push(...(await Promise.all(loads)));
+  }
+  return read;
+}
+
+/**
+ * One series of several months, as DWD's yearly values follow from its monthly ones: amounts are added up, and the
+ * temperature is the plain mean of the months, whatever their length. Over all years and regions the yearly files differ
+ * from that by their rounding only, at most 0.01 °C, 0.3 mm and 0.4 h.
+ */
+function joinMonths(
+  months: readonly RegionalSeries[],
+  { decimals, isAmount }: ElementFacts,
+): RegionalSeries {
+  const firstYear = Math.max(...months.map((each) => each.firstYear));
+  const lastYear = Math.min(...months.map((each) => each.lastYear));
+  const scale = 10 ** decimals;
+  const join = (header: string, year: number): number => {
+    const steps = months.reduce(
+      (sum, series) => sum + toSteps(valueIn(series, header, year), scale),
+      0,
+    );
+    return fromSteps(isAmount ? steps : steps / months.length, scale);
+  };
+  const years = Array.from({ length: lastYear - firstYear + 1 }, (_, index) => firstYear + index);
+  return {
+    // The newest file has the newest month.
+    fileDate: months.reduce((newest, series) => laterDate(newest, series.fileDate), ''),
+    firstYear,
+    lastYear,
+    values: new Map(
+      REGIONAL_COLUMNS.map(({ header }) => [header, years.map((year) => join(header, year))]),
+    ),
+  };
+}
+
+const laterDate = (one: string, other: string): string =>
+  one.localeCompare(other) < 0 ? other : one;
+
+function valueIn(series: RegionalSeries, header: string, year: number): number {
+  const value = series.values.get(header)?.[year - series.firstYear];
+  if (value === undefined) throw new Error(`The series has no value of ${header} in ${year}.`);
+  return value;
+}
+
+/** A value as a whole number of the last digit of its file. Sums of these are exact, those of binary fractions are not. */
+const toSteps = (value: number, scale: number): number => Math.round(value * scale);
+
+/** Back to a value, rounded to the last digit. A half is rounded away from 0. */
+const fromSteps = (steps: number, scale: number): number =>
+  (Math.sign(steps) * Math.round(Math.abs(steps))) / scale + 0;
+
 const FOLDERS = { month: 'monthly', season: 'seasonal', year: 'annual' } as const;
 
-function filePath(element: RegionalElement, period: RegionalPeriod): string {
+function filePath(element: RegionalElement, period: PublishedPeriod): string {
   const { code, folder } = ELEMENT_FACTS[element];
   return `${ROOT}/${FOLDERS[period.kind]}/${folder}/regional_averages_${code}_${periodCode(period)}.txt`;
 }
 
-/** The period as DWD's file names have it: `year`, `summer`, or `06` for June. */
+/** The period as DWD's file names have it: `year`, `summer`, or `06` for June. January to June is `01-06`. */
 export function periodCode(period: RegionalPeriod): string {
   switch (period.kind) {
     case 'month':
-      return String(period.month).padStart(2, '0');
+      return twoDigits(period.month);
     case 'season':
       return period.season;
     case 'year':
       return 'year';
+    case 'year_so_far':
+      return `${twoDigits(1)}-${twoDigits(period.month)}`;
   }
 }
+
+const twoDigits = (month: number): string => String(month).padStart(2, '0');
 
 /** The years every file must have, so that each reference period can be averaged. */
 const REFERENCE_YEARS = {
@@ -396,12 +505,11 @@ export function compareWithReference(
   const count = inPeriod.length;
 
   const scale = 10 ** ELEMENT_FACTS[element].decimals;
-  const toSteps = (each: number) => Math.round(each * scale);
-  const fromSteps = (steps: number) => (Math.sign(steps) * Math.round(Math.abs(steps))) / scale + 0;
-  const sum = inPeriod.reduce((total, each) => total + toSteps(each), 0);
+  const steps = toSteps(value, scale);
+  const sum = inPeriod.reduce((total, each) => total + toSteps(each, scale), 0);
   return {
-    difference: fromSteps((toSteps(value) * count - sum) / count),
-    mean: fromSteps(sum / count),
-    percent: Math.round((toSteps(value) * count * 100) / sum),
+    difference: fromSteps((steps * count - sum) / count, scale),
+    mean: fromSteps(sum / count, scale),
+    percent: Math.round((steps * count * 100) / sum),
   };
 }

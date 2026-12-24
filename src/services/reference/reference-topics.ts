@@ -103,7 +103,7 @@ function listElements(): Row[] {
   const regional = new Map(
     REGIONAL_ELEMENTS.map((name): [string, string] => [
       name,
-      ELEMENT_FACTS[name].yearOnly ? 'year' : 'year, season, month',
+      ELEMENT_FACTS[name].yearOnly ? 'year' : 'year, season, month, year_so_far',
     ]),
   );
   const measured = CLIMATE_ELEMENTS.map(

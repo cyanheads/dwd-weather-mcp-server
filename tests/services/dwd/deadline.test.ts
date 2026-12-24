@@ -17,7 +17,7 @@ const LIMITS = [
   ['dwd_get_warnings', 30, 20],
   ['dwd_get_outlook', 30, 20],
   ['dwd_get_health_forecast', 30, 20],
-  ['dwd_get_regional_climate', 30, 20],
+  ['dwd_get_regional_climate', 45, 20],
   ['dwd_find_stations', 45, 30],
   ['dwd_compare_stations', 45, 30],
   ['dwd_get_observations', 52, 50],

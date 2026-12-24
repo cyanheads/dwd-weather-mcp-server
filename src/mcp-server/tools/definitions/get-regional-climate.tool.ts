@@ -15,16 +15,19 @@ import {
   yearsOf,
 } from '@/services/climate/reference-periods.js';
 import { ATTRIBUTION } from '@/services/dwd/attribution.js';
-import { startDeadline } from '@/services/dwd/deadline.js';
+import { type Deadline, startDeadline } from '@/services/dwd/deadline.js';
 import { REGIONAL_COLUMNS } from '@/services/places/regions.js';
 import {
   compareWithReference,
   ELEMENT_FACTS,
   findRegions,
   getRegionalSeries,
+  getYearSoFar,
+  type PublishedPeriod,
   periodCode,
   REGIONAL_ELEMENTS,
   REGIONAL_SPELLINGS,
+  type RegionalAverages,
   type RegionalElement,
   type RegionalPeriod,
   type RegionalSeries,
@@ -33,6 +36,7 @@ import {
   type Season,
   valuesOf,
 } from '@/services/regional/regional-series.js';
+import { spellingKey } from '@/services/text/spelling-key.js';
 import { monthName } from '@/services/time/calendar-date.js';
 import { type Column, fact, factList, joinBlocks, renderTable } from '../render/markdown.js';
 import { addNotice, noticeTrailer } from '../render/notice.js';
@@ -44,7 +48,12 @@ import { blankAsUnset, enumText } from '../schemas/text-input.js';
 const NAME = 'dwd_get_regional_climate';
 const MOST_ROWS = 200;
 
-const PERIOD_KINDS = ['year', 'season', 'month'] as const;
+const PERIOD_KINDS = ['year', 'season', 'month', 'year_so_far'] as const;
+type PeriodKind = (typeof PERIOD_KINDS)[number];
+const PERIOD_SPELLINGS: ReadonlyMap<string, PeriodKind> = new Map([
+  [spellingKey('year to date'), 'year_so_far'],
+  [spellingKey('ytd'), 'year_so_far'],
+]);
 
 const regionResult = z
   .object({
@@ -87,7 +96,7 @@ type Comparison = RegionResult['references'][number];
 
 export const getRegionalClimate = tool(NAME, {
   description:
-    "Get DWD's area average for Germany, one federal state or all of them side by side, for a year, season or month since 1881 (sunshine and counts of days since 1951), with its rank and its difference from one or more reference periods. Covers mean temperature, precipitation and sunshine, and for years the number of ice, frost, summer and hot days, tropical nights and wet days. Berlin is published together with Brandenburg, and Hamburg and Bremen with Lower Saxony.",
+    "Get DWD's area average for Germany, one federal state or all of them side by side, for a year, season or month since 1881 (sunshine and counts of days since 1951), with its rank and its difference from one or more reference periods. For the running year it compares the months that are over with the same months of every year. Covers mean temperature, precipitation and sunshine, and for years the number of ice, frost, summer and hot days, tropical nights and wet days. Berlin is published together with Brandenburg, and Hamburg and Bremen with Lower Saxony.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -103,9 +112,9 @@ export const getRegionalClimate = tool(NAME, {
         'What is averaged. temperature is the mean temperature. Counts of days exist for years only: ice_days (maximum below 0 °C), frost_days (minimum below 0 °C), summer_days (maximum 25 °C or more), hot_days (maximum 30 °C or more), tropical_nights (minimum 20 °C or more), wet_days_10mm and wet_days_20mm.',
       ),
     period: z
-      .preprocess(enumText(PERIOD_KINDS), z.enum(PERIOD_KINDS).optional())
+      .preprocess(enumText(PERIOD_KINDS, PERIOD_SPELLINGS), z.enum(PERIOD_KINDS).optional())
       .describe(
-        'year, season or month. Without it: season when season is sent, month when month is sent, otherwise year.',
+        'year, season, month or year_so_far, which is January to the last month that is over, compared with the same months of every year. Without it: season when season is sent, month when month is sent, year_so_far when only year is sent and that year is not over, otherwise year.',
       ),
     season: z
       .preprocess(enumText(SEASONS), z.enum(SEASONS).optional())
@@ -118,7 +127,9 @@ export const getRegionalClimate = tool(NAME, {
       .min(1)
       .max(12)
       .optional()
-      .describe('The calendar month, 1 to 12, for period month.'),
+      .describe(
+        'The calendar month, 1 to 12, for period month. With year_so_far, the last month to count.',
+      ),
     year: z
       .number()
       .int()
@@ -155,9 +166,22 @@ export const getRegionalClimate = tool(NAME, {
   output: z.object({
     element: z.enum(REGIONAL_ELEMENTS).describe('What is averaged.'),
     unit: z.string().describe('Unit of every value and mean in the result.'),
-    period: z.enum(PERIOD_KINDS).describe('Whether values are for years, seasons or months.'),
+    period: z
+      .enum(PERIOD_KINDS)
+      .describe('Whether values are for years, seasons, months or the first months of each year.'),
     season: z.enum(SEASONS).optional().describe('The season. Only with period season.'),
-    month: z.number().optional().describe('The calendar month, 1 to 12. Only with period month.'),
+    month: z
+      .number()
+      .optional()
+      .describe(
+        'The calendar month, 1 to 12, with period month. With year_so_far the last month counted, from January on.',
+      ),
+    method: z
+      .string()
+      .optional()
+      .describe(
+        'How this server computed the values of a year so far. Absent when they are those DWD publishes.',
+      ),
     year: z.number().describe('The year of the values in regions.'),
     order: z.enum(RANK_ORDERS).describe('Which value has rank 1: the highest or the lowest.'),
     regions: z
@@ -218,7 +242,7 @@ export const getRegionalClimate = tool(NAME, {
       code: JsonRpcErrorCode.ValidationError,
       when: 'The year is before the first one or not complete yet.',
       recovery:
-        'Choose a year between the first and last named in the message; a running year can be read month by month with period month.',
+        'Choose a year between the first and last named in the message. DWD adds a year, season or month once it has ended. For temperature, precipitation and sunshine of a running year send period year_so_far, or period month and a month that is over.',
     },
     {
       reason: 'limit_too_large',
@@ -277,9 +301,8 @@ export const getRegionalClimate = tool(NAME, {
     }
     const asked = readPeriod(input);
     if ('problem' in asked) throw ctx.fail('period_not_available', asked.problem);
-    const { period } = asked;
 
-    const { series, stale } = await getRegionalSeries(element, period, deadline);
+    const { period, series, stale } = await readAverages(input, asked.period, deadline);
     const { fileDate, firstYear, lastYear } = series;
     const year = input.year ?? lastYear;
     if (year < firstYear || year > lastYear) {
@@ -306,7 +329,11 @@ export const getRegionalClimate = tool(NAME, {
       ? await stageTable(ctx, toStageRequest(series, element, period))
       : undefined;
 
+    const method = describeMethod(element, period);
     addNotice(ctx, [
+      period.kind === 'year_so_far' && asked.period.kind === 'year'
+        ? `${year} is not over, so the values are for ${periodWord(period)} of each year.`
+        : undefined,
       ranked && limit.notice?.(ranking.length),
       ranked && offset >= ranked.length
         ? `offset ${offset} is past the end: the ranking has ${ranked.length} years.`
@@ -331,7 +358,8 @@ export const getRegionalClimate = tool(NAME, {
       unit: ELEMENT_FACTS[element].unit,
       period: period.kind,
       ...(period.kind === 'season' && { season: period.season }),
-      ...(period.kind === 'month' && { month: period.month }),
+      ...('month' in period && { month: period.month }),
+      ...(method !== undefined && { method }),
       year,
       order,
       regions: rankings.flatMap(({ region: { column, name }, years }) =>
@@ -362,7 +390,7 @@ export const getRegionalClimate = tool(NAME, {
   },
 
   format(result) {
-    const { month, next_offset, ranking, regions, season, table, unit } = result;
+    const { method, month, next_offset, ranking, regions, season, table, unit } = result;
     const text = joinBlocks([
       '## Regional climate',
       factList([
@@ -370,12 +398,15 @@ export const getRegionalClimate = tool(NAME, {
         fact('Unit', unit),
         fact('Period', result.period),
         season === undefined ? undefined : fact('Season', season),
-        month === undefined ? undefined : fact('Month', month),
+        month === undefined
+          ? undefined
+          : fact(result.period === 'month' ? 'Month' : 'Last month', month),
         fact('Year', result.year),
         fact('Rank 1', `${result.order} value`),
         fact('First year', result.first_year),
         fact('Last complete year', result.last_complete_year),
         fact('Computed by DWD on', result.file_date),
+        method === undefined ? undefined : fact('Method', method),
       ]),
       '### Regions',
       renderRegions(regions, unit),
@@ -397,6 +428,31 @@ export const getRegionalClimate = tool(NAME, {
   },
 });
 
+/** A period of the input. Of a year so far, the last month can be left out. */
+type AskedPeriod =
+  PublishedPeriod | { readonly kind: 'year_so_far'; readonly month?: number | undefined };
+
+/**
+ * The averages of the period asked for. A year that is not over has no yearly average, so when only the year was sent,
+ * its months so far answer for it.
+ */
+async function readAverages(
+  {
+    element,
+    period: sent,
+    year,
+  }: { element: RegionalElement; period?: PeriodKind | undefined; year?: number | undefined },
+  period: AskedPeriod,
+  deadline: Deadline,
+): Promise<RegionalAverages & { readonly period: RegionalPeriod }> {
+  if (period.kind === 'year_so_far') return getYearSoFar(element, period.month, deadline);
+  const published = { ...(await getRegionalSeries(element, period, deadline)), period };
+  const isNextYear = period.kind === 'year' && year === published.series.lastYear + 1;
+  if (!isNextYear || sent !== undefined || ELEMENT_FACTS[element].yearOnly) return published;
+  const soFar = await getYearSoFar(element, undefined, deadline);
+  return year === soFar.series.lastYear ? soFar : published;
+}
+
 /** The period asked for, or what is wrong with it. `month: 6` alone means June. */
 function readPeriod({
   element,
@@ -406,9 +462,9 @@ function readPeriod({
 }: {
   element: RegionalElement;
   month?: number | undefined;
-  period?: (typeof PERIOD_KINDS)[number] | undefined;
+  period?: PeriodKind | undefined;
   season?: Season | undefined;
-}): { period: RegionalPeriod } | { problem: string } {
+}): { period: AskedPeriod } | { problem: string } {
   if (season !== undefined && month !== undefined) {
     return { problem: 'season and month were both sent, and a period is one of them.' };
   }
@@ -419,11 +475,12 @@ function readPeriod({
   if (kind === 'season' && season !== undefined) return { period: { kind, season } };
   if (kind === 'month' && month !== undefined) return { period: { kind, month } };
   if (kind === 'year' && season === undefined && month === undefined) return { period: { kind } };
+  if (kind === 'year_so_far' && season === undefined) return { period: { kind, month } };
   return {
     problem:
-      kind === 'year'
-        ? `${season === undefined ? 'month' : 'season'} was sent with period year.`
-        : `period ${kind} was sent without ${kind}.`,
+      kind === 'season' || kind === 'month'
+        ? `period ${kind} was sent without ${kind}.`
+        : `${season === undefined ? 'month' : 'season'} was sent with period ${kind}.`,
   };
 }
 
@@ -431,7 +488,7 @@ function isWinter(period: RegionalPeriod): boolean {
   return period.kind === 'season' && period.season === 'winter';
 }
 
-/** `yearly`, `summer` or `June`, to put before a noun. */
+/** `yearly`, `summer`, `June` or `January to June`, to put before a noun. */
 function periodWord(period: RegionalPeriod): string {
   switch (period.kind) {
     case 'month':
@@ -440,7 +497,17 @@ function periodWord(period: RegionalPeriod): string {
       return period.season;
     case 'year':
       return 'yearly';
+    case 'year_so_far':
+      return period.month === 1 ? monthName(1) : `${monthName(1)} to ${monthName(period.month)}`;
   }
+}
+
+/** What this server did to get values that DWD has no file for. The yearly values of DWD follow from its months alike. */
+function describeMethod(element: RegionalElement, period: RegionalPeriod): string | undefined {
+  if (period.kind !== 'year_so_far') return;
+  const { month } = period;
+  const months = month === 1 ? 'the one monthly value' : `the ${month} monthly values`;
+  return `DWD publishes no value for a year so far. This server computed those for ${periodWord(period)} of every year, each the ${ELEMENT_FACTS[element].isAmount ? 'sum' : 'plain mean'} of ${months} that DWD publishes, as DWD's own yearly values follow from all twelve.`;
 }
 
 function toComparison(
@@ -459,7 +526,7 @@ function toComparison(
     difference,
     difference_unit: element === 'temperature' ? 'K' : unit,
     ...(isAmount && { percent_of_normal: percent }),
-    method: `Plain average of DWD's ${to - from + 1} ${periodWord(period)} values from ${from} to ${to}; ${isAmount ? 'difference and percentage were' : 'the difference was'} computed before rounding.`,
+    method: `Plain average of ${period.kind === 'year_so_far' ? 'the' : "DWD's"} ${to - from + 1} ${periodWord(period)} values from ${from} to ${to}; ${isAmount ? 'difference and percentage were' : 'the difference was'} computed before rounding.`,
   };
 }
 
@@ -495,7 +562,7 @@ function toStageRequest(
       name: 'period',
       type: 'VARCHAR',
       description:
-        'year, a season such as summer, or a month from 01 to 12. The same in every row.',
+        'year, a season such as summer, a month from 01 to 12, or 01-06 for January to June. The same in every row.',
     },
   ];
   const code = periodCode(period);
