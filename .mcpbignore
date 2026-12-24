@@ -37,3 +37,4 @@
 /biome.json
 /tsconfig*.json
 /vitest.config.ts
+/.DS_Store

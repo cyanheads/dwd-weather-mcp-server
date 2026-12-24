@@ -8,7 +8,7 @@
     "url": "https://github.com/cyanheads"
   },
   "homepage": "https://github.com/cyanheads/dwd-weather-mcp-server#readme",
-  "repository": "https://github.com/cyanheads/dwd-weather-mcp-server",
+  "repository": "git+https://github.com/cyanheads/dwd-weather-mcp-server.git",
   "license": "Apache-2.0",
   "keywords": [
     "mcp",
@@ -34,13 +34,13 @@
   "interface": {
     "displayName": "dwd-weather-mcp-server",
     "shortDescription": "Get DWD weather, forecasts, warnings, rain radar and pollen for any place in Germany, and rank station climate records back to the 19th century via MCP. STDIO or Streamable HTTP.",
-    "longDescription": "Read-only access to Deutscher Wetterdienst (DWD), Germany's national weather service, by place name. See current conditions, the 10-day forecast, radar rain for the next two hours, official severe-weather warnings, pollen and UV, and what the forecasters write for each state. Look up any station's measurements back to the 19th century and see whether a hot day or a wet month was a record, with the gaps, station moves and quality flags that decide whether the record holds. Unofficial, and not endorsed by DWD.",
+    "longDescription": "Read-only access to Deutscher Wetterdienst (DWD), Germany's national weather service, by place name. See current conditions, the 10-day forecast, radar rain for the next two hours, official severe-weather warnings, pollen and UV, and what the forecasters write for each state. Look up what a station has measured, at some stations back to the 19th century, and see whether a hot day or a wet month was a record, with the gaps, station moves and quality flags that decide whether the record holds. Unofficial, and not endorsed by DWD.",
     "developerName": "cyanheads",
     "category": "research",
     "capabilities": [
       "Read"
     ],
-    "websiteURL": "https://github.com/cyanheads/dwd-weather-mcp-server#readme",
+    "websiteURL": "https://github.com/cyanheads/dwd-weather-mcp-server",
     "defaultPrompt": []
   }
 }

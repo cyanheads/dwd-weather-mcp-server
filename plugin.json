@@ -9,7 +9,7 @@
     "url": "https://caseyjhand.com"
   },
   "homepage": "https://github.com/cyanheads/dwd-weather-mcp-server#readme",
-  "repository": "https://github.com/cyanheads/dwd-weather-mcp-server",
+  "repository": "git+https://github.com/cyanheads/dwd-weather-mcp-server.git",
   "license": "Apache-2.0",
   "keywords": [
     "mcp",
