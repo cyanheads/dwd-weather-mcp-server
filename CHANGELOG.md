@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.1.2](changelog/0.1.x/0.1.2.md) — 2026-12-24
+
+Fixes 12x rain-radar rate scaling, adds archive-backed hourly gusts and vapour pressure, surfaces ended station records, and adds observation summaries, regional year-so-far comparisons, and village lookup.
+
 ## [0.1.1](changelog/0.1.x/0.1.1.md) — 2026-12-24
 
 First release: current weather, forecasts, rain radar, official warnings, pollen and UV for places in Germany, plus station and regional climate records from Deutscher Wetterdienst (DWD) open data, with SQL over staged rows. Places by name, no API key, STDIO or Streamable HTTP.
