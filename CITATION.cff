@@ -3,7 +3,7 @@ message: "If you use this software, please cite it as below."
 title: dwd-weather-mcp-server
 abstract: "Get DWD weather, forecasts, warnings, rain radar and pollen for any place in Germany, and rank station climate records back to the 19th century via MCP. STDIO or Streamable HTTP."
 type: software
-version: 0.1.0
+version: 0.1.1
 authors:
   - family-names: Hand
     given-names: Casey
