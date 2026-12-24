@@ -76,7 +76,7 @@ const definition = tool(NAME, {
     {
       reason: 'invalid_sql',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'Not one read-only SELECT, a refused function, more than 40 tables, or a syntax or column error.',
+      when: 'Not one read-only SELECT, a refused function, more than 60 tables, or a syntax or column error.',
       recovery:
         'Correct the SQL as the message says. It has to be one SELECT over the staged tables; dwd_dataframe_describe shows their column names.',
       thrownBy: 'service',

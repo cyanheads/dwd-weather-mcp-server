@@ -33,7 +33,7 @@ const steps = (count: number, first: string, next: (before: string) => string, k
 describe('the tables of a query', () => {
   const REFUSAL = {
     message:
-      'A query may read from 40 tables, and this one has more, each use counted. Read a table once, and tell its rows apart with GROUP BY, FILTER or a window.',
+      'A query may read from 60 tables, and this one has more, each use counted. Read a table once, and tell its rows apart with GROUP BY, FILTER or a window.',
     reason: 'invalid_sql',
   };
   const ONE = 'WITH one AS (SELECT 1 AS a)';
@@ -56,27 +56,22 @@ describe('the tables of a query', () => {
       (count) =>
         `SELECT max(n) AS n FROM (${times(count, () => 'SELECT 1 AS n FROM {days}', ' UNION ALL ')})`,
     ],
-  ])('are 40 at most: %s', async (_, build) => {
-    expect(await rowsOf(build(40))).toEqual([{ n: 1 }]);
-    expect(await failure(build(41))).toMatchObject(REFUSAL);
+  ])('are 60 at most: %s', async (_, build) => {
+    expect(await rowsOf(build(60))).toEqual([{ n: 1 }]);
+    expect(await failure(build(61))).toMatchObject(REFUSAL);
   });
 
   it('count again for each use of a step that is NOT MATERIALIZED, and once otherwise', async () => {
     const build = (count: number, kind: string) =>
       `${steps(count, 'SELECT 1 AS n', (before) => `SELECT p.n FROM ${before} p, ${before} q`, kind)} SELECT n FROM s${count}`;
     expect(await rowsOf(build(3, 'NOT MATERIALIZED '))).toEqual([{ n: 1 }]);
-    expect(await failure(build(5, 'NOT MATERIALIZED '))).toMatchObject(REFUSAL);
+    expect(await failure(build(7, 'NOT MATERIALIZED '))).toMatchObject(REFUSAL);
     expect(await rowsOf(build(15, ''))).toEqual([{ n: 1 }]);
     expect(await rowsOf(build(15, 'MATERIALIZED '))).toEqual([{ n: 1 }]);
   });
 });
 
 describe('subqueries in subqueries', () => {
-  const REFUSAL = {
-    message:
-      'Subqueries may be 10 deep, and these go deeper. Put the inner ones in a WITH before the SELECT.',
-    reason: 'invalid_sql',
-  };
   const nested = (count: number, open: (level: number) => string, close: string) =>
     `${times(count, open, '')}1${close.repeat(count)}`;
 
@@ -96,14 +91,12 @@ describe('subqueries in subqueries', () => {
       (count) =>
         `SELECT 1 AS n FROM ${nested(count, () => '(SELECT 1) a, (SELECT 1 FROM ', ') b').replace('FROM 1', 'FROM (SELECT 1) c')}`,
     ],
-  ])('are 10 deep at most: %s', async (_, build) => {
-    expect(await rowsOf(build(10))).toEqual([{ n: 1 }]);
-    expect(await failure(build(11))).toMatchObject(REFUSAL);
-  });
-
-  it('may go deeper where each only reads from the next', async () => {
-    const build = (count: number) =>
-      `SELECT 1 AS n FROM ${'(SELECT * FROM '.repeat(count)}(SELECT 1)${')'.repeat(count)}`;
+    [
+      'that each read from the next',
+      (count) =>
+        `SELECT 1 AS n FROM ${'(SELECT * FROM '.repeat(count)}(SELECT 1)${')'.repeat(count)}`,
+    ],
+  ])('may be 30 deep: %s', async (_, build) => {
     expect(await rowsOf(build(30))).toEqual([{ n: 1 }]);
   });
 });
@@ -226,7 +219,7 @@ describe('a statement that is too large', () => {
       return canvas.query(text, options);
     };
     vi.spyOn(tables, 'open').mockResolvedValueOnce({ query } as CanvasInstance);
-    expect(await failure(`SELECT 1 FROM ${times(41, () => 'range(1)')}`)).toMatchObject({
+    expect(await failure(`SELECT 1 FROM ${times(61, () => 'range(1)')}`)).toMatchObject({
       reason: 'invalid_sql',
     });
     expect(asked).toEqual([expect.stringContaining('json_serialize_sql')]);

@@ -1,24 +1,26 @@
 /**
  * @fileoverview Works out how large a statement is once the engine has written it out: the columns for each star, the
- * expression for each alias, and the query for a name of its WITH. The engine plans a statement in one piece, so its
- * size is bounded before that. Where the parse leaves a size open, the larger one counts.
+ * expression for each alias, and the query for a name of its WITH. The engine plans a statement in one piece: neither the
+ * time limit of a query nor its memory limit ends that, and a few hundred characters can keep it busy for minutes and
+ * fill gigabytes. So the size is bounded before. Where the parse leaves a size open, the larger one counts.
  * @module services/canvas/statement-size
  */
 
 import { invalidSql, resultTooLarge } from './sql-errors.js';
 import { columnsIn, nodesIn, type SqlNode } from './sql-tree.js';
 
-/** The most tables that all parts of a statement may read together, each use counted. */
-const MAX_TABLES = 40;
+/**
+ * The most tables that all parts of a statement may read together, each use counted: enough for one subquery for each
+ * year from 1961 to 2020. A join of 60 is planned in 1 s, of 80 in up to 7, of 150 in more than a query may take, and one
+ * of 200 was not done after half a minute.
+ */
+const MAX_TABLES = 60;
 
 /** The most columns of one SELECT, with the fields in its records counted. */
 const MAX_COLUMNS = 1000;
 
 /** The most columns and values in all expressions together. SQL of the length allowed can't name more by itself. */
 const MAX_TERMS = 5000;
-
-/** How deep subqueries may be in each other, where the inner one can look at the outer. */
-const MAX_DEPTH = 10;
 
 /** SUMMARIZE works out about this many figures for each column. */
 const TERMS_PER_SUMMARY = 15;
@@ -91,7 +93,6 @@ interface Scope {
   readonly aliases: Map<string, Value>;
   /** Of the query so far. */
   readonly cost: Cost;
-  readonly depth: number;
   readonly outer?: Scope;
   /** What the FROM has so far. */
   readonly relations: (Relation & { name: string })[];
@@ -108,13 +109,12 @@ const PLAIN: Value = { ...NOTHING, fields: 1, terms: 1 };
  *
  * @param query The query of the statement in the parse tree.
  * @param staged The columns of the staged tables that it names, by table in lower case.
- * @throws {McpError} `invalid_sql` for too many tables or levels, `result_too_large` for too many columns.
+ * @throws {McpError} `invalid_sql` for too many tables, `result_too_large` for too many columns.
  */
 export function checkSize(query: SqlNode, staged: Scope['staged']): void {
   sizeOfQuery(query, {
     aliases: new Map(),
     cost: { tables: 0, terms: 0 },
-    depth: 0,
     relations: [],
     staged,
     steps: new Map(),
@@ -123,11 +123,6 @@ export function checkSize(query: SqlNode, staged: Scope['staged']): void {
 
 /** @param outer The place where the query stands. */
 function sizeOfQuery(query: SqlNode, outer: Scope): Cost & Relation {
-  if (outer.depth > MAX_DEPTH) {
-    throw invalidSql(
-      `Subqueries may be ${MAX_DEPTH} deep, and these go deeper. Put the inner ones in a WITH before the SELECT.`,
-    );
-  }
   const scope: Scope = {
     ...outer,
     aliases: new Map(),
@@ -266,10 +261,8 @@ function sizeOfTable(table: SqlNode, scope: Scope): Relation {
       return { byName: new Map(), unnamed: 1, width: SHOWN_COLUMNS };
     }
     case 'SUBQUERY': {
-      // It can look at what is to its left.
-      const depth = scope.depth + (scope.relations.length > 0 ? 1 : 0);
       const { node } = table.subquery as { node: SqlNode };
-      const size = sizeOfQuery(node, { ...scope, depth });
+      const size = sizeOfQuery(node, scope);
       spend(scope, asTable(size));
       return size;
     }
@@ -309,7 +302,7 @@ function sizeOfValue(part: unknown, scope: Scope): Value {
   if (Array.isArray(part)) return sumOf(part, scope);
   const node = part as SqlNode;
   if (typeof node.type === 'string' && node.type.endsWith('_NODE')) {
-    const size = sizeOfQuery(node, { ...scope, depth: scope.depth + 1 });
+    const size = sizeOfQuery(node, scope);
     const isRecord = largestColumn(size) > 1;
     return { ...NOTHING, ...asTable(size), fields: isRecord ? size.width : 1, isRecord };
   }
