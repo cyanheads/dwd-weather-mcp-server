@@ -1,0 +1,1775 @@
+/**
+ * @fileoverview `dwd_get_observations` through its whole contract, with DWD's servers as the only fake: which period is
+ * served, why values are missing, what happens to parts DWD does not deliver, and the text of a result read back against
+ * its structured content. Stations are real; expected figures are worked out by hand.
+ * @module tests/tools/get-observations.tool.test
+ */
+
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  hourlyArchive,
+  type NowGroup,
+  notFound,
+  nowArchive,
+  nowFile,
+  pastFileName,
+  pastFolder,
+  pastListing,
+  recentFile,
+  zipAnswer,
+} from '../helpers/climate-files.js';
+import { htmlPage } from '../helpers/dwd-answers.js';
+import { type Answer, never, useFakeDwd } from '../helpers/fake-dwd.js';
+import { cellsAnswer, MAPS } from '../helpers/fake-map.js';
+import {
+  type MeasuredRow,
+  type Measurements,
+  measurementAnswer,
+  valuesAnswer,
+} from '../helpers/measurement-server.js';
+import { type ReadBlock, type ReadItem, readMarkdown } from '../helpers/read-markdown.js';
+import { STATION_LIST, stationListAnswer } from '../helpers/station-list.js';
+import {
+  CATALOGUE,
+  CLIMATE,
+  type ClimateLists,
+  catalogueAnswer,
+  type DefinitionRow,
+  listAsked,
+  PAIRS,
+  type SeriesRow,
+  SITES,
+  type SiteRow,
+  times,
+} from '../helpers/station-server.js';
+import { pass, track, useFakeClock } from '../helpers/tracked-call.js';
+
+/** 10:00 in Germany. */
+useFakeClock('2026-12-24T09:00:00Z');
+const dwd = useFakeDwd();
+
+type GetObservations =
+  typeof import('@/mcp-server/tools/definitions/get-observations.tool.js')['getObservations'];
+type Input = Parameters<typeof runToolContract<GetObservations>>[1];
+
+/** Each test has the tool of a process that has just started. */
+let tool: GetObservations;
+async function startTool(): Promise<void> {
+  vi.resetModules();
+  tool = (await import('@/mcp-server/tools/definitions/get-observations.tool.js')).getObservations;
+}
+beforeEach(startTool);
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+const STATIONS: readonly SiteRow[] = [
+  ...SITES,
+  ['3023', 'Lingen', '1950-12-01', '2020-12-31', '7.3081', '52.5181', '22'],
+];
+const NEWEST_DAY = '2026-12-23T00:00:00';
+const RECORDS: readonly SeriesRow[] = [
+  ['1443', 'P1D_T2M_X', '1881-01-01T00:00:00', NEWEST_DAY],
+  ['1443', 'P1D_T2M_N', '1881-01-01T00:00:00', NEWEST_DAY],
+  ['1443', 'P1D_RR', '1874-01-01T00:00:00', NEWEST_DAY],
+  ['1443', 'P1D_SH', '1874-01-01T07:00:00', '2026-12-23T06:00:00'],
+  ['1443', 'P1D_F', '1949-01-01T00:00:00', NEWEST_DAY],
+  ['1443', 'P1D_RF', '1949-01-01T00:00:00', NEWEST_DAY],
+  ['1443', 'P1M_T2M_X', '1881-01-01T00:00:00', '2026-11-01T00:00:00'],
+  ['1443', 'P1Y_T2M_N', '1881-01-01T00:00:00', '2025-01-01T00:00:00'],
+  ['1443', 'PT1H_T2M', '1951-01-01T00:00:00', '2026-12-23T23:00:00'],
+  ['1443', 'PT1H_SD', '1951-01-01T03:00:00', '2026-12-23T23:00:00'],
+  ['1443', 'PT10M_T2M', '2001-11-01T00:00:00', '2026-12-23T09:00:00'],
+  ['1346', 'P1D_T2M_X', '1945-01-01T00:00:00', NEWEST_DAY],
+  ['1346', 'P1D_RR', '1941-01-01T00:00:00', NEWEST_DAY],
+  // Freiburg-Herdern has ended, and Feldberg has never had fresh snow.
+  ['1447', 'P1D_T2M_X', '1947-01-01T00:00:00', '1985-06-30T00:00:00'],
+  ['757', 'P1D_SH-N', '1990-10-01T07:00:00', '2026-12-23T06:00:00'],
+  ['5792', 'P1D_SH', '1900-10-28T07:00:00', '2026-12-23T06:00:00'],
+  ['5792', 'P1D_SH-N', '1937-11-01T07:00:00', '2026-12-23T06:00:00'],
+  ['5792', 'PT1H_N', '1949-01-01T00:00:00', '2026-12-23T23:00:00'],
+  ['3023', 'P1D_T2M_X', '1951-01-01T00:00:00', '2016-12-31T00:00:00'],
+  ['3023', 'PT1H_T2M', '1951-01-01T00:00:00', '2016-12-31T23:00:00'],
+  ['3023', 'PT10M_T2M_X', '2009-12-01T00:00:00', '2016-12-31T23:50:00'],
+];
+
+const OLD_ROUTINE =
+  'Klimadaten aus Klimaroutine des DWD (3 Termine: um  07, 14, 21 MOZ, ab 01.01.1987 07:30,14:30,21:30 MEZ)';
+const NEW_ROUTINE = 'Klimadaten aus der Klimaroutine nach 1.4.2001, generiert aus SYNOP-Meldungen';
+const DEFINITIONS: readonly DefinitionRow[] = [
+  [
+    '1443',
+    'P1D_T2M_X',
+    '1949-05-01',
+    '2001-03-31',
+    OLD_ROUTINE,
+    '21:30 VT. - 21:30 MEZ (bis 1986 MOZ)',
+  ],
+  ['1443', 'P1D_T2M_X', '2001-04-01', '2026-12-22', NEW_ROUTINE, '00:00 - 24:00 UTC gemessen'],
+  ['1443', 'P1D_RR', '2001-04-01', '2026-12-22', 'Niederschlagsdaten', '05:51 - 05:50 FT. UTC'],
+  ['1443', 'PT1H_SD', '1951-01-01', '2002-06-30', 'Campbell-Stokes', 'Stundenwerte in WOZ'],
+  ['1443', 'PT1H_SD', '2002-07-01', '2026-12-22', 'SYNOP-Meldungen', 'Stundenwerte in UTC'],
+];
+
+const DAY_MS = 86_400_000;
+const at = (stamp: string, value: number | string, codes: Partial<MeasuredRow> = {}) => ({
+  code: '1443',
+  stamp,
+  value,
+  ...codes,
+});
+/** A value for each day, 0.0 to 29.9 over and over. */
+function daily(from: string, to: string, codes: Partial<MeasuredRow> = {}): MeasuredRow[] {
+  const first = Date.parse(from);
+  return Array.from({ length: (Date.parse(to) - first) / DAY_MS + 1 }, (_, day) =>
+    at(new Date(first + day * DAY_MS).toISOString().slice(0, 10), (day % 300) / 10, codes),
+  );
+}
+function clock(from: string, to: string, minutes: number, codes: Partial<MeasuredRow> = {}) {
+  const rows: MeasuredRow[] = [];
+  for (let ms = Date.parse(`${from}Z`); ms <= Date.parse(`${to}Z`); ms += minutes * 60_000) {
+    rows.push(at(new Date(ms).toISOString().slice(0, 19), 5, codes));
+  }
+  return rows;
+}
+
+const MAXIMA = [
+  ...daily('2026-10-01', '2026-12-19'),
+  at('2026-12-20', 8.1),
+  at('2026-12-21', 7.4, { flag: 5, level: 3 }),
+  at('2026-12-23', 6.6),
+];
+const RAIN = [at('2026-12-20', 0), at('2026-12-22', 12.3), at('2026-12-23', 0.4)];
+
+interface World extends ClimateLists {
+  /**
+   * Answers that take the place of the usual ones, in turn, by what is asked for: a layer such as `P1D_RR`, a series of
+   * the inventory such as `series P1D_RR`, or a list.
+   */
+  readonly instead?: Readonly<Record<string, readonly Answer[]>>;
+  readonly values?: Measurements;
+}
+
+/** What a request to the climate server asks for, in the words of {@link World}. */
+function askedFor(url: URL): string {
+  const list = listAsked(url);
+  const property = /OBSERVED_PROPERTY_CODE='OBS_DEU_([^']+)'/.exec(
+    url.searchParams.get('CQL_FILTER') ?? '',
+  )?.[1];
+  if (list === undefined) {
+    return (url.searchParams.get('typeNames') ?? '').replace('CDC:OBS_DEU_', '');
+  }
+  return property === undefined ? list : `${list} ${property}`;
+}
+/** What was asked of the climate server so far, in order. */
+const asked = (): string[] =>
+  dwd.sent.filter(({ url }) => url.host === 'cdc.dwd.de').map(({ url }) => askedFor(url));
+
+function serve({ instead = {}, values, ...lists }: World = {}, count = 40): void {
+  const left = new Map(Object.entries(instead).map(([what, answers]) => [what, [...answers]]));
+  const usual = measurementAnswer(
+    { P1D_RR: RAIN, P1D_T2M_X: MAXIMA, 'P1D_SH-N': [], ...values },
+    { definitions: DEFINITIONS, series: RECORDS, sites: STATIONS, ...lists },
+  );
+  dwd.answer(
+    CLIMATE,
+    ...times(count, (request) => {
+      const own = left.get(askedFor(new URL(request.url)))?.shift();
+      if (own === undefined) return usual(request);
+      return typeof own === 'function' ? own(request) : own;
+    }),
+  );
+}
+const down: Answer = () => htmlPage(504);
+
+async function call(input: Input, signal?: AbortSignal) {
+  const { content, isError, structuredContent } = await runToolContract(tool, input, {
+    ...(signal && { context: { signal } }),
+  });
+  const [text = '', trailer = ''] = content.map((block) =>
+    block.type === 'text' ? block.text : '',
+  );
+  return { data: structuredContent as Record<string, any>, isError, text, trailer };
+}
+
+/** An answer. An error fails the test. */
+async function get(input: Input) {
+  const result = await call(input);
+  expect(result.isError, result.text).toBeFalsy();
+  return result;
+}
+
+async function errorOf(input: Input) {
+  const { data, isError, text } = await call(input);
+  expect(isError, text).toBe(true);
+  const { code, data: details, message } = data.error;
+  // Both surfaces name the error. The text has the names to send back in code spans.
+  expect(text.replaceAll('`', '')).toContain(message);
+  expect(text).toMatch(new RegExp(`\\(reason ${details.reason}[ )]`));
+  return { code, details, message, reason: details.reason };
+}
+
+const FREIBURG = { station_id: 'cdc:1443' };
+const MAXIMUM = { ...FREIBURG, elements: ['temperature_max'] };
+const BOTH = { ...FREIBURG, elements: ['temperature_max', 'precipitation'] };
+
+const DATA_CREDIT =
+  'Based on data from Deutscher Wetterdienst (CC BY 4.0); units converted and values selected or summarised by this server.';
+const PLACES_CREDIT = 'Places and warning areas: © GeoBasis-DE / BKG (data modified)';
+
+describe('daily values of two elements', () => {
+  it('stand at their day, with what is missing and what is doubtful', async () => {
+    serve();
+    const { data } = await get({ ...BOTH, end: '2026-12-22', start: '2026-12-20' });
+    expect(data).toEqual({
+      attribution: [DATA_CREDIT, PLACES_CREDIT],
+      elements: [
+        {
+          coverage: {
+            expected: 3,
+            first: '1881-01-01',
+            gap_count: 1,
+            gaps: [{ from: '2026-12-22', missing: 1, to: '2026-12-22' }],
+            last: '2026-12-23',
+            present: 2,
+          },
+          day_definitions: [
+            {
+              covers: '00:00 to 24:00 UTC',
+              from: '2001-04-01',
+              text: `${NEW_ROUTINE}\n00:00 - 24:00 UTC gemessen`,
+              to: '2026-12-22',
+            },
+          ],
+          element: 'temperature_max',
+          meaning: 'highest air temperature of the day, 2 m above ground',
+          source: 'wfs',
+          status: 'has_gaps',
+          unit: '°C',
+        },
+        {
+          coverage: {
+            expected: 3,
+            first: '1874-01-01',
+            gap_count: 1,
+            gaps: [{ from: '2026-12-21', missing: 1, to: '2026-12-21' }],
+            last: '2026-12-23',
+            present: 2,
+          },
+          day_definitions: [
+            {
+              covers: '05:51 UTC to 05:50 UTC on the day after',
+              from: '2001-04-01',
+              text: 'Niederschlagsdaten\n05:51 - 05:50 FT. UTC',
+              to: '2026-12-22',
+            },
+          ],
+          element: 'precipitation',
+          meaning: 'precipitation total of the day',
+          source: 'wfs',
+          status: 'has_gaps',
+          unit: 'mm',
+        },
+      ],
+      elements_not_read: [],
+      period: { end: '2026-12-22', interval: 'day', start: '2026-12-20', timezone: 'date' },
+      relocations: [],
+      rows: [
+        { time: '2026-12-20', values: { precipitation: 0, temperature_max: 8.1 } },
+        {
+          quality: {
+            temperature_max: {
+              flag: 5,
+              flag_text: 'objected to',
+              level: 3,
+              level_text: 'automatic check and correction',
+            },
+          },
+          time: '2026-12-21',
+          values: { temperature_max: 7.4 },
+        },
+        { time: '2026-12-22', values: { precipitation: 12.3 } },
+      ],
+      station: {
+        alternatives: [
+          {
+            distance_km: 20.8,
+            elevation_m: 1486.07,
+            first: '1945-01-01',
+            id: 'cdc:1346',
+            last: '2026-12-23',
+            name: 'Feldberg/Schwarzwald',
+          },
+        ],
+        chosen_because: 'This station was requested.',
+        elevation_m: 236.46,
+        id: 'cdc:1443',
+        latitude: 48.0232,
+        longitude: 7.8343,
+        name: 'Freiburg',
+        state: 'Baden-Württemberg',
+      },
+      totalCount: 3,
+    });
+  });
+
+  it('are asked for once each, and without a date', async () => {
+    serve();
+    await get({ ...BOTH, end: '2026-12-22', start: '2026-12-20' });
+    await get({ ...BOTH, end: '2026-11-30', start: '2026-11-01' });
+    const measured = dwd.sent.filter(({ url }) => askedFor(url).startsWith('P1D_'));
+    expect(
+      measured.map(({ url }) => [askedFor(url), url.searchParams.get('CQL_FILTER')]).toSorted(),
+    ).toEqual([
+      ['P1D_RR', "SDO_CODE='1443'"],
+      ['P1D_T2M_X', "SDO_CODE='1443'"],
+    ]);
+  });
+
+  it('are named as people name them, and an element sent twice counts once', async () => {
+    serve();
+    const { data } = await get({
+      ...FREIBURG,
+      // The second name has its accent as a letter of its own.
+      elements: ['tmax', 'Ho\u0308chsttemperatur', 'RAIN'] as never,
+      end: '22.12.2026',
+      interval: ' Day ' as never,
+      start: '20.12.2026',
+    });
+    expect(data.elements.map(({ element }: { element: string }) => element)).toEqual([
+      'temperature_max',
+      'precipitation',
+    ]);
+    expect(data.rows).toHaveLength(3);
+  });
+});
+
+describe('the period', () => {
+  const periodOf = async (input: Input) => {
+    const { data } = await get(input);
+    return [data.period.start, data.period.end, data.period.timezone];
+  };
+
+  it('is the newest 31 days, 24 months or 30 years when none is sent', async () => {
+    serve({ values: { P1M_T2M_X: [at('2026-11-01', 8)], P1Y_T2M_N: [at('2025-01-01', 7)] } });
+    expect(await periodOf(MAXIMUM)).toEqual(['2026-11-23', '2026-12-23', 'date']);
+    expect(await periodOf({ ...MAXIMUM, interval: 'month' })).toEqual([
+      '2024-12',
+      '2026-11',
+      'date',
+    ]);
+    const minimum = { ...FREIBURG, elements: ['temperature_min' as const] };
+    expect(await periodOf({ ...minimum, interval: 'year' })).toEqual(['1996', '2025', 'date']);
+  });
+
+  it('is the newest 48 hours when none is sent', async () => {
+    serve({ values: { PT1H_T2M: clock('2026-12-21T00:00:00', '2026-12-23T23:00:00', 60) } });
+    const { data } = await get({ ...FREIBURG, elements: ['temperature'], interval: 'hour' });
+    expect(data.period).toEqual({
+      end: '2026-12-23T23:00:00Z',
+      interval: 'hour',
+      start: '2026-12-22T00:00:00Z',
+      timezone: 'UTC',
+    });
+    expect(data).toMatchObject({
+      elements: [{ coverage: { expected: 48, present: 48 }, status: 'complete' }],
+      totalCount: 48,
+    });
+  });
+
+  it('is that of a record that ended long ago when none is sent', async () => {
+    serve({ values: { P1D_T2M_X: [at('1985-06-30', 24, { code: '1447' })] } });
+    const { data } = await get({ elements: ['temperature_max'], station_id: 'cdc:1447' });
+    expect(data.period).toMatchObject({ end: '1985-06-30', start: '1985-05-31' });
+    expect(data.rows).toHaveLength(1);
+  });
+
+  it('runs from a start to the newest value, and up to an end for its usual length', async () => {
+    serve();
+    expect(await periodOf({ ...MAXIMUM, start: '2026-12-01' })).toEqual([
+      '2026-12-01',
+      '2026-12-23',
+      'date',
+    ]);
+    expect(await periodOf({ ...MAXIMUM, end: '2019-07-25' })).toEqual([
+      '2019-06-25',
+      '2019-07-25',
+      'date',
+    ]);
+    // A blank date is one that was not sent.
+    expect(await periodOf({ ...MAXIMUM, end: ' ', start: '' })).toEqual([
+      '2026-11-23',
+      '2026-12-23',
+      'date',
+    ]);
+  });
+
+  it.each([
+    ['2026-03-29', '2026-03-29T00:00:00Z', '2026-03-29T22:00:00Z', 23],
+    ['2026-10-25', '2026-10-24T23:00:00Z', '2026-10-25T23:00:00Z', 25],
+    ['2019-07-25', '2019-07-24T23:00:00Z', '2019-07-25T22:00:00Z', 24],
+  ])('of hours on %s is the German day', async (date, start, end, hours) => {
+    const day = Date.parse(date);
+    const [from, to] = [-1, 2].map((days) => new Date(day + days * DAY_MS).toISOString());
+    serve({ values: { PT1H_T2M: clock(from?.slice(0, 19) ?? '', to?.slice(0, 19) ?? '', 60) } });
+    const { data } = await get({
+      ...FREIBURG,
+      elements: ['temperature'],
+      end: date,
+      interval: 'hour',
+      start: date,
+    });
+    expect(data.period).toMatchObject({ end, start });
+    expect(data.elements[0].coverage).toMatchObject({ expected: hours, present: hours });
+    expect([data.rows[0].time, data.rows.at(-1).time, data.rows.length]).toEqual([
+      start,
+      end,
+      hours,
+    ]);
+  });
+
+  it('may have both ends as clock times, German ones unless they say otherwise', async () => {
+    serve({ values: { PT1H_T2M: clock('2019-07-25T00:00:00', '2019-07-26T00:00:00', 60) } });
+    const hours = { ...FREIBURG, elements: ['temperature' as const], interval: 'hour' as const };
+    expect(
+      await periodOf({ ...hours, end: '2019-07-25T16:00', start: '2019-07-25T14:30' }),
+    ).toEqual(['2019-07-25T13:00:00Z', '2019-07-25T14:00:00Z', 'UTC']);
+    expect(
+      await periodOf({ ...hours, end: '2019-07-25T16:00Z', start: '2019-07-25T16:00+02:00' }),
+    ).toEqual(['2019-07-25T14:00:00Z', '2019-07-25T16:00:00Z', 'UTC']);
+  });
+});
+
+const TODAY_TAIL =
+  'DWD adds daily values between about 08:45 and 10:00 UTC, and dwd_get_observations with interval 10min already covers today.';
+
+describe('why values are missing', () => {
+  const only = async (input: Input) => {
+    const { data } = await get(input);
+    const [element] = data.elements;
+    return { data, element, notice: data.notice as string | undefined };
+  };
+
+  it('never measured, with the nearest station that has the element', async () => {
+    serve();
+    const { data, element, notice } = await only({ ...FREIBURG, elements: ['fresh_snow'] });
+    expect(element).toEqual({
+      element: 'fresh_snow',
+      meaning: expect.any(String),
+      nearest_station_with_element: {
+        distance_km: 13.9,
+        elevation_m: 445,
+        first: '1990-10-01',
+        id: 'cdc:757',
+        last: '2026-12-23',
+        name: 'Buchenbach',
+      },
+      source: 'wfs',
+      status: 'not_measured',
+      unit: 'cm',
+    });
+    expect(notice).toBe(
+      'Freiburg has never measured fresh_snow; Buchenbach (cdc:757), 13.9 km away, has it from 1990-10-01 to 2026-12-23.',
+    );
+    expect(data.rows).toEqual([]);
+    // Nobody needs to know what a day covers for values that don't exist.
+    expect(asked()).not.toContain('definitions P1D_SH-N');
+  });
+
+  it('never measured: the station named is the nearest with a record in the period', async () => {
+    serve();
+    const { element } = await only({
+      ...FREIBURG,
+      elements: ['fresh_snow'],
+      end: '1950-12-31',
+      start: '1950-01-01',
+    });
+    expect(element).toMatchObject({
+      nearest_station_with_element: { first: '1937-11-01', id: 'cdc:5792', name: 'Zugspitze' },
+      status: 'not_measured',
+    });
+  });
+
+  it('never measured, and no station has any in the period', async () => {
+    serve();
+    const { element, notice } = await only({
+      ...FREIBURG,
+      elements: ['fresh_snow'],
+      end: '1900-12-31',
+      start: '1900-01-01',
+    });
+    expect(element).not.toHaveProperty('nearest_station_with_element');
+    expect(notice).toBe(
+      'Freiburg has never measured fresh_snow, and no station has any for this period.',
+    );
+  });
+
+  it('never measured by the hour, for a short period', async () => {
+    serve({ values: { PT1H_N: [] } });
+    const { element, notice } = await only({
+      ...FREIBURG,
+      elements: ['cloud_cover'],
+      end: '2015-12-31',
+      interval: 'hour',
+      start: '2015-01-01',
+    });
+    expect(element.status).toBe('not_measured');
+    expect(notice).toMatch(
+      /^Freiburg has no hourly values of cloud_cover; Zugspitze \(cdc:5792\), [\d.]+ km away, has them from 1949-01-01T00:00:00Z to 2026-12-23T23:00:00Z\.$/,
+    );
+  });
+
+  it('never measured by the hour, for a long period', async () => {
+    serve({ values: { PT1H_N: [] } });
+    const { element } = await only({
+      ...FREIBURG,
+      elements: ['cloud_cover'],
+      end: '2019-12-31',
+      interval: 'hour',
+      start: '2015-01-01',
+    });
+    expect(element).toMatchObject({
+      nearest_station_with_element: { id: 'cdc:5792' },
+      status: 'not_measured',
+    });
+  });
+
+  it('before the record starts', async () => {
+    serve();
+    const { data, element, notice } = await only({
+      ...MAXIMUM,
+      end: '1880-12-31',
+      start: '1880-01-01',
+    });
+    expect(element).toMatchObject({
+      coverage: { expected: 0, first: '1881-01-01', last: '2026-12-23', present: 0 },
+      status: 'before_record_start',
+    });
+    expect(notice).toBe('The record starts on 1881-01-01.');
+    expect(data).toMatchObject({ rows: [], totalCount: 0 });
+  });
+
+  it('after the record ended', async () => {
+    serve({ values: { P1D_T2M_X: [at('1985-06-30', 24, { code: '1447' })] } });
+    const { element, notice } = await only({
+      elements: ['temperature_max'],
+      end: '2020-12-31',
+      start: '2020-01-01',
+      station_id: 'cdc:1447',
+    });
+    expect(element).toMatchObject({
+      coverage: { last: '1985-06-30' },
+      status: 'record_ended',
+    });
+    expect(notice).toBe('The record ended on 1985-06-30.');
+  });
+
+  it.each([
+    ['today', undefined],
+    ['2026-12-24', '2026-12-24'],
+    ['tomorrow', undefined],
+  ])('not published yet, asked with %s', async (start, end) => {
+    serve();
+    const { data, element, notice } = await only({ ...MAXIMUM, start, ...(end && { end }) });
+    expect(element.status).toBe('not_published_yet');
+    expect(notice).toBe(`The newest value is 2026-12-23; ${TODAY_TAIL}`);
+    expect(data.rows).toEqual([]);
+  });
+
+  it('yesterday is there once DWD has published it', async () => {
+    serve();
+    const yesterday = { end: 'yesterday', start: 'yesterday' };
+    const { data, element, notice } = await only({ ...MAXIMUM, ...yesterday });
+    expect(element.status).toBe('complete');
+    expect(data.rows).toEqual([{ time: '2026-12-23', values: { temperature_max: 6.6 } }]);
+    expect(notice).toBeUndefined();
+  });
+
+  it('in a gap, named from its first to its last day', async () => {
+    serve({
+      values: { P1D_T2M_X: [at('1921-12-31', 9), at('1949-05-01', 20), at('2026-12-23', 6.6)] },
+    });
+    const { data, element, notice } = await only({
+      elements: ['temperature_max'],
+      end: '1930-07-01',
+      place: 'Freiburg im Breisgau',
+      start: '1930-07-01',
+    });
+    expect(data.station.id).toBe('cdc:1443');
+    expect(element.status).toBe('gap');
+    expect(notice).toBe('The record has no values from 1922-01-01 to 1949-04-30.');
+  });
+
+  it('beyond both ends of the record, whose part is served', async () => {
+    serve({ values: { P1D_T2M_X: [at('1985-06-30', 24, { code: '1447' })] } });
+    const { data, element, notice } = await only({
+      elements: ['temperature_max'],
+      end: '1990-12-31',
+      start: '1940-01-01',
+      station_id: 'cdc:1447',
+    });
+    // 1947 to 1984 has 38 years with 10 leap days, and 1985 has 181 days up to 30 June.
+    expect(element.coverage).toMatchObject({ expected: 38 * 365 + 10 + 181, present: 1 });
+    expect(element.status).toBe('has_gaps');
+    expect(notice).toBe('The record starts on 1947-01-01. The record ended on 1985-06-30.');
+    expect(data.rows).toHaveLength(1);
+  });
+
+  it('for one of two elements, which the sentence names', async () => {
+    serve({ values: { P1D_RR: [at('1874-01-01', 2.5), ...RAIN] } });
+    const { data, notice } = await only({ ...BOTH, end: '1880-06-30', start: '1880-06-01' });
+    expect(data.elements.map(({ status }: { status: string }) => status)).toEqual([
+      'before_record_start',
+      'gap',
+    ]);
+    expect(notice).toBe(
+      'temperature_max: The record starts on 1881-01-01. precipitation: The record has no values from 1874-01-02 to 2026-12-19.',
+    );
+  });
+
+  it('snow stamped at 06:00 is that of its day, on the Zugspitze', async () => {
+    serve({
+      values: {
+        P1D_SH: [
+          at('2021-02-09T06:00:00', 270, { code: '5792' }),
+          at('2021-02-10T06:00:00', 290, { code: '5792' }),
+          at('2021-02-11T06:00:00', 285, { code: '5792' }),
+        ],
+      },
+    });
+    // The name is that of a station and of no town.
+    dwd.answer(STATION_LIST, () => stationListAnswer(PAIRS));
+    dwd.answer(
+      MAPS,
+      ...times(4, cellsAnswer({ Gemeinden: ['809180117,Gemeinde Garmisch-Partenkirchen'] })),
+    );
+    const { data, element } = await only({
+      elements: ['snow_depth'],
+      end: '2021-02-10',
+      place: 'Zugspitze',
+      start: '2021-02-10',
+    });
+    expect(data.rows).toEqual([{ time: '2021-02-10', values: { snow_depth: 290 } }]);
+    expect(element).toMatchObject({ status: 'complete', unit: 'cm' });
+  });
+});
+
+describe('values DWD withdrew at Lingen', () => {
+  const LINGEN = { elements: ['temperature_max' as const], station_id: 'cdc:3023' };
+  const WITHDRAWN =
+    "DWD withdrew the 42.6 °C reported at Lingen on 2019-07-25 and that station's data from 2017 on, so it is not in this record: https://www.dwd.de/DE/presse/pressemitteilungen/DE/2020/20201217_annulierung_lingen_news.html";
+  const HOT_DAY = { end: '2019-07-25', start: '2019-07-25' };
+
+  it.each([
+    ['day', '2016-12-31'],
+    ['10min', '2016-12-31T23:50:00Z'],
+  ] as const)('are not in values of interval %s, as the result says', async (interval, last) => {
+    serve();
+    const { data } = await get({ ...LINGEN, ...HOT_DAY, interval });
+    expect(data).toMatchObject({
+      elements: [{ coverage: { last }, status: 'record_ended' }],
+      rows: [],
+    });
+    expect(data.notice).toContain(`The record ended on ${last}.`);
+    expect(data.notice).toContain(WITHDRAWN);
+    // No file of 10-minute values was opened.
+    expect(new Set(dwd.sent.map(({ url }) => url.host))).toEqual(new Set(['cdc.dwd.de']));
+  });
+
+  it('are counted and left out of the archive files of hours', async () => {
+    serve();
+    serveHours('3023', [
+      ['2016123123', 10, 1.5, 90],
+      ['2017010100', 10, 1.4, 90],
+      ['2019072515', 3, 42.3, 20],
+    ]);
+    const { data, text } = await get({
+      elements: ['temperature'],
+      end: '2019-12-31',
+      interval: 'hour',
+      start: '2015-01-01',
+      station_id: 'cdc:3023',
+    });
+    expect(data.rows).toEqual([{ time: '2016-12-31T23:00:00Z', values: { temperature: 1.5 } }]);
+    expect(data.elements[0]).toMatchObject({ rows_outside_record: 2, source: 'files' });
+    expect(data.notice).toContain(WITHDRAWN);
+    expect(text).not.toContain('42.3');
+  });
+
+  it('are no matter for a period before 2017, nor for another station', async () => {
+    serve({ values: { P1D_T2M_X: [at('2016-12-31', 3, { code: '3023' }), ...MAXIMA] } });
+    const before = await get({ ...LINGEN, end: '2016-12-31', start: '2016-12-31' });
+    expect(before.data.rows).toHaveLength(1);
+    expect(before.data).not.toHaveProperty('notice');
+    const elsewhere = await get({ ...MAXIMUM, ...HOT_DAY });
+    expect(elsewhere.data.notice).not.toContain('withdrew');
+  });
+});
+
+type Rows = readonly (readonly (number | string)[])[];
+/**
+ * The two archives of a station's hourly temperatures, in UTC. Rows are `[stamp, level, temperature, humidity]`. Without
+ * recent ones the station has no such file.
+ */
+function serveHours(station: string, past: Answer | Rows, recent?: Rows): void {
+  const zipOf = (rows: Rows) =>
+    zipAnswer(
+      hourlyArchive({ clock: [{ column: 'TT_TU', from: '19510101' }], group: 'TU', rows, station }),
+    );
+  const name = pastFileName('TU', station);
+  dwd.answer(pastFolder('TU'), pastListing('TU', [name]));
+  dwd.answer(`${pastFolder('TU')}${name}`, Array.isArray(past) ? zipOf(past) : (past as Answer));
+  dwd.answer(recentFile('TU', station), recent ? zipOf(recent) : notFound());
+}
+const nowAnswer = (group: NowGroup, rows: readonly (readonly (number | string)[])[]): Response =>
+  zipAnswer(nowArchive({ group, rows, station: '1443' }));
+
+describe('a part DWD does not deliver', () => {
+  const PERIOD = { end: '2026-12-23', start: '2026-12-22' };
+
+  it('is named, and the other element is served', async () => {
+    serve({ instead: { P1D_T2M_X: [down] } });
+    const { data } = await get({ ...BOTH, ...PERIOD });
+    expect(data.elements_not_read).toEqual(['temperature_max']);
+    expect(data.elements.map(({ element }: { element: string }) => element)).toEqual([
+      'precipitation',
+    ]);
+    expect(data.rows).toEqual([
+      { time: '2026-12-22', values: { precipitation: 12.3 } },
+      { time: '2026-12-23', values: { precipitation: 0.4 } },
+    ]);
+    expect(data.notice).toBe('temperature_max could not be read from DWD.');
+  });
+
+  it('is named when it is late, after 50 seconds, and a second call asks for it alone', async () => {
+    serve({ instead: { P1D_RR: [never] } });
+    const first = track(get({ ...BOTH, ...PERIOD }));
+    await pass(49_999);
+    expect(first.status).toBe('pending');
+    await pass(2001);
+    expect(first.status).toBe('resolved');
+    expect(first.settledAtMs).toBeLessThanOrEqual(52_000);
+    expect(first.value?.data).toMatchObject({
+      elements: [{ element: 'temperature_max', status: 'has_gaps' }],
+      elements_not_read: ['precipitation'],
+      notice:
+        'DWD did not deliver precipitation in time; repeat the same call to get the rest, since finished parts are kept.',
+      rows: [{ time: '2026-12-23', values: { temperature_max: 6.6 } }],
+    });
+
+    // By then the load that was left running has ended too.
+    await pass(20_000);
+    const before = asked().length;
+    const { data } = await get({ ...BOTH, ...PERIOD });
+    expect(data.elements_not_read).toEqual([]);
+    expect(data.rows).toHaveLength(2);
+    expect(asked().slice(before)).toEqual(['P1D_RR']);
+  });
+
+  it('is the whole answer when no element could be read', async () => {
+    serve({ instead: { P1D_RR: [down], P1D_T2M_X: [down] } });
+    expect(await errorOf({ ...BOTH, ...PERIOD })).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      reason: 'upstream_unavailable',
+    });
+  });
+
+  it('is the whole answer when every element is late', async () => {
+    serve({ instead: { P1D_RR: [never], P1D_T2M_X: [never] } });
+    const late = track(errorOf({ ...BOTH, ...PERIOD }));
+    await pass(52_000);
+    expect(late.status).toBe('resolved');
+    const { Timeout } = JsonRpcErrorCode;
+    expect(late.value).toMatchObject({ code: Timeout, reason: 'upstream_timeout' });
+  });
+
+  it('leaves the reason open when it is the inventory, and the rows are served', async () => {
+    serve({ instead: { 'series P1D_T2M_X': [down] } });
+    const { data } = await get({ ...MAXIMUM, ...PERIOD });
+    const [element] = data.elements;
+    expect(element.status).toBe('not_checked');
+    expect(element).not.toHaveProperty('coverage');
+    expect(data.rows).toEqual([{ time: '2026-12-23', values: { temperature_max: 6.6 } }]);
+    expect(data.notice).toBe(
+      "DWD's inventory could not be read, so it is not known whether values of temperature_max are missing. No other stations are listed, because DWD's inventory could not be read.",
+    );
+  });
+
+  it('is an error when it is the inventory and there are no rows, so that none looks like a gap', async () => {
+    serve({ instead: { 'series P1D_T2M_X': [down] } });
+    const error = await errorOf({ ...MAXIMUM, end: '1930-07-01', start: '1930-07-01' });
+    expect(error.reason).toBe('upstream_unavailable');
+    expect(error.message).toContain('inventory');
+  });
+
+  it('is one element of two when it is the inventory of that one and there are no rows', async () => {
+    serve({ instead: { 'series P1D_RR': [down] }, values: { P1D_RR: [] } });
+    const { data } = await get({ ...BOTH, ...PERIOD });
+    expect(data).toMatchObject({
+      elements: [{ element: 'temperature_max', status: 'has_gaps' }],
+      elements_not_read: ['precipitation'],
+      notice: 'precipitation could not be read from DWD.',
+    });
+  });
+
+  it('is an error for long periods of hours without the inventory, which alone tells withdrawn values', async () => {
+    serve({ instead: { 'series PT1H_T2M': [down] } });
+    const error = await errorOf({
+      ...FREIBURG,
+      elements: ['temperature'],
+      end: '2020-12-31',
+      interval: 'hour',
+      start: '2015-01-01',
+    });
+    expect(error.reason).toBe('upstream_unavailable');
+  });
+
+  it('is an error when a place needs the inventory to find its station', async () => {
+    serve({ instead: { 'series P1D_T2M_X': [down] } });
+    const error = await errorOf({
+      ...PERIOD,
+      elements: ['temperature_max'],
+      place: 'Freiburg im Breisgau',
+    });
+    expect(error.reason).toBe('upstream_unavailable');
+  });
+
+  it('is told when it is what a day covers', async () => {
+    serve({ down: ['definitions'] });
+    const { data } = await get({ ...BOTH, ...PERIOD });
+    for (const element of data.elements) expect(element).not.toHaveProperty('day_definitions');
+    expect(data.notice).toBe(
+      'day_definitions is missing for temperature_max, precipitation, because DWD could not be read.',
+    );
+  });
+
+  it('is the state of the station when the outlines cannot be read', async () => {
+    serve({ down: ['outlines'] });
+    const { data } = await get({ ...MAXIMUM, ...PERIOD });
+    expect(data.station).not.toHaveProperty('state');
+    expect(data.notice).toBe("state is missing, because DWD's state boundaries could not be read.");
+    // Nothing of the place data is in the result then.
+    expect(data.attribution).toEqual([DATA_CREDIT]);
+  });
+
+  it('is an error when it is one of two halves of an archive', async () => {
+    serve();
+    serveHours('1443', down, [['2026010112', 3, 1, 50]]);
+    const error = await errorOf({
+      ...FREIBURG,
+      elements: ['temperature'],
+      end: '2026-12-01',
+      interval: 'hour',
+      start: '2020-01-01',
+    });
+    expect(error.reason).toBe('upstream_unavailable');
+  });
+});
+
+describe('10-minute values', () => {
+  const TEN = { ...FREIBURG, elements: ['temperature' as const], interval: '10min' as const };
+  const checked = clock('2026-12-22T00:00:00', '2026-12-24T05:50:00', 10, { flag: 11, level: 2 });
+  const newest = () =>
+    nowAnswer(
+      'TU',
+      Array.from({ length: 50 }, (_, row) => {
+        const time = new Date(Date.UTC(2026, 11, 24) + row * 600_000).toISOString();
+        return [time.slice(0, 16).replaceAll(/[-T:]/g, ''), 1001.4, 7.5, 4.5, 92, 4.1];
+      }),
+    );
+  const FLAGS =
+    'DWD does not explain some quality flags of 10-minute values, so doubtful ones may not be picked out.';
+
+  it('are the last 6 hours when nothing is said, the unchecked ones marked', async () => {
+    serve({ values: { PT10M_T2M: checked } });
+    dwd.answer(nowFile('TU', '1443'), newest());
+    const { data } = await get(TEN);
+    expect(data.period).toEqual({
+      end: '2026-12-24T08:10:00Z',
+      interval: '10min',
+      start: '2026-12-24T02:20:00Z',
+      timezone: 'UTC',
+    });
+    expect(data.elements[0]).toMatchObject({
+      coverage: {
+        expected: 36,
+        first: '2001-11-01T00:00:00Z',
+        gap_count: 0,
+        last: '2026-12-24T08:10:00Z',
+        present: 36,
+      },
+      source: 'wfs_and_files',
+      status: 'complete',
+    });
+    const rows = data.rows as { preliminary?: true; time: string; values: object }[];
+    expect(rows).toHaveLength(36);
+    expect(new Set(rows.map(({ time }) => time)).size).toBe(36);
+    expect(rows.filter(({ preliminary }) => preliminary).map(({ time }) => time)).toEqual(
+      rows.map(({ time }) => time).filter((time) => time >= '2026-12-24T06:00:00Z'),
+    );
+    expect(rows.at(-1)).toEqual({
+      preliminary: true,
+      time: '2026-12-24T08:10:00Z',
+      values: { temperature: 7.5 },
+    });
+    expect(data.notice).toBe(FLAGS);
+  });
+
+  it('reach up to today when a start is sent, across the end of the inventory', async () => {
+    serve({ values: { PT10M_T2M: checked } });
+    dwd.answer(nowFile('TU', '1443'), newest());
+    const { data } = await get({ ...TEN, limit: 1000, start: 'yesterday' });
+    // From 00:10 in Germany yesterday to 08:10 UTC today.
+    expect(data.period).toMatchObject({
+      end: '2026-12-24T08:10:00Z',
+      start: '2026-12-22T23:10:00Z',
+    });
+    expect(data.elements[0].coverage).toMatchObject({ expected: 199, gap_count: 0, present: 199 });
+  });
+
+  it('of the day clocks go back are 150', async () => {
+    serve({ values: { PT10M_T2M: clock('2026-10-24T00:00:00', '2026-10-26T12:00:00', 10) } });
+    const { data } = await get({ ...TEN, end: '2026-10-25', limit: 1000, start: '2026-10-25' });
+    expect(data.rows).toHaveLength(150);
+    expect(data.elements[0]).toMatchObject({
+      coverage: { expected: 150 },
+      source: 'wfs',
+      status: 'complete',
+    });
+  });
+
+  it('say so when the file with the last hours cannot be read', async () => {
+    serve({ values: { PT10M_T2M: checked } });
+    dwd.answer(nowFile('TU', '1443'), ...times(2, down));
+    const { data } = await get({ ...TEN, end: 'today', start: 'today' });
+    expect(data.rows.at(-1).time).toBe('2026-12-24T05:50:00Z');
+    expect(data.notice).toContain(
+      'The file with the last hours of temperature could not be read from DWD, so newer values may exist.',
+    );
+  });
+
+  it('of 31 German days are served, those of a month with 25 hours on one day included', async () => {
+    serve({ values: { PT10M_T2M: [at('2026-10-01T12:00:00', 9)] } });
+    const { data } = await get({ ...TEN, end: '2026-10-31', start: '2026-10-01' });
+    expect(data.elements[0].coverage.expected).toBe(31 * 144 + 6);
+  });
+
+  it('of 32 days are refused before anything is asked of DWD', async () => {
+    expect(await errorOf({ ...TEN, end: '2026-12-01', start: '2026-10-31' })).toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      details: {
+        recovery: {
+          hint: 'Ask for at most 31 days of 10-minute values per call, or use interval hour or day for a longer period.',
+        },
+      },
+      reason: 'period_too_long',
+    });
+    expect(dwd.sent).toEqual([]);
+  });
+
+  // The period runs to the newest value, here 31 December 2016, and not up to now.
+  it('of 31 days up to the end of a record are served without an end', async () => {
+    serve({
+      values: { PT10M_T2M_X: [at('2016-12-31T12:00:00', 3, { code: '3023' })] },
+    });
+    const { data } = await get({
+      elements: ['temperature_max'],
+      interval: '10min',
+      start: '2016-12-01',
+      station_id: 'cdc:3023',
+    });
+    expect(data.rows).toHaveLength(1);
+  });
+
+  it('of 32 days up to the end of a record are too many', async () => {
+    serve();
+    const { data } = await call({
+      elements: ['temperature_max'],
+      interval: '10min',
+      start: '2016-11-30',
+      station_id: 'cdc:3023',
+    });
+    expect(data.error).toMatchObject({
+      data: { reason: 'period_too_long' },
+      message: '2016-11-29T23:10:00Z to 2016-12-31T23:50:00Z is longer than 31 days.',
+    });
+  });
+});
+
+describe('hours of long periods', () => {
+  const LONG = {
+    ...FREIBURG,
+    elements: ['temperature' as const],
+    end: '2025-12-31',
+    interval: 'hour' as const,
+    start: '2023-01-01',
+  };
+
+  it('come from the archive files, and the result says that they have no flags', async () => {
+    serve();
+    const past = [
+      ['2023070112', 10, 20.5, 50],
+      ['2025123123', 3, 2, 90],
+    ];
+    serveHours('1443', past, [['2025123123', 1, 2.4, 90]]);
+    const { data } = await get({ ...LONG, quality: 'all' });
+    expect(data.rows).toEqual([
+      {
+        quality: {
+          temperature: { level: 10, level_text: 'check finished, all corrections finished' },
+        },
+        time: '2023-07-01T12:00:00Z',
+        values: { temperature: 20.5 },
+      },
+      {
+        quality: { temperature: { level: 1, level_text: 'formal check only' } },
+        time: '2025-12-31T23:00:00Z',
+        values: { temperature: 2.4 },
+      },
+    ]);
+    expect(data.elements[0].source).toBe('files');
+    expect(data.elements[0]).not.toHaveProperty('rows_outside_record');
+    expect(data.notice).toBe(
+      'Hours of a period longer than 366 days come from archive files, which have no quality flags, so doubtful values are not marked.',
+    );
+    expect(asked().filter((what) => what.startsWith('PT1H'))).toEqual([]);
+  });
+
+  // DWD has ten such series, the rain of the Brocken among them.
+  it('come from the map server, flags included, where DWD keeps no archive files', async () => {
+    serve({
+      series: [['3023', 'PT1H_RR', '2003-10-27T06:00:00', '2026-12-24T07:00:00']],
+      values: {
+        PT1H_RR: [
+          { code: '3023', stamp: '2023-06-22T17:00:00', value: 18.4 },
+          { code: '3023', flag: 5, stamp: '2025-07-01T12:00:00', value: 3 },
+        ],
+      },
+    });
+    dwd.answer(pastFolder('RR'), pastListing('RR', [pastFileName('RR', '1443')]));
+    dwd.answer(recentFile('RR', '3023'), notFound());
+    const { data } = await get({ ...LONG, elements: ['precipitation'], station_id: 'cdc:3023' });
+    expect(data.elements[0]).toMatchObject({ coverage: { present: 2 }, source: 'wfs' });
+    expect(data.rows.map(({ values }: { values: object }) => values)).toEqual([
+      { precipitation: 18.4 },
+      { precipitation: 3 },
+    ]);
+    expect(data.rows[1].quality.precipitation).toMatchObject({ flag: 5 });
+    expect(data.notice).not.toContain('archive files');
+  });
+});
+
+describe('hours of sunshine', () => {
+  it('are hours, with the nights left out and the last day in true solar time named', async () => {
+    serve({
+      values: {
+        PT1H_SD: [
+          ...clock('2002-06-30T03:00:00', '2002-06-30T20:00:00', 60).map((row, hour) => ({
+            ...row,
+            value: hour === 9 ? 45 : 60,
+          })),
+          ...clock('2002-07-01T03:00:00', '2002-07-01T13:00:00', 60),
+        ],
+      },
+    });
+    const { data } = await get({
+      ...FREIBURG,
+      elements: ['sunshine'],
+      end: '2002-07-01',
+      interval: 'hour',
+      start: '2002-06-30',
+    });
+    expect(data.elements[0]).toMatchObject({
+      coverage: {
+        expected: 36,
+        gaps: [{ from: '2002-07-01T14:00:00Z', missing: 7, to: '2002-07-01T20:00:00Z' }],
+        present: 29,
+      },
+      status: 'has_gaps',
+      unit: 'h',
+    });
+    expect(data.rows[9]).toEqual({ time: '2002-06-30T12:00:00Z', values: { sunshine: 0.75 } });
+    expect(data.notice).toBe(
+      'Hours of sunshine up to 2002-06-30 are stamped in true solar time, 25 to 60 minutes ahead of UTC.',
+    );
+  });
+
+  it.each([
+    [['definitions'] as const, true],
+    [[] as const, false],
+  ])('say when it is not known which clock they follow: %j', async (down, isSaid) => {
+    serve({ down, values: { PT1H_SD: clock('2026-07-01T03:00:00', '2026-07-01T20:00:00', 60) } });
+    const { data } = await get({
+      ...FREIBURG,
+      elements: ['sunshine'],
+      end: '2026-07-01',
+      interval: 'hour',
+      start: '2026-07-01',
+    });
+    expect(data.rows).toHaveLength(18);
+    expect(data.notice).toBe(
+      isSaid
+        ? "Whether hours of sunshine are stamped in true solar time is not known, because DWD's definitions could not be read."
+        : undefined,
+    );
+  });
+});
+
+describe('what else a result says of the period', () => {
+  it.each([
+    ['2006-11-01', '2006-11-30', 'The station moved once in this period.', 2],
+    ['1958-08-17', '1988-11-23', 'The station moved 3 times in this period.', 4],
+  ])('moves from %s to %s', async (start, end, sentence, count) => {
+    serve();
+    const { data } = await get({ ...MAXIMUM, end, start });
+    expect(data.notice).toContain(sentence);
+    expect(data.relocations).toHaveLength(count);
+    expect(data.relocations.at(-2)).toMatchObject(
+      count === 2
+        ? { elevation_m: 269, from: '1988-11-23', latitude: 48.0007, to: '2006-11-22' }
+        : { elevation_m: 269, from: '1967-11-17', latitude: 48.0006, to: '1988-11-22' },
+    );
+  });
+
+  it('a change of the day, once it lies inside', async () => {
+    const sentence = 'What counts as a day changed within this period; see day_definitions.';
+    serve();
+    const across = await get({ ...MAXIMUM, end: '2001-04-01', start: '2001-03-31' });
+    expect(across.data.notice).toContain(sentence);
+    expect(across.data.elements[0].day_definitions).toHaveLength(2);
+    const after = await get({ ...MAXIMUM, end: '2001-04-30', start: '2001-04-01' });
+    expect(after.data.notice).not.toContain(sentence);
+  });
+
+  it('that monthly and yearly extremes are means', async () => {
+    serve({ values: { P1M_T2M_X: [at('2026-11-01', 8)], P1Y_T2M_N: [at('2025-01-01', 7)] } });
+    const month = await get({ ...MAXIMUM, end: '2026-11', interval: 'month', start: '2026-11' });
+    expect(month.data).toMatchObject({
+      notice: 'Values are means of the daily maxima, not the highest temperature.',
+      rows: [{ time: '2026-11', values: { temperature_max: 8 } }],
+    });
+    expect(month.data.elements[0].meaning).toBe(
+      'mean of the daily maximum temperatures of the month',
+    );
+    const year = await get({
+      ...FREIBURG,
+      elements: ['temperature_min'],
+      end: '2025',
+      interval: 'year',
+      start: '2025',
+    });
+    expect(year.data).toMatchObject({
+      notice: 'Values are means of the daily minima, not the lowest temperature.',
+      rows: [{ time: '2025', values: { temperature_min: 7 } }],
+    });
+  });
+
+  it('that a place was meant, with the station chosen for it', async () => {
+    serve();
+    const { data } = await get({
+      elements: ['temperature_max'],
+      end: '2026-12-23',
+      place: 'Freiburg im Breisgau',
+      start: '2026-12-01',
+    });
+    expect(data.resolved).toMatchObject({ kind: 'municipality', name: 'Freiburg im Breisgau' });
+    expect(data.station).toMatchObject({ distance_km: 3.4, id: 'cdc:1443' });
+    expect(data.station.chosen_because).toContain('2026-12-01 to 2026-12-23');
+  });
+});
+
+describe('pages', () => {
+  const NOVEMBER = { ...MAXIMUM, end: '2026-11-30', start: '2026-11-01' };
+  const timesIn = (data: Record<string, any>): string[] =>
+    data.rows.map(({ time }: { time: string }) => time);
+  const DAYS = daily('2026-11-01', '2026-11-30').map(({ stamp }) => stamp);
+
+  it.each([
+    ['oldest_first', DAYS],
+    ['newest_first', DAYS.toReversed()],
+  ] as const)('follow on each other without a row lost or twice, %s', async (order, expected) => {
+    serve();
+    const found: string[] = [];
+    let offset: number | undefined = 0;
+    const sizes: number[] = [];
+    while (offset !== undefined) {
+      const { data } = await get({ ...NOVEMBER, limit: 12, offset, order });
+      expect(data.totalCount).toBe(30);
+      // Coverage is that of the period, whatever the page.
+      expect(data.elements[0].coverage).toMatchObject({ expected: 30, present: 30 });
+      sizes.push(data.rows.length);
+      found.push(...timesIn(data));
+      expect(data.truncated).toBe(data.next_offset === undefined ? undefined : true);
+      if (data.next_offset !== undefined) {
+        expect(data).toMatchObject({ cap: 12, next_offset: offset + 12, shown: 12 });
+      }
+      offset = data.next_offset;
+    }
+    expect(sizes).toEqual([12, 12, 6]);
+    expect(found).toEqual(expected);
+  });
+
+  it('are 50 rows when no limit is sent', async () => {
+    serve();
+    const { data } = await get({ ...MAXIMUM, end: '2026-12-19', start: '2026-10-01' });
+    expect(data).toMatchObject({ cap: 50, next_offset: 50, shown: 50, totalCount: 80 });
+    expect(data.rows).toHaveLength(50);
+  });
+
+  it('end without a next one when the last row is the last of the page', async () => {
+    serve();
+    const { data } = await get({ ...NOVEMBER, limit: 10, offset: 20 });
+    expect(timesIn(data).at(-1)).toBe('2026-11-30');
+    expect(data).not.toHaveProperty('next_offset');
+    expect(data).not.toHaveProperty('truncated');
+  });
+
+  it.each([
+    [30, 'oldest_first'],
+    [30, 'newest_first'],
+    [500, 'newest_first'],
+  ] as const)('are empty at offset %i, past the end, %s', async (offset, order) => {
+    serve();
+    const { data } = await get({ ...NOVEMBER, offset, order });
+    expect(data).toMatchObject({
+      notice: `offset ${offset} is past the end: the period has 30 rows.`,
+      rows: [],
+      totalCount: 30,
+    });
+    expect(data).not.toHaveProperty('next_offset');
+  });
+
+  describe('at the maximum', () => {
+    // 1,200 days.
+    const LONG = { ...MAXIMUM, end: '2025-04-14', start: '2022-01-01' };
+    const values = { P1D_T2M_X: daily('2022-01-01', '2025-04-14') };
+
+    it('hold 1,000 rows, and a larger limit is served as that with a word on it', async () => {
+      serve({ values });
+      const most = await get({ ...LONG, limit: 1000 });
+      expect(most.data).toMatchObject({ next_offset: 1000, shown: 1000, totalCount: 1200 });
+      expect(most.data).not.toHaveProperty('notice');
+      const more = await get({ ...LONG, limit: 1001 });
+      expect(more.data).toMatchObject({
+        cap: 1000,
+        next_offset: 1000,
+        notice: "limit 1001 is above this tool's maximum; 1000 were returned.",
+        shown: 1000,
+      });
+      expect(more.data.rows).toEqual(most.data.rows);
+    });
+
+    it('are refused above 1,000 when limits are not clamped', async () => {
+      vi.stubEnv('DWD_CLAMP_LIMITS', 'false');
+      await startTool();
+      serve({ values });
+      const most = await get({ ...LONG, limit: 1000 });
+      expect(most.data.rows).toHaveLength(1000);
+      const error = await errorOf({ ...LONG, limit: 1001 });
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.ValidationError,
+        reason: 'limit_too_large',
+      });
+      expect(error.message).toContain('1000');
+    });
+  });
+});
+
+describe('quality', () => {
+  const RATED = {
+    P1D_T2M_X: [
+      at('2026-12-19', 1, { flag: 5, level: 3 }),
+      at('2026-12-20', 2, { flag: 7, level: 1 }),
+      at('2026-12-21', 3, { flag: 9, level: 10 }),
+      at('2026-12-22', 4, { flag: '', level: -999 }),
+      at('2026-12-23', 5, { flag: 3, level: 4 }),
+    ],
+  };
+  const DAYS = { ...MAXIMUM, end: '2026-12-23', start: '2026-12-19' };
+  const qualityIn = ({ rows }: Record<string, any>) =>
+    rows.map(({ quality }: Record<string, any>) => quality?.temperature_max);
+  const OBJECTED = {
+    flag: 5,
+    flag_text: 'objected to',
+    level: 3,
+    level_text: 'automatic check and correction',
+  };
+  const FORMALLY = {
+    flag: 7,
+    flag_text: 'formally objected to',
+    level: 1,
+    level_text: 'formal check only',
+  };
+
+  it('is given for doubtful values alone, whose values stand all the same', async () => {
+    serve({ values: RATED });
+    const { data } = await get(DAYS);
+    expect(qualityIn(data)).toEqual([OBJECTED, FORMALLY, undefined, undefined, undefined]);
+    expect(data.rows.map(({ values }: any) => values.temperature_max)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('is given for every value that has any with quality all', async () => {
+    serve({ values: RATED });
+    const { data } = await get({ ...DAYS, quality: 'all' });
+    expect(qualityIn(data)).toEqual([
+      OBJECTED,
+      FORMALLY,
+      {
+        flag: 9,
+        flag_text: 'not explained by DWD',
+        level: 10,
+        level_text: 'check finished, all corrections finished',
+      },
+      undefined,
+      {
+        flag: 3,
+        flag_text: 'confirmed, objection rejected',
+        level: 4,
+        level_text: 'not explained by DWD',
+      },
+    ]);
+  });
+});
+
+describe('a SQL table', () => {
+  it('that cannot be made leaves the page as it is, with a word on it', async () => {
+    serve();
+    const input = { ...MAXIMUM, end: '2026-11-30', start: '2026-11-01' };
+    const plain = await get(input);
+    const { data } = await get({ ...input, stage: true });
+    expect(data).toEqual({
+      ...plain.data,
+      notice:
+        'SQL tables are not available on this server, so this result has none. Where next_offset is given, page with offset instead.',
+    });
+    expect(data).not.toHaveProperty('table');
+  });
+});
+
+describe('a call that cannot be answered', () => {
+  const TEMPERATURE = { elements: ['temperature_max' as const] };
+  const { ValidationError } = JsonRpcErrorCode;
+
+  it.each<[string, string, Input]>([
+    ['no place at all', 'location_missing', TEMPERATURE],
+    ['a blank place', 'location_missing', { ...TEMPERATURE, place: '  ' }],
+    [
+      'a place and coordinates',
+      'location_conflict',
+      { ...TEMPERATURE, latitude: 48, longitude: 7.8, place: 'Köln' },
+    ],
+    ['one coordinate', 'location_conflict', { ...TEMPERATURE, latitude: 48 }],
+    ['a name many towns have', 'place_ambiguous', { ...TEMPERATURE, place: 'Neustadt' }],
+    ['a whole state', 'place_too_broad', { ...TEMPERATURE, place: 'Bayern' }],
+    [
+      'an element without hours',
+      'element_not_in_interval',
+      { ...FREIBURG, elements: ['snow_depth'], interval: 'hour' },
+    ],
+    ['a day that does not exist', 'invalid_date', { ...MAXIMUM, start: '2026-02-30' }],
+    ['a word that is no date', 'invalid_date', { ...MAXIMUM, end: 'gestern' }],
+    [
+      'a start after the end',
+      'invalid_date',
+      { ...MAXIMUM, end: '2026-12-01', start: '2026-12-02' },
+    ],
+    [
+      'an hour clocks skip',
+      'invalid_date',
+      { ...FREIBURG, elements: ['temperature'], interval: 'hour', start: '2026-03-29T02:30' },
+    ],
+    [
+      'a period in which no value ends',
+      'invalid_date',
+      {
+        ...FREIBURG,
+        elements: ['temperature'],
+        end: '2026-12-01T10:50',
+        interval: 'hour',
+        start: '2026-12-01T10:10',
+      },
+    ],
+  ])('for %s is refused as %s, before DWD is asked', async (_, reason, input) => {
+    expect(await errorOf(input)).toMatchObject({ code: ValidationError, reason });
+    expect(dwd.sent).toEqual([]);
+  });
+
+  it('for a place that does not exist', async () => {
+    dwd.answer(STATION_LIST, () => stationListAnswer(PAIRS));
+    expect(await errorOf({ ...TEMPERATURE, place: 'Entenhausen' })).toMatchObject({
+      code: JsonRpcErrorCode.NotFound,
+      reason: 'place_not_found',
+    });
+  });
+
+  it('for coordinates outside Germany', async () => {
+    dwd.answer(MAPS, ...times(4, cellsAnswer({})));
+    expect(await errorOf({ ...TEMPERATURE, latitude: 40, longitude: -20 })).toMatchObject({
+      code: ValidationError,
+      reason: 'outside_germany',
+    });
+  });
+
+  it('for a station that does not exist', async () => {
+    serve();
+    expect(await errorOf({ ...TEMPERATURE, station_id: 'cdc:99999' })).toMatchObject({
+      code: JsonRpcErrorCode.NotFound,
+      reason: 'station_not_found',
+    });
+  });
+
+  it('for a number that is a climate station and another forecast point', async () => {
+    serve();
+    dwd.answer(CATALOGUE, () => catalogueAnswer());
+    dwd.answer(STATION_LIST, () => stationListAnswer(PAIRS));
+    expect(await errorOf({ ...TEMPERATURE, station_id: '10510' })).toMatchObject({
+      code: ValidationError,
+      reason: 'station_id_ambiguous',
+    });
+  });
+
+  it('for a place without a station near it', async () => {
+    serve({ series: [['2115', 'P1D_F', '1952-05-01T00:00:00', NEWEST_DAY]] });
+    expect(
+      await errorOf({ elements: ['wind_speed'], place: 'Freiburg im Breisgau' }),
+    ).toMatchObject({ code: JsonRpcErrorCode.NotFound, reason: 'no_station_nearby' });
+  });
+
+  it('for values in another unit', async () => {
+    const kelvin = valuesAnswer('P1D_T2M_X', [at('2026-12-23', 280)], 'K');
+    serve({ instead: { P1D_T2M_X: [kelvin] } });
+    expect(await errorOf(MAXIMUM)).toMatchObject({
+      code: JsonRpcErrorCode.SerializationError,
+      reason: 'upstream_changed',
+    });
+  });
+
+  it('for too many calls at once, with the time to wait', async () => {
+    const ofYear = (year: number): Input => ({
+      ...FREIBURG,
+      elements: ['temperature'],
+      end: `${year}-07-25`,
+      interval: 'hour',
+      start: `${year}-07-25`,
+    });
+    const hours = measurementAnswer({ PT1H_T2M: [at('1960-07-25T12:00:00', 20)] });
+    serve({ instead: { PT1H_T2M: [hours, ...Array(44).fill(never)] } }, 60);
+    // The lists are there for all after a first call.
+    await get(ofYear(1960));
+    const caller = new AbortController();
+    const calls = Array.from({ length: 44 }, (_, more) =>
+      track(call(ofYear(1961 + more), caller.signal)),
+    );
+    await pass(1000);
+    const refused = calls.filter(({ status }) => status === 'resolved');
+    // Two requests run at a time and thirty may wait.
+    expect(refused).toHaveLength(44 - 32);
+    for (const { value } of refused) {
+      expect(value?.data.error).toMatchObject({
+        code: JsonRpcErrorCode.RateLimited,
+        data: { reason: 'server_busy', retryAfter: expect.any(Number) },
+      });
+    }
+    caller.abort();
+    await pass(1000);
+  });
+
+  it('is cancelled at DWD when the caller gives up', async () => {
+    serve({ instead: { P1D_RR: [never], P1D_T2M_X: [never] } });
+    const caller = new AbortController();
+    const cancelled = track(call(BOTH, caller.signal));
+    await pass(1000);
+    const measured = dwd.sent.filter(({ url }) => askedFor(url).startsWith('P1D_'));
+    expect(measured).toHaveLength(2);
+    expect(measured.map(({ request }) => request.signal.aborted)).toEqual([false, false]);
+    caller.abort();
+    await pass(0);
+    expect(measured.map(({ request }) => request.signal.aborted)).toEqual([true, true]);
+    expect(cancelled.value?.data.error.code).toBe(JsonRpcErrorCode.RequestCancelled);
+  });
+});
+
+/** The result that the text says, with every value as text. What the text gives as not available is left out. */
+function readBack(blocks: readonly ReadBlock[], quote: ReadBlock | undefined, trailer: string) {
+  type Fields = Record<string, any>;
+  const ABSENT = 'not available';
+  const facts = (items: readonly ReadItem[], names: Readonly<Record<string, string>>): Fields =>
+    Object.fromEntries(
+      items
+        .filter(({ text }) => text !== ABSENT)
+        .map(({ label = '', text }) => [names[label] ?? label, text]),
+    );
+  const table = (block: ReadBlock & { kind: 'table' }, names: Readonly<Record<string, string>>) =>
+    block.rows.map((cells) =>
+      Object.fromEntries(
+        cells
+          .map((cell, at) => [names[block.header[at] ?? ''] ?? block.header[at], cell] as const)
+          .filter(([, cell]) => cell !== ABSENT),
+      ),
+    );
+  const withoutUnit = (text: string, unit: string) => {
+    expect(text.endsWith(` ${unit}`)).toBe(true);
+    return text.slice(0, -unit.length - 1);
+  };
+  const STATION = {
+    'Chosen because': 'chosen_because',
+    'Distance (km)': 'distance_km',
+    'Elevation (m)': 'elevation_m',
+    First: 'first',
+    Id: 'id',
+    Last: 'last',
+    Latitude: 'latitude',
+    Longitude: 'longitude',
+    Name: 'name',
+    State: 'state',
+  };
+  const near = ({ Distance, Elevation, ...fields }: Fields): Fields => ({
+    ...fields,
+    ...(Distance && { distance_km: withoutUnit(Distance, 'km') }),
+    elevation_m: withoutUnit(Elevation, 'm'),
+  });
+
+  const elements: Fields[] = [];
+  const result: Fields = { attribution: [], elements, relocations: [], rows: [] };
+  let heading = '';
+  let label = '';
+  const current = (): Fields => elements.at(-1) ?? {};
+  for (const block of blocks) {
+    if (block.kind === 'heading') {
+      heading = block.text;
+      label = '';
+      const [, element] = /^Element (.*)$/.exec(heading) ?? [];
+      if (element) elements.push({ element });
+      if (heading === 'Station') result.station = { alternatives: [] };
+    } else if (block.kind === 'paragraph') {
+      label = block.label ?? '';
+      if (label === 'Next offset') result.next_offset = block.text;
+      if (block.text === 'DWD gives no definition for this period.') current().day_definitions = [];
+    } else if (block.kind === 'list') {
+      if (heading === 'Measurements') {
+        const { not_read, ...period } = facts(block.items, {
+          'Elements not read': 'not_read',
+          End: 'end',
+          Interval: 'interval',
+          Start: 'start',
+          'Times are': 'timezone',
+        });
+        result.period = period;
+        result.elements_not_read = not_read === 'none' ? [] : not_read.split(', ');
+      } else if (heading === 'Place') {
+        const { also_matches, ...place } = facts(block.items, {
+          'Also matches': 'also_matches',
+          District: 'district',
+          Kind: 'kind',
+          Latitude: 'latitude',
+          Longitude: 'longitude',
+          'Matched by': 'matched_by',
+          Name: 'name',
+          Sent: 'input',
+          State: 'state',
+        });
+        result.resolved = {
+          ...place,
+          also_matches: also_matches === 'nothing else' ? [] : also_matches.split('; '),
+        };
+      } else if (heading === 'Station') {
+        const { 'Other stations': _none, ...fields } = facts(block.items, STATION);
+        Object.assign(result.station, near(fields));
+      } else if (heading.startsWith('Element ')) {
+        if (label === 'Nearest station with the element') {
+          current().nearest_station_with_element = near(facts(block.items, STATION));
+        } else {
+          Object.assign(
+            current(),
+            facts(block.items, {
+              Meaning: 'meaning',
+              'Rows outside the record, left out': 'rows_outside_record',
+              Source: 'source',
+              Status: 'status',
+              Unit: 'unit',
+            }),
+          );
+        }
+      } else if (heading.startsWith('Coverage of ')) {
+        expect(heading).toBe(`Coverage of ${current().element}`);
+        current().coverage = {
+          gaps: [],
+          ...facts(block.items, {
+            First: 'first',
+            Gaps: 'gap_count',
+            Last: 'last',
+            'Values expected': 'expected',
+            'Values present': 'present',
+          }),
+        };
+      } else if (heading === 'Credits') {
+        result.attribution = block.items.map(({ text }) => text);
+      }
+    } else if (block.kind === 'table') {
+      if (heading === 'Station') result.station.alternatives = table(block, STATION);
+      else if (heading.startsWith('Coverage of ')) {
+        current().coverage.gaps = table(block, {
+          'Gap from': 'from',
+          'Gap to': 'to',
+          'Values missing': 'missing',
+        });
+      } else if (heading === 'What a day covers') {
+        current().day_definitions = table(block, {
+          'As DWD gives it': 'text',
+          Covers: 'covers',
+          From: 'from',
+          To: 'to',
+        });
+      } else if (heading.startsWith('Locations')) {
+        result.relocations = table(block, {
+          'Elevation (m)': 'elevation_m',
+          From: 'from',
+          Latitude: 'latitude',
+          Longitude: 'longitude',
+          To: 'to',
+        });
+      } else if (heading === 'Values') {
+        result.rows = table(block, {}).map(({ Preliminary, Time, ...cells }) => {
+          const row: Fields = { time: Time, values: {} };
+          for (const [column, cell] of Object.entries(cells)) {
+            const [, rated] = /^Quality of (.*)$/.exec(column) ?? [];
+            if (rated) {
+              if (!cell) continue;
+              row.quality ??= {};
+              row.quality[rated] = Object.fromEntries(
+                String(cell)
+                  .split('; ')
+                  .flatMap((part) => {
+                    const [, kind = '', code, text] = /^(flag|level) (\d+): (.*)$/.exec(part) ?? [];
+                    return [
+                      [kind, code],
+                      [`${kind}_text`, text],
+                    ];
+                  }),
+              );
+            } else {
+              const [, element = '', unit] = /^(\w+) \((.*)\)$/.exec(column) ?? [];
+              expect(unit).toBe(elements.find((one) => one.element === element)?.unit);
+              row.values[element] = cell;
+            }
+          }
+          if (Preliminary) row.preliminary = Preliminary;
+          return row;
+        });
+      }
+    }
+  }
+  if (quote && 'text' in quote) result.notice = quote.text;
+  const [, total] = /^\*\*(\d+) total\*\*$/m.exec(trailer) ?? [];
+  if (total) result.totalCount = total;
+  for (const [, name = '', value] of trailer.matchAll(/^\*\*(truncated|shown|cap):\*\* (.*)$/gm)) {
+    result[name] = value;
+  }
+  return result;
+}
+
+const asText = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(asText);
+  if (typeof value !== 'object' || value === null) return String(value);
+  return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, asText(inner)]));
+};
+
+describe('the text of a result', () => {
+  const SIX = {
+    ...FREIBURG,
+    elements: [
+      'temperature_max',
+      'precipitation',
+      'snow_depth',
+      'wind_speed',
+      'humidity',
+      'fresh_snow',
+    ],
+  };
+  const SIX_VALUES = {
+    P1D_F: [at('2026-12-21', 2.5, { flag: 7, level: 1 }), at('2026-12-22', 0)],
+    P1D_RF: [at('2026-12-21', 88, { flag: '', level: 9 })],
+    P1D_SH: [at('2026-12-21T06:00:00', 0, { flag: 4, level: '' })],
+  };
+
+  it('says all that the structured content does, for one element and for six', async () => {
+    const PERIOD = { end: '2026-12-22', start: '2026-12-20' };
+    serve({ values: SIX_VALUES });
+    const results = [
+      await get({ ...MAXIMUM, ...PERIOD }),
+      await get({ ...MAXIMUM, ...PERIOD, quality: 'all' }),
+      await get({ ...SIX, ...PERIOD }),
+      await get({ ...SIX, ...PERIOD, quality: 'all' }),
+      // A page of several, a place, moves and a changed day, nothing at all.
+      await get({ ...SIX, limit: 2, order: 'newest_first', quality: 'all' }),
+      await get({ ...PERIOD, elements: ['temperature_max'], place: 'Freiburg im Breisgau' }),
+      await get({ ...MAXIMUM, end: '2006-12-31', start: '2001-01-01' }),
+      await get({ ...MAXIMUM, end: '1880-12-31', start: '1880-01-01' }),
+      await get({ ...MAXIMUM, end: '1940-12-31', start: '1940-01-01' }),
+    ];
+    const quotes = results.map(({ trailer }) => /^>.*$/m.exec(trailer)?.[0] ?? '');
+    const read = readMarkdown([...results.map(({ text }) => text), ...quotes]);
+    for (const [index, { data, trailer }] of results.entries()) {
+      const [quote] = read[results.length + index] ?? [];
+      expect(readBack(read[index] ?? [], quote, trailer)).toEqual(asText(data));
+    }
+    // The six have something of each kind to say.
+    expect(results[3]?.data).toMatchObject({
+      elements: [{}, {}, {}, {}, {}, { nearest_station_with_element: { id: 'cdc:757' } }],
+      rows: [{}, { quality: { humidity: { level: 9 }, wind_speed: { flag: 7 } } }, {}],
+    });
+  });
+
+  it('says it for unchecked values, archive files and elements DWD did not deliver', async () => {
+    serve({
+      instead: { P1D_RR: [down] },
+      values: {
+        PT10M_T2M: clock('2026-12-24T07:00:00', '2026-12-24T07:20:00', 10, { flag: 111 }),
+      },
+    });
+    dwd.answer(
+      nowFile('TU', '1443'),
+      nowAnswer('TU', [
+        ['202612240730', 1001.4, 7.5, 4.5, 92, 4.1],
+        ['202612240740', 1001.4, -0.5, 4.5, 92, 4.1],
+      ]),
+    );
+    serveHours('3023', [
+      ['2016123123', 10, 1.5, 90],
+      ['2019072515', 3, 42.3, 20],
+    ]);
+    const temperature = { elements: ['temperature' as const] };
+    const results = [
+      await get({
+        ...FREIBURG,
+        ...temperature,
+        end: '2026-12-24T08:40',
+        interval: '10min',
+        quality: 'all',
+        start: '2026-12-24T08:00',
+      }),
+      await get({
+        ...temperature,
+        end: '2019-12-31',
+        interval: 'hour',
+        start: '2015-01-01',
+        station_id: 'cdc:3023',
+      }),
+      await get({ ...BOTH, end: '2026-12-23', start: '2026-12-22' }),
+    ];
+    const read = readMarkdown(results.map(({ text }) => text));
+    for (const [index, { data, trailer }] of results.entries()) {
+      // The notice ends in an address, which a parser may turn into a link, so its words are compared as they are.
+      const { notice, ...rest } = data;
+      expect(readBack(read[index] ?? [], undefined, trailer)).toEqual(asText(rest));
+      expect(trailer.replaceAll('\\', '')).toContain(notice);
+    }
+    expect(results.map(({ data }) => data)).toMatchObject([
+      { rows: [{}, {}, {}, { preliminary: true }, { preliminary: true }] },
+      { elements: [{ rows_outside_record: 1 }] },
+      { elements_not_read: ['precipitation'] },
+    ]);
+  });
+});

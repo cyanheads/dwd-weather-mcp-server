@@ -1,0 +1,132 @@
+/**
+ * @fileoverview Several elements of one station side by side: one row for each time at which at least one has a value.
+ * @module services/climate/join-records
+ */
+
+import type { StagedColumn } from '@/services/canvas/staged-tables.js';
+import {
+  type ClimateInterval,
+  type ElementName,
+  getClimateElement,
+  getClimateLayer,
+} from './elements.js';
+import { type RecordValue, readValues, type SeriesRecord, sliceRecord } from './series-record.js';
+import { datesOfSteps, isClockTime, stepInstant } from './time-steps.js';
+
+export interface NamedRecord {
+  readonly element: ElementName;
+  /** From this step on DWD has not checked the values. */
+  readonly preliminaryFrom?: number | undefined;
+  readonly record: SeriesRecord;
+}
+
+export interface JoinedRow {
+  /** One of the values is preliminary. */
+  readonly isPreliminary: boolean;
+  readonly step: number;
+  /** An element without a value at this step is not in it. */
+  readonly values: ReadonlyMap<ElementName, RecordValue>;
+}
+
+/** Every step that at least one of the records has, ascending. For a single record these are its own, not a copy. */
+export function unionOfSteps(records: readonly NamedRecord[]): Int32Array {
+  const [first, ...others] = records;
+  if (!first) return new Int32Array();
+  if (others.length === 0) return first.record.steps;
+
+  const all = new Int32Array(records.reduce((sum, { record }) => sum + record.steps.length, 0));
+  let size = 0;
+  for (const { record } of records) {
+    all.set(record.steps, size);
+    size += record.steps.length;
+  }
+  all.sort();
+  return all.filter((step, at) => step !== all[at - 1]);
+}
+
+/** Goes through the records together, oldest first. `steps` is an unbroken part of {@link unionOfSteps}. */
+export function* joinRecords(
+  records: readonly NamedRecord[],
+  steps: Int32Array,
+): Generator<JoinedRow> {
+  const [from, to] = [steps.at(0), steps.at(-1)];
+  if (from === undefined || to === undefined) return;
+  const readers = records.map(({ element, preliminaryFrom = Infinity, record }) => {
+    const values = readValues(sliceRecord(record, { from, to }));
+    return { element, next: values.next(), preliminaryFrom, values };
+  });
+  for (const step of steps) {
+    const values = new Map<ElementName, RecordValue>();
+    let isPreliminary = false;
+    for (const reader of readers) {
+      if (reader.next.value?.step !== step) continue;
+      values.set(reader.element, reader.next.value);
+      isPreliminary ||= step >= reader.preliminaryFrom;
+      reader.next = reader.values.next();
+    }
+    yield { isPreliminary, step, values };
+  }
+}
+
+/** Columns and rows of a SQL table with all steps of the records. */
+export function toSqlTable(
+  records: readonly NamedRecord[],
+  steps: Int32Array,
+  { interval, stationId }: { interval: ClimateInterval; stationId: string },
+) {
+  return {
+    columns: [timeColumn(interval), STATION_COLUMN, ...records.flatMap(elementColumns(interval))],
+    rowCount: steps.length,
+    rows: toSqlRows(records, steps, { interval, stationId }),
+  };
+}
+
+const STATION_COLUMN: StagedColumn = {
+  name: 'station_id',
+  type: 'VARCHAR',
+  description: 'Station id with its prefix.',
+};
+
+function timeColumn(interval: ClimateInterval): StagedColumn {
+  if (isClockTime(interval)) {
+    return { name: 'time', type: 'TIMESTAMP', description: 'End of the interval, in UTC.' };
+  }
+  const description = interval === 'day' ? 'The day.' : `First day of the ${interval}.`;
+  return { name: 'time', type: 'DATE', description };
+}
+
+function elementColumns(interval: ClimateInterval) {
+  return ({ element }: NamedRecord): StagedColumn[] => [
+    {
+      name: element,
+      type: 'DOUBLE',
+      unit: getClimateElement(element).unit,
+      description: getClimateLayer(element, interval).meaning,
+    },
+    {
+      name: `${element}_flag`,
+      type: 'INTEGER',
+      description: `DWD quality flag of ${element}. 5 and 7 mark doubtful values. NULL when DWD gave none.`,
+    },
+  ];
+}
+
+function* toSqlRows(
+  records: readonly NamedRecord[],
+  steps: Int32Array,
+  { interval, stationId }: { interval: ClimateInterval; stationId: string },
+): Generator<Record<string, Date | number | string>> {
+  for (const { step, values } of joinRecords(records, steps)) {
+    const row: Record<string, Date | number | string> = {
+      time: isClockTime(interval)
+        ? stepInstant(step, interval)
+        : datesOfSteps({ from: step, to: step }, interval).first,
+      station_id: stationId,
+    };
+    for (const [element, { flag, value }] of values) {
+      row[element] = value;
+      if (flag !== undefined) row[`${element}_flag`] = flag;
+    }
+    yield row;
+  }
+}

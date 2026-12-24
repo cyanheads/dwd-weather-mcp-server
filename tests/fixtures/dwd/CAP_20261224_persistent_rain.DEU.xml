@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">
+  <identifier>2.49.0.0.276.0.DWD.PVW.1798089120000.f396f03b-d4eb-4474-80cf-7672fb2ad2a2.DEU</identifier>
+  <sender>opendata@dwd.de</sender>
+  <sent>2026-12-24T06:12:00+01:00</sent>
+  <status>Actual</status>
+  <msgType>Alert</msgType>
+  <source>PVW</source>
+  <scope>Public</scope>
+  <code>id:2.49.0.0.276.0.DWD.PVW.1798089120000.f396f03b-d4eb-4474-80cf-7672fb2ad2a2</code>
+  <info>
+    <language>de-DE</language>
+    <category>Met</category>
+    <event>DAUERREGEN</event>
+    <responseType>Prepare</responseType>
+    <urgency>Immediate</urgency>
+    <severity>Moderate</severity>
+    <certainty>Likely</certainty>
+    <eventCode>
+      <valueName>PROFILE_VERSION</valueName>
+      <value>2.1.14</value>
+    </eventCode>
+    <eventCode>
+      <valueName>LICENSE</valueName>
+      <value>© GeoBasis-DE / BKG 2021 (Daten modifiziert)</value>
+    </eventCode>
+    <eventCode>
+      <valueName>II</valueName>
+      <value>63</value>
+    </eventCode>
+    <eventCode>
+      <valueName>GROUP</valueName>
+      <value>RAIN</value>
+    </eventCode>
+    <eventCode>
+      <valueName>AREA_COLOR</valueName>
+      <value>251 140 0</value>
+    </eventCode>
+    <effective>2026-12-24T06:12:00+01:00</effective>
+    <onset>2026-12-24T06:12:00+01:00</onset>
+    <expires>2026-12-25T06:00:00+01:00</expires>
+    <senderName>Deutscher Wetterdienst</senderName>
+    <headline>Amtliche WARNUNG vor DAUERREGEN</headline>
+    <description>Es tritt Dauerregen wechselnder Intensität auf. Dabei werden Niederschlagsmengen zwischen 40 l/m² und 50 l/m² erwartet. In Staulagen werden Mengen um 60 l/m² erreicht.</description>
+    <instruction>Gefahr durch: vereinzelte Überflutungen von Straßen/Unterführungen.
+Handlungsempfehlungen:
+Verhalten im Straßenverkehr anpassen; überflutete Abschnitte meiden</instruction>
+    <web>https://dwd.de/warnungen</web>
+    <contact>Deutscher Wetterdienst</contact>
+    <parameter>
+      <valueName>precipitation</valueName>
+      <value>40-50 [l/m²]</value>
+    </parameter>
+    <parameter>
+      <valueName>in windward areas</valueName>
+      <value>~60 [l/m²]</value>
+    </parameter>
+    <area>
+      <areaDesc>polygonal event area</areaDesc>
+      <polygon>51.317198,7.720837 51.313569,7.747372 51.316626,7.759662 51.291538,7.763681 51.287163,7.749856 51.291421,7.735674 51.286652,7.730446 51.288559,7.717481 51.281866,7.701798 51.264399,7.704503 51.261569,7.693904 51.243757,7.697168 51.239588,7.684648 51.242225,7.653345 51.257154,7.638964 51.262941,7.650646 51.270511,7.631375 51.275532,7.633101 51.279711,7.644165 51.306629,7.642212 51.310683,7.657519 51.316868,7.656375 51.315431,7.684494 51.304005,7.685362 51.303375,7.700657 51.317198,7.720837 51.317198,7.720837</polygon>
+      <altitude>0.0</altitude>
+      <ceiling>9842.5197</ceiling>
+    </area>
+    <area>
+      <areaDesc>Stadt Altena</areaDesc>
+      <geocode>
+        <valueName>WARNCELLID</valueName>
+        <value>805962004</value>
+      </geocode>
+      <altitude>0.0</altitude>
+      <ceiling>9842.5197</ceiling>
+    </area>
+  </info>
+</alert>

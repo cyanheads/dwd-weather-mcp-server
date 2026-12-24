@@ -71,7 +71,6 @@ worker-configuration.d.ts
 # =============================================================================
 .storage/
 repomix-output*
-/data/
 docs/api/
 docs/idea.md
 docs/job-stories.jsonl

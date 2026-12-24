@@ -1,0 +1,154 @@
+/**
+ * @fileoverview The climate station behind a call: the one a caller named or the one that stands for a place, with what
+ * the inventory says about its series, and the `station` block that results show of it.
+ * @module services/stations/climate-station-choice
+ */
+
+import type { ClimateInterval, ElementName } from '@/services/climate/elements.js';
+import type { Deadline } from '@/services/dwd/deadline.js';
+import { locationMissing, noStationNearby } from '@/services/dwd/dwd-errors.js';
+import {
+  type ChoicePlace,
+  type ClimateNeed,
+  chooseStation,
+  climateStationRules,
+  keepRequested,
+  roundKm,
+  type StationChoice,
+} from './choose-station.js';
+import { findClimateStation } from './find-station.js';
+import { ifReadable } from './if-readable.js';
+import { getInventory, type Inventory } from './inventory.js';
+import { getStateLookup, STATE_UNREAD } from './state-outlines.js';
+import { type ClimateStation, getClimateStations } from './station-index.js';
+
+/** One of the two is needed. With both the id decides, and the place gives the distance. */
+export interface ClimateStationRequest extends Omit<ClimateNeed, 'inventories'> {
+  readonly place?: ChoicePlace | undefined;
+  readonly stationId?: string | undefined;
+}
+
+export interface ChosenClimateStation {
+  readonly choice: StationChoice<ClimateStation>;
+  /** By element. One that could not be read is missing, which happens only for a requested station. */
+  readonly inventories: ReadonlyMap<ElementName, Inventory>;
+}
+
+/**
+ * Finds the station for a call. A requested one is returned whether or not it has the elements.
+ * @throws McpError `location_missing`, `station_not_found`, `station_id_ambiguous`, `no_station_nearby`,
+ * `element_not_in_interval`
+ */
+export async function chooseClimateStation(
+  { place, stationId, ...need }: ClimateStationRequest,
+  deadline: Deadline,
+): Promise<ChosenClimateStation> {
+  const { elements, interval } = need;
+  if (stationId !== undefined) {
+    const [station, stations, inventories] = await Promise.all([
+      findClimateStation(stationId, deadline),
+      getClimateStations(deadline),
+      readInventories(elements, interval, (load) => ifReadable(load), deadline),
+    ]);
+    const rules = climateStationRules({ ...need, inventories });
+    return { choice: keepRequested(station, place, stations.values(), rules), inventories };
+  }
+  if (!place) throw locationMissing();
+
+  const [stations, inventories] = await Promise.all([
+    getClimateStations(deadline),
+    readInventories(elements, interval, (load) => load, deadline),
+  ]);
+  const choice = chooseStation(
+    place,
+    stations.values(),
+    climateStationRules({ ...need, inventories }),
+  );
+  if (!choice) {
+    throw noStationNearby(
+      `No station within 100 km still reports ${elements[0]} for the interval ${interval}.`,
+      { element: elements[0], interval },
+    );
+  }
+  return { choice, inventories };
+}
+
+async function readInventories(
+  elements: readonly ElementName[],
+  interval: ClimateInterval,
+  settle: (load: Promise<Inventory>) => Promise<Inventory | undefined>,
+  deadline: Deadline,
+): Promise<ReadonlyMap<ElementName, Inventory>> {
+  const read = await Promise.all(
+    elements.map(async (element) => {
+      const inventory = await settle(getInventory(element, interval, deadline));
+      return inventory ? [[element, inventory] as const] : [];
+    }),
+  );
+  return new Map(read.flat());
+}
+
+/** The `station` block of a result, in its field names. */
+export interface StationBlock {
+  alternatives: {
+    distance_km: number;
+    elevation_m: number;
+    first: string;
+    id: string;
+    last: string;
+    name: string;
+  }[];
+  chosen_because: string;
+  distance_km?: number;
+  elevation_m: number;
+  id: string;
+  latitude: number;
+  longitude: number;
+  name: string;
+  /** Absent at sea, abroad, and when the outlines of the states cannot be read. */
+  state?: string;
+}
+
+/**
+ * Writes out a choice, and says what is left out of it because DWD could not be read. `element` is the one whose first
+ * and last date the alternatives show.
+ */
+export async function describeChoice(
+  { choice, inventories }: ChosenClimateStation,
+  element: ElementName,
+  deadline: Deadline,
+): Promise<{ block: StationBlock; notices: string[] }> {
+  const { alternatives, because, distanceKm, station } = choice;
+  const inventory = inventories.get(element);
+  const stateOf = await ifReadable(getStateLookup(deadline));
+  const state = stateOf?.(station)?.name;
+  const block = {
+    id: station.id,
+    name: station.name,
+    ...(state !== undefined && { state }),
+    ...station.point,
+    elevation_m: station.elevationM,
+    ...(distanceKm !== undefined && { distance_km: roundKm(distanceKm) }),
+    chosen_because: because,
+    alternatives: alternatives.flatMap((other) => {
+      const span = inventory?.get(other.station.id);
+      if (!span) return [];
+      return [
+        {
+          id: other.station.id,
+          name: other.station.name,
+          distance_km: roundKm(other.distanceKm),
+          elevation_m: other.station.elevationM,
+          ...span,
+        },
+      ];
+    }),
+  };
+  const notices = [
+    ...(stateOf ? [] : [STATE_UNREAD]),
+    ...(inventory
+      ? []
+      : ["No other stations are listed, because DWD's inventory could not be read."]),
+  ];
+  return { block, notices };
+}

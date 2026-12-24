@@ -10,6 +10,12 @@
 import coreConfig from '@cyanheads/mcp-ts-core/vitest.config';
 import { defineConfig, mergeConfig } from 'vitest/config';
 
+/**
+ * The zone of the test processes, 14 hours ahead of UTC all year. For more than half of every day its date is not the
+ * one in Germany, so a date read in the machine's own zone fails a test.
+ */
+process.env.TZ = 'Pacific/Kiritimati';
+
 const alias = { '@/': new URL('./src/', import.meta.url).pathname };
 
 export default mergeConfig(

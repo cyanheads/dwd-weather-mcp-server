@@ -15,7 +15,9 @@
       "env": {
         "MCP_TRANSPORT_TYPE": "stdio",
         "MCP_AUTH_MODE": "none",
-        "NODE_ENV": "production"
+        "CANVAS_PROVIDER_TYPE": "none",
+        "NODE_ENV": "production",
+        "DWD_CLAMP_LIMITS": "${user_config.DWD_CLAMP_LIMITS}"
       }
     }
   },
@@ -26,7 +28,15 @@
   },
   "tools_generated": true,
   "prompts_generated": true,
-  "user_config": {},
+  "user_config": {
+    "DWD_CLAMP_LIMITS": {
+      "type": "boolean",
+      "title": "Lower large limits",
+      "description": "Serve a limit or days value above a tool's maximum at that maximum, with a notice. When off, such a call fails.",
+      "required": false,
+      "default": true
+    }
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/cyanheads/dwd-weather-mcp-server"

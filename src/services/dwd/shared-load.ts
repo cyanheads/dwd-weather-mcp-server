@@ -1,0 +1,219 @@
+/**
+ * @fileoverview Values from DWD that many calls use: loaded once for everyone who asks at the same
+ * time, then kept until they are out of date.
+ * @module src/services/dwd/shared-load
+ */
+
+import { requestCancelled } from '@cyanheads/mcp-ts-core/errors';
+import { logger, type RequestContext, requestContextService } from '@cyanheads/mcp-ts-core/utils';
+import { createDeadline, type Deadline } from './deadline.js';
+import { isUpstreamFailure, upstreamTimeout } from './dwd-errors.js';
+import { DWD_SOURCES, type DwdSource, recordNextUpdate } from './source-status.js';
+
+const MOST_LOAD_MS = 60_000;
+
+export interface Loaded<T> {
+  /** When the load began: DWD may have published something newer while it ran. */
+  readonly loadedAt: Date;
+  readonly value: T;
+}
+
+export interface SharedValue<T> extends Loaded<T> {
+  /** The value is out of date, because its refresh failed or has not finished. */
+  readonly stale: boolean;
+}
+
+export interface SharedLoadOptions<T> {
+  /**
+   * When a value is due to be read again; `undefined` keeps it as long as the process runs. See
+   * `freshFor` and `nextClimateUpdate`.
+   */
+  readonly freshUntil: (loadedAt: Date, key: string) => Date | undefined;
+  /** How long after `loadedAt` a value may still be served when it cannot be refreshed. */
+  readonly keepOldForMs: number;
+  /**
+   * Reads one value. Pass `deadline` on to the client, not the deadline of a tool call. `previous`
+   * is the value being refreshed; return `previous.value` when DWD says it has not changed.
+   */
+  readonly load: (key: string, deadline: Deadline, previous: Loaded<T> | undefined) => Promise<T>;
+  /** Beyond this number the value used least recently is dropped. */
+  readonly maxEntries: number;
+  /** Longest time for one load, 60 s by default. It may outlive the call that began it. */
+  readonly mostLoadMs?: number;
+  /** Whether a caller who finds an old value waits for the new one or takes the old one at once. */
+  readonly refresh: 'background' | 'wait';
+  readonly source: DwdSource;
+}
+
+interface RunningLoad<T> {
+  readonly controller: AbortController;
+  /** Runs on without waiters, because someone was told to ask again or is served the old value. */
+  keepRunning: boolean;
+  readonly result: Promise<Loaded<T>>;
+  /** Resolves when the load has ended either way. */
+  readonly settled: Promise<void>;
+  waiters: number;
+}
+
+/** The running loads of every `SharedLoad`, for shutdown. */
+const runningLoads = new Set<Pick<RunningLoad<unknown>, 'controller' | 'settled'>>();
+
+export class SharedLoad<T> {
+  readonly #kept = new Map<string, Loaded<T>>();
+  readonly #options: SharedLoadOptions<T>;
+  readonly #running = new Map<string, RunningLoad<T>>();
+
+  constructor(options: SharedLoadOptions<T>) {
+    this.#options = options;
+  }
+
+  /**
+   * The value for `key`, loaded if need be. Waits at most `limits.requestMs` and never past the
+   * deadline, then throws `upstream_timeout` while the load goes on for the next caller. An old
+   * value that may still be served takes the place of an upstream failure.
+   */
+  async get(key: string, deadline: Deadline): Promise<SharedValue<T>> {
+    const kept = this.#find(key);
+    if (kept && this.#isFresh(key, kept)) return { ...kept, stale: false };
+
+    const running = this.#running.get(key) ?? this.#start(key, kept, deadline.context);
+    if (kept && this.#options.refresh === 'background') {
+      running.keepRunning = true;
+      return { ...kept, stale: true };
+    }
+    try {
+      return { ...(await this.#wait(key, running, deadline)), stale: false };
+    } catch (error) {
+      if (kept && isUpstreamFailure(error)) return { ...kept, stale: true };
+      throw error;
+    }
+  }
+
+  /** The kept value if it may still be served, counted as used just now. */
+  #find(key: string): Loaded<T> | undefined {
+    const kept = this.#kept.get(key);
+    if (!kept) return;
+    this.#kept.delete(key);
+    const age = Date.now() - kept.loadedAt.getTime();
+    if (age >= this.#options.keepOldForMs && !this.#isFresh(key, kept)) return;
+    this.#kept.set(key, kept);
+    return kept;
+  }
+
+  #isFresh(key: string, { loadedAt }: Loaded<T>): boolean {
+    const until = this.#options.freshUntil(loadedAt, key);
+    return until === undefined || Date.now() < until.getTime();
+  }
+
+  #start(key: string, previous: Loaded<T> | undefined, caller: RequestContext): RunningLoad<T> {
+    const { mostLoadMs = MOST_LOAD_MS, source } = this.#options;
+    const controller = new AbortController();
+    const context = requestContextService.createRequestContext({
+      operation: `dwd.load.${source}`,
+      parentContext: { requestId: caller.requestId },
+    });
+    const limits = { requestMs: mostLoadMs, totalMs: mostLoadMs };
+    const deadline = createDeadline(context, limits, controller.signal);
+    const result = this.#load(key, deadline, previous);
+    const running: RunningLoad<T> = {
+      controller,
+      keepRunning: false,
+      result,
+      settled: result.then(
+        () => this.#forget(key, running),
+        (error: unknown) => {
+          this.#forget(key, running);
+          if (running.waiters === 0 && !controller.signal.aborted) {
+            logger.warning(`Refreshing ${source} failed: ${String(error)}`, context);
+          }
+        },
+      ),
+      waiters: 0,
+    };
+    this.#running.set(key, running);
+    runningLoads.add(running);
+    return running;
+  }
+
+  async #load(
+    key: string,
+    deadline: Deadline,
+    previous: Loaded<T> | undefined,
+  ): Promise<Loaded<T>> {
+    const { freshUntil, load, maxEntries, source } = this.#options;
+    const loadedAt = new Date();
+    const loaded = { loadedAt, value: await load(key, deadline, previous) };
+    if (deadline.signal.aborted) return loaded;
+
+    this.#kept.delete(key);
+    this.#kept.set(key, loaded);
+    for (const oldest of this.#kept.keys()) {
+      if (this.#kept.size <= maxEntries) break;
+      this.#kept.delete(oldest);
+    }
+    const nextUpdateAt = freshUntil(loadedAt, key);
+    if (nextUpdateAt) recordNextUpdate(source, nextUpdateAt);
+    return loaded;
+  }
+
+  async #wait(key: string, running: RunningLoad<T>, deadline: Deadline): Promise<Loaded<T>> {
+    const { limits, signal } = deadline;
+    const { source } = this.#options;
+    const left = Promise.withResolvers<never>();
+    const onAbort = () => left.reject(requestCancelled('The call was cancelled.', { source }));
+    const timer = setTimeout(
+      () => {
+        running.keepRunning = true;
+        left.reject(
+          upstreamTimeout(`${DWD_SOURCES[source].title}: DWD did not finish answering in time.`, {
+            source,
+          }),
+        );
+      },
+      Math.min(limits.requestMs, deadline.remainingMs()),
+    );
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    running.waiters++;
+    try {
+      return await Promise.race([left.promise, running.result]);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      running.waiters--;
+      if (signal.aborted && running.waiters === 0 && !running.keepRunning) {
+        // Forgotten at once, so that the next caller does not join a load that is ending.
+        this.#forget(key, running);
+        running.controller.abort();
+      }
+    }
+  }
+
+  #forget(key: string, running: RunningLoad<T>): void {
+    if (this.#running.get(key) === running) this.#running.delete(key);
+    runningLoads.delete(running);
+  }
+}
+
+/** Aborts every running load and waits until each has ended. For `teardown`. */
+export async function abortSharedLoads(): Promise<void> {
+  const loads = [...runningLoads];
+  for (const { controller } of loads) controller.abort();
+  await Promise.all(loads.map(({ settled }) => settled));
+}
+
+/** For `freshUntil`: a value is read again `ms` after it was loaded. */
+export function freshFor(ms: number): (loadedAt: Date) => Date {
+  return (loadedAt) => new Date(loadedAt.getTime() + ms);
+}
+
+/** Minutes after midnight UTC at which DWD's daily loads of new climate data are through. */
+const CLIMATE_UPDATES = [10 * 60 + 15, 14 * 60 + 15, 20 * 60 + 15];
+
+/** For `freshUntil`: when DWD next has new climate data, which is at 10:15, 14:15 and 20:15 UTC. */
+export function nextClimateUpdate(after: Date): Date {
+  const midnight = Date.UTC(after.getUTCFullYear(), after.getUTCMonth(), after.getUTCDate());
+  const minutes = (after.getTime() - midnight) / 60_000;
+  const next = CLIMATE_UPDATES.find((update) => update > minutes) ?? 24 * 60 + 10 * 60 + 15;
+  return new Date(midnight + next * 60_000);
+}

@@ -5,30 +5,50 @@
  */
 
 import { createApp } from '@cyanheads/mcp-ts-core';
-import { echoPrompt } from './mcp-server/prompts/definitions/echo.prompt.js';
-import { echoResource } from './mcp-server/resources/definitions/echo.resource.js';
-import { echoAppUiResource } from './mcp-server/resources/definitions/echo-app-ui.app-resource.js';
-import { echoTool } from './mcp-server/tools/definitions/echo.tool.js';
-import { echoAppTool } from './mcp-server/tools/definitions/echo-app.app-tool.js';
+import { normalizeEnv, parseConfig, resetConfig } from '@cyanheads/mcp-ts-core/config';
+import { getServerConfig } from './config/server-config.js';
+import { buildInstructions } from './mcp-server/server-instructions.js';
+import {
+  closeSqlTables,
+  detectSqlEngine,
+  setCanvas,
+  whyNoSqlTables,
+} from './services/canvas/canvas-accessor.js';
+import { disposeDwdClient } from './services/dwd/dwd-client.js';
+import { abortSharedLoads } from './services/dwd/shared-load.js';
+
+// parseConfig() also loads ./.env under Node; Bun loads it on its own.
+parseConfig();
+// SQL tables are on by default; CANVAS_PROVIDER_TYPE=none turns them off.
+process.env.CANVAS_PROVIDER_TYPE =
+  normalizeEnv({ provider: process.env.CANVAS_PROVIDER_TYPE }).provider ?? 'duckdb';
+resetConfig();
+await detectSqlEngine();
+
+// Imported here, because definitions read DWD_* and whether there are SQL tables while they load.
+const { allToolDefinitions } = await import('./mcp-server/tools/definitions/index.js');
 
 await createApp({
   name: 'dwd-weather-mcp-server',
   title: 'dwd-weather-mcp-server',
-  tools: [echoTool, echoAppTool],
-  resources: [echoResource, echoAppUiResource],
-  prompts: [echoPrompt],
-  // Server-level orientation forwarded to the model on every initialize: two to three
-  // cohesive sentences in one string literal, written for the calling agent (which tool
-  // opens a workflow, what chains into what). Operator configuration stays in the README.
-  // instructions: 'Resolve a name to an id with example_search, then pass that id to example_get for the full record. Results are paged; follow nextOffset until it is absent.',
+  usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
+  tools: allToolDefinitions,
+  resources: [],
+  prompts: [],
+  skills: 'skills',
+  instructions: buildInstructions({ hasSqlTables: whyNoSqlTables() === undefined }),
+  // No tool asks the client anything, so no call needs a session to come back to.
+  sessionMode: 'stateless',
 
-  // Session posture in code rather than in a Dockerfile. MCP_SESSION_MODE still
-  // wins when it is set. Add `require: 'stateful'` — `{ default: 'stateful',
-  // require: 'stateful' }` — when a tool asks the caller for input mid-handler,
-  // so a stateless deployment fails at startup instead of losing that tool.
-  // sessionMode: 'stateless',
+  setup(core) {
+    // An invalid DWD_* value stops the start here, instead of failing every call.
+    getServerConfig();
+    setCanvas(core.canvas);
+  },
 
-  // Release what setup() allocated: a watcher, a socket, a timer the framework
-  // cannot see. Runs after the transport stops and before the logger closes.
-  // teardown(core) { core.logger.info('bye', { requestId: 'shutdown', timestamp: new Date().toISOString() }); },
+  async teardown() {
+    await abortSharedLoads();
+    disposeDwdClient();
+    closeSqlTables();
+  },
 });
