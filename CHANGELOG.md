@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.1.3](changelog/0.1.x/0.1.3.md) — 2026-12-24
+
+dwd_get_observations without end no longer passes over a nearby station that is a few days behind, and its summary leaves hourly cloud cover codes out of its figures.
+
 ## [0.1.2](changelog/0.1.x/0.1.2.md) — 2026-12-24
 
 Fixes 12x rain-radar rate scaling, adds archive-backed hourly gusts and vapour pressure, surfaces ended station records, and adds observation summaries, regional year-so-far comparisons, and village lookup.

@@ -1,6 +1,6 @@
 {
   "name": "dwd-weather-mcp-server",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Get current weather, forecasts, official warnings, rain radar and climate records from Germany's national weather service (DWD) via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
