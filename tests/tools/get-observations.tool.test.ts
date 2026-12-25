@@ -1608,18 +1608,23 @@ describe('what else a result says of the period', () => {
     expect(data.station.chosen_because).toContain('2026-12-01 to 2026-12-23');
   });
 
+  /** With a station nearer to Freiburg than cdc:1443, whose short record of daily maxima ends on a day. */
+  const withWiehre = (last: string, others: readonly MeasuredRow[] = []): World => ({
+    series: [...RECORDS, ['99', 'P1D_T2M_X', '2019-01-01T00:00:00', last]],
+    sites: [
+      ...STATIONS,
+      ['99', 'Freiburg-Wiehre', '2019-01-01', '2026-12-31', '7.85', '47.99', '280'],
+    ],
+    values: {
+      P1D_T2M_X: [...daily('2026-10-01', last.slice(0, 10), { code: '99' }), ...others],
+    },
+  });
+
   it.each([
     ['without dates', {}],
     ['with a start', { start: '2026-12-01' }],
   ])('the nearest station with the values, however short its record, %s', async (_, dates) => {
-    serve({
-      series: [...RECORDS, ['99', 'P1D_T2M_X', '2019-01-01T00:00:00', NEWEST_DAY]],
-      sites: [
-        ...STATIONS,
-        ['99', 'Freiburg-Wiehre', '2019-01-01', '2026-12-31', '7.85', '47.99', '280'],
-      ],
-      values: { P1D_T2M_X: daily('2026-10-01', '2026-12-23', { code: '99' }) },
-    });
+    serve(withWiehre(NEWEST_DAY));
     const { data } = await get({
       elements: ['temperature_max'],
       place: 'Freiburg im Breisgau',
@@ -1627,6 +1632,158 @@ describe('what else a result says of the period', () => {
     });
     expect(data.station.id).toBe('cdc:99');
     expect(data.station.alternatives[0].id).toBe('cdc:1443');
+    expect(data).not.toHaveProperty('notice');
+  });
+
+  describe('the nearest station, though its newest value is two days older than that of others', () => {
+    const LATE = withWiehre('2026-12-21T00:00:00', daily('2026-10-01', '2026-12-23'));
+    const TOWN = { elements: ['temperature_max' as const], place: 'Freiburg im Breisgau' };
+    const NOTICE =
+      'Freiburg-Wiehre has daily temperature_max up to 2026-12-21, other stations up to 2026-12-23.';
+
+    it.each([
+      ['without dates', {}, '2026-11-21', 31],
+      ['with a start', { start: '2026-12-12' }, '2026-12-12', 10],
+    ])('%s, with a word on it', async (_, dates, start, present) => {
+      serve(LATE);
+      const { data, trailer } = await get({ ...TOWN, ...dates });
+      expect(data).toMatchObject({
+        elements: [{ coverage: { expected: present, present }, status: 'complete' }],
+        notice: NOTICE,
+        period: { end: '2026-12-21', start },
+        station: { alternatives: [{ id: 'cdc:1443', last: '2026-12-23' }, {}], id: 'cdc:99' },
+      });
+      expect(trailer.replaceAll('\\', '')).toContain(NOTICE);
+    });
+
+    it('with the same word when another element of it is newer and sets the end', async () => {
+      serve({
+        ...LATE,
+        series: [...(LATE.series ?? []), ['99', 'P1D_RR', '2019-01-01T00:00:00', NEWEST_DAY]],
+        values: { ...LATE.values, P1D_RR: daily('2026-10-01', '2026-12-23', { code: '99' }) },
+      });
+      const { data } = await get({ ...TOWN, elements: ['temperature_max', 'precipitation'] });
+      expect(data).toMatchObject({ period: { end: '2026-12-23' }, station: { id: 'cdc:99' } });
+      expect(data.notice).toContain('temperature_max: The newest value is 2026-12-21;');
+      expect(data.notice).toContain(NOTICE);
+    });
+
+    it.each([
+      ['a start after its newest value', { start: '2026-12-22' }],
+      ['a start since which it lacks half of the days', { start: '2026-12-20' }],
+      ['an end', { end: '2026-12-23' }],
+    ])('but not with %s', async (_, dates) => {
+      serve(LATE);
+      const { data } = await get({ ...TOWN, ...dates });
+      expect(data.station.id).toBe('cdc:1443');
+      expect(data).not.toHaveProperty('notice');
+    });
+
+    it('and its own newest value is named when that is older than the start', async () => {
+      serve({
+        series: [
+          ['1443', 'P1D_T2M_X', '1881-01-01T00:00:00', '2026-12-21T00:00:00'],
+          ['3023', 'P1D_T2M_X', '1951-01-01T00:00:00', NEWEST_DAY],
+        ],
+        values: { P1D_T2M_X: daily('2026-10-01', '2026-12-21') },
+      });
+      const { data } = await get({ ...TOWN, start: '2026-12-22' });
+      expect(data).toMatchObject({
+        elements: [{ coverage: { last: '2026-12-21' }, status: 'not_published_yet' }],
+        period: { end: '2026-12-22', start: '2026-12-22' },
+        station: { id: 'cdc:1443' },
+      });
+      expect(data.notice).toContain(
+        'Freiburg has daily temperature_max up to 2026-12-21, other stations up to 2026-12-23.',
+      );
+    });
+
+    it('and no time is named for others by 10 minutes, where the inventory is a day behind them', async () => {
+      const wiehre = { code: '99' };
+      serve({
+        ...LATE,
+        series: [...RECORDS, ['99', 'PT10M_T2M', '2019-01-01T00:00:00', '2026-12-22T07:50:00']],
+        values: { PT10M_T2M: clock('2026-12-22T07:00:00', '2026-12-22T07:50:00', 10, wiehre) },
+      });
+      dwd.answer(nowFile('TU', '99'), ...times(4, down));
+      const { data } = await get({
+        ...TOWN,
+        elements: ['temperature'],
+        interval: '10min',
+        start: '2026-12-14',
+      });
+      expect(data.station.id).toBe('cdc:99');
+      expect(data.notice).toContain(
+        'Freiburg-Wiehre has 10-minute temperature up to 2026-12-22T07:50:00Z, other stations have newer values.',
+      );
+    });
+
+    it('and nothing is said of others when the station was requested', async () => {
+      serve(LATE);
+      const { data } = await get({ elements: ['temperature_max'], station_id: 'cdc:99' });
+      expect(data.period.end).toBe('2026-12-21');
+      expect(data).not.toHaveProperty('notice');
+    });
+  });
+});
+
+describe('hours of cloud cover with the code -1', () => {
+  const ZUGSPITZE = {
+    elements: ['cloud_cover' as const],
+    end: '2005-01-01T05:00Z',
+    interval: 'hour' as const,
+    start: '2005-01-01T00:00Z',
+    station_id: 'cdc:5792',
+  };
+  /** One value an hour from 00:00 UTC on. */
+  const hours = (...values: readonly number[]) =>
+    values.map((value, hour) => at(`2005-01-01T0${hour}:00:00`, value, { code: '5792' }));
+
+  it('are in no figure of the summary, which both surfaces say, and stay in the rows', async () => {
+    serve({ values: { PT1H_N: hours(-1, -1, 8, -1, 6, 7) } });
+    const { data, text, trailer } = await get(ZUGSPITZE);
+    expect(data.elements[0]).toMatchObject({
+      meaning:
+        'share of the sky covered by cloud, one observation an hour; -1, and rarely 9, is a code and no amount, mostly for fog, though automatic stations often give it without fog',
+      summary: {
+        lowest: { time: '2005-01-01T04:00:00Z', value: 6 },
+        mean: 7,
+        values_coded: 3,
+        values_doubtful: 0,
+        values_expected: 6,
+        values_used: 3,
+      },
+    });
+    expect(data.rows.map(({ values }: { values: object }) => values)).toContainEqual({
+      cloud_cover: -1,
+    });
+    expect(data.notice).toContain('cloud_cover is -1 in 3 hours of this period.');
+    expect(trailer).toContain('in 3 hours of this period');
+    expect(text).toContain('**Hours with a code left out:** 3');
+    expect(text).toContain('they rest on 3 of the 6 values the period should have.');
+  });
+
+  it('leave no summary when there are no others, and the notice says why', async () => {
+    serve({ values: { PT1H_N: hours(-1, -1, -1, -1, -1, -1) } });
+    const { data } = await get(ZUGSPITZE);
+    expect(data.elements[0]).not.toHaveProperty('summary');
+    expect(data.elements[0].status).toBe('complete');
+    expect(data.notice).toContain('No usable value is left for a summary.');
+  });
+
+  it('are counted, not called all hours, when some hours are missing', async () => {
+    serve({ values: { PT1H_N: hours(-1, -1, -1) } });
+    const { data } = await get(ZUGSPITZE);
+    expect(data.elements[0]).toMatchObject({ coverage: { present: 3 }, status: 'has_gaps' });
+    expect(data.notice).toContain('cloud_cover is -1 in 3 hours of this period.');
+  });
+
+  it('are not mentioned when there are none', async () => {
+    serve({ values: { PT1H_N: hours(8, 7, 6, 5, 4, 3) } });
+    const { data, text } = await get(ZUGSPITZE);
+    expect(data.elements[0].summary).not.toHaveProperty('values_coded');
+    expect(data).not.toHaveProperty('notice');
+    expect(text).not.toContain('Hours with the code');
   });
 });
 
@@ -2067,6 +2224,7 @@ function readBack(blocks: readonly ReadBlock[], quote: ReadBlock | undefined, tr
           block.items,
           {
             'Doubtful values left out': 'values_doubtful',
+            'Hours with a code left out': 'values_coded',
             Highest: 'highest',
             'Highest at': 'highest_at',
             Lowest: 'lowest',
@@ -2188,6 +2346,10 @@ describe('the text of a result', () => {
     P1D_F: [at('2026-12-21', 2.5, { flag: 7, level: 1 }), at('2026-12-22', 0)],
     P1D_RF: [at('2026-12-21', 88, { flag: '', level: 9 })],
     P1D_SH: [at('2026-12-21T06:00:00', 0, { flag: 4, level: '' })],
+    PT1H_N: [
+      at('2005-01-01T00:00:00', -1, { code: '5792' }),
+      at('2005-01-01T01:00:00', 8, { code: '5792' }),
+    ],
   };
 
   it('says all that the structured content does, for one element and for six', async () => {
@@ -2204,6 +2366,14 @@ describe('the text of a result', () => {
       await get({ ...MAXIMUM, end: '2006-12-31', start: '2001-01-01' }),
       await get({ ...MAXIMUM, end: '1880-12-31', start: '1880-01-01' }),
       await get({ ...MAXIMUM, end: '1940-12-31', start: '1940-01-01' }),
+      // Hours of cloud cover that are codes.
+      await get({
+        elements: ['cloud_cover'],
+        end: '2005-01-01T01:00Z',
+        interval: 'hour',
+        start: '2005-01-01T00:00Z',
+        station_id: 'cdc:5792',
+      }),
     ];
     const quotes = results.map(({ trailer }) => /^>.*$/m.exec(trailer)?.[0] ?? '');
     const read = readMarkdown([...results.map(({ text }) => text), ...quotes]);
@@ -2216,6 +2386,7 @@ describe('the text of a result', () => {
       elements: [{}, {}, {}, {}, {}, { nearest_station_with_element: { id: 'cdc:757' } }],
       rows: [{}, { quality: { humidity: { level: 9 }, wind_speed: { flag: 7 } } }, {}],
     });
+    expect(results.at(-1)?.data).toMatchObject({ elements: [{ summary: { values_coded: 1 } }] });
   });
 
   it('says it for unchecked values, archive files and elements DWD did not deliver', async () => {

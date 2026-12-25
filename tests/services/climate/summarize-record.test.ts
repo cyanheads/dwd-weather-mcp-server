@@ -6,10 +6,18 @@
 import { describe, expect, it } from 'vitest';
 import type { ClimateInterval, ElementName } from '@/services/climate/elements.js';
 import { RecordBuilder } from '@/services/climate/series-record.js';
-import { summarizeRecord } from '@/services/climate/summarize-record.js';
+import { describeCodes, summarizeRecord } from '@/services/climate/summarize-record.js';
 import { toStep } from '@/services/climate/time-steps.js';
 
 type Row = readonly [time: string, value: number, flag?: number];
+
+function recordOf(rows: readonly Row[], interval: ClimateInterval) {
+  const builder = new RecordBuilder(interval);
+  for (const [time, value, flag] of rows) {
+    builder.add({ step: toStep(time, interval), value, ...(flag !== undefined && { flag }) });
+  }
+  return builder.build();
+}
 
 function summarize(
   element: ElementName,
@@ -17,12 +25,8 @@ function summarize(
   [from, to]: readonly [string, string],
   interval: ClimateInterval = 'day',
 ) {
-  const builder = new RecordBuilder(interval);
-  for (const [time, value, flag] of rows) {
-    builder.add({ step: toStep(time, interval), value, ...(flag !== undefined && { flag }) });
-  }
   const period = { from: toStep(from, interval), to: toStep(to, interval) };
-  return summarizeRecord(builder.build(), { element, interval }, period);
+  return summarizeRecord(recordOf(rows, interval), { element, interval }, period);
 }
 
 const WEEK = ['2026-07-01', '2026-07-07'] as const;
@@ -126,6 +130,51 @@ describe('the figures of a period', () => {
     });
   });
 
+  it('leave out the hours of cloud cover with the code -1, flagged or not, and count them', () => {
+    const rows: Row[] = [
+      ['2005-01-01T00:00:00Z', -1],
+      ['2005-01-01T01:00:00Z', -1, 5],
+      ['2005-01-01T02:00:00Z', 8],
+      ['2005-01-01T03:00:00Z', 0],
+      ['2005-01-01T04:00:00Z', 7, 5],
+      ['2005-01-01T05:00:00Z', 3],
+    ];
+    const hours = ['2005-01-01T00:00:00Z', '2005-01-01T06:00:00Z'] as const;
+    expect(summarize('cloud_cover', rows, hours, 'hour')).toEqual({
+      highest: { time: '2005-01-01T02:00:00Z', value: 8 },
+      lowest: { time: '2005-01-01T03:00:00Z', value: 0 },
+      // 8, 0 and 3.
+      mean: 3.67,
+      values_coded: 2,
+      values_doubtful: 1,
+      values_expected: 7,
+      values_used: 3,
+    });
+    expect(summarize('cloud_cover', rows.slice(2), hours, 'hour')).not.toHaveProperty(
+      'values_coded',
+    );
+    expect(summarize('cloud_cover', rows.slice(0, 2), hours, 'hour')).toBeUndefined();
+  });
+
+  it('leave out a cloud cover of 9 eighths, which is a code as well', () => {
+    const rows = [9, 8, 4].map((value, hour) => [`2011-10-21T0${hour}:00:00Z`, value] as const);
+    const hours = ['2011-10-21T00:00:00Z', '2011-10-21T02:00:00Z'] as const;
+    expect(summarize('cloud_cover', rows, hours, 'hour')).toMatchObject({
+      highest: { value: 8 },
+      mean: 6,
+      values_coded: 1,
+      values_used: 2,
+    });
+  });
+
+  it('keep values below 0 of every other series', () => {
+    const hour = '2005-01-01T00:00:00Z';
+    const cold = summarize('temperature', [[hour, -1]], [hour, hour], 'hour');
+    expect(cold).toMatchObject({ mean: -1, values_used: 1 });
+    expect(cold).not.toHaveProperty('values_coded');
+    expect(summarize('temperature_min', [['2026-07-01', -1]], WEEK)).toMatchObject({ mean: -1 });
+  });
+
   it('are absent without a usable value, and for a direction', () => {
     expect(summarize('precipitation', [], WEEK)).toBeUndefined();
     expect(summarize('precipitation', [['2026-07-01', 5, 5]], WEEK)).toBeUndefined();
@@ -146,5 +195,50 @@ describe('the figures of a period', () => {
       values_expected: 1_000_000,
       values_used: 1_000_000,
     });
+  });
+});
+
+describe('the sentence on codes', () => {
+  const HOURLY = { element: 'cloud_cover', interval: 'hour' } as const;
+  const hours = (...values: readonly number[]) =>
+    recordOf(
+      values.map((value, hour) => [`2005-01-01T0${hour}:00:00Z`, value]),
+      'hour',
+    );
+
+  it('tells how many hours there are, and what is left of the summary', () => {
+    expect(describeCodes(hours(-1, 8, -1), HOURLY)).toBe(
+      'cloud_cover is -1 in 2 hours of this period. That is a code and no amount of cloud, mostly for fog, though automatic stations often give it without fog. summary leaves these hours out, and its mean is that of the others. Interval day has the cloud cover of whole days, at most stations.',
+    );
+    expect(describeCodes(hours(-1, 8), HOURLY)).toContain('in 1 hour of this period.');
+    expect(describeCodes(hours(-1, 8), HOURLY)).toContain('summary leaves this hour out, and its');
+  });
+
+  it('names the rare 9 too', () => {
+    expect(describeCodes(hours(9, 8, -1, 4), HOURLY)).toContain(
+      'cloud_cover is -1 or 9 in 2 hours of this',
+    );
+    expect(describeCodes(hours(9, 8), HOURLY)).toContain('cloud_cover is 9 in 1 hour of this');
+  });
+
+  it('says that there is no summary when no other value is left for one', () => {
+    // The period can have more hours than these, so they are counted and not called all of it.
+    expect(describeCodes(hours(-1, -1), HOURLY)).toBe(
+      'cloud_cover is -1 in 2 hours of this period. That is a code and no amount of cloud, mostly for fog, though automatic stations often give it without fog. No usable value is left for a summary. Interval day has the cloud cover of whole days, at most stations.',
+    );
+    const doubtful = recordOf(
+      [
+        ['2005-01-01T00:00:00Z', -1],
+        ['2005-01-01T01:00:00Z', 7, 5],
+      ],
+      'hour',
+    );
+    expect(describeCodes(doubtful, HOURLY)).toContain('No usable value is left for a summary.');
+  });
+
+  it('is there only for hourly cloud cover that has any', () => {
+    expect(describeCodes(hours(0, 8), HOURLY)).toBeUndefined();
+    expect(describeCodes(hours(), HOURLY)).toBeUndefined();
+    expect(describeCodes(hours(-1), { element: 'temperature', interval: 'hour' })).toBeUndefined();
   });
 });

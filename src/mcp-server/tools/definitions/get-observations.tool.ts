@@ -40,7 +40,7 @@ import {
 import { TEN_MINUTE_FLAGS_NOTICE } from '@/services/climate/quality.js';
 import { SERIES_SOURCES } from '@/services/climate/read-series.js';
 import { sliceRecord } from '@/services/climate/series-record.js';
-import { summarizeRecord } from '@/services/climate/summarize-record.js';
+import { describeCodes, summarizeRecord } from '@/services/climate/summarize-record.js';
 import {
   countSteps,
   currentStep,
@@ -58,9 +58,11 @@ import { ifReadable } from '@/services/dwd/if-readable.js';
 import { nextTurn } from '@/services/dwd/turns.js';
 import { resolvePoint } from '@/services/places/resolve-location.js';
 import {
+  type ChosenClimateStation,
   chooseClimateStation,
   describeChoice,
 } from '@/services/stations/climate-station-choice.js';
+import { lastDay, newestSpan } from '@/services/stations/inventory.js';
 import { findRelocations } from '@/services/stations/relocations.js';
 import { type DateValue, datesCovered, parseDateRange } from '@/services/time/date-input.js';
 import {
@@ -130,11 +132,17 @@ const summaryOutput = z
     values_expected: z
       .number()
       .describe(
-        'Number of values the whole period should have. When values_used is lower, the figures are partial: values are missing, doubtful or not published yet, so a total or a count of days can be too low. Of hourly sunshine only the hours that end at 03:00 to 20:00 UTC count.',
+        'Number of values the whole period should have. When values_used is lower, the figures are partial: values are missing, doubtful, codes or not published yet, so a total or a count of days can be too low. Of hourly sunshine only the hours that end at 03:00 to 20:00 UTC count.',
       ),
     values_doubtful: z
       .number()
       .describe('Number of values left out of every figure because DWD objected to them.'),
+    values_coded: z
+      .number()
+      .optional()
+      .describe(
+        'Number of hours left out of every figure because their value is a code, -1 or rarely 9, and no amount of cloud. Only for hourly cloud_cover, when there are any.',
+      ),
     total: z
       .number()
       .optional()
@@ -560,6 +568,7 @@ export const getObservations = tool(NAME, {
           : undefined,
       ),
       ...observed.map(({ element }) => meanOfExtremesNotice(element, interval)),
+      ...records.map(({ element, record }) => describeCodes(record, { element, interval })),
       interval === '10min' ? TEN_MINUTE_FLAGS_NOTICE : undefined,
       hourlyArchiveNotice(observed, interval),
       solarTimeEnd === undefined ? SOLAR_TIME_UNREAD : undefined,
@@ -568,6 +577,13 @@ export const getObservations = tool(NAME, {
         : `Hours of sunshine up to ${solarTimeEnd} are stamped in true solar time, 25 to 60 minutes ahead of UTC.`,
       ...describeUnread(observations, interval),
       ...lost,
+      place && station_id === undefined && !range.end
+        ? describeLate(
+            chosen,
+            observed.find(({ element }) => element === elements[0]),
+            interval,
+          )
+        : undefined,
       staged && !staged.isStaged ? staged.notice : undefined,
       ...describeAbsentValues({ ...dates, elements, interval, place, stationId: station.id }),
     ]);
@@ -650,16 +666,18 @@ function usualPeriod(to: number, interval: ClimateInterval): StepRange {
   return { from: to - DEFAULT_STEPS[interval] + 1, to };
 }
 
-/** The dates a station should have values for: those the caller sent, not the UTC dates of the steps. */
+/**
+ * The dates a station should have values for: those the caller sent, not the UTC dates of the steps. Without an end there
+ * is no `to`, because the period then ends at the newest value of the station chosen.
+ */
 function toChoicePeriod(
   { end, start }: { end?: DateValue; start?: DateValue },
   asked: StepRange,
   interval: ClimateInterval,
-): { from: string; to: string } {
-  const { first, last } = datesOfSteps(asked, interval);
+): { from: string; to?: string } {
   return {
-    from: start ? datesCovered(start).first : first,
-    to: end ? datesCovered(end).last : last,
+    from: start ? datesCovered(start).first : datesOfSteps(asked, interval).first,
+    ...(end && { to: datesCovered(end).last }),
   };
 }
 
@@ -671,6 +689,20 @@ function endAtNewest(
 ): StepRange {
   if (!asked) return usualPeriod(newest, interval);
   return { from: asked.from, to: Math.max(asked.from, newest) };
+}
+
+/** Tells that other stations have newer values of an element than the one chosen. */
+function describeLate(
+  { choice, inventories }: ChosenClimateStation,
+  observed: ElementObservation | undefined,
+  interval: ClimateInterval,
+): string | undefined {
+  const own = observed?.covered?.coverage;
+  const newest = observed && newestSpan(inventories.get(observed.element) ?? new Map());
+  if (!own || !newest || lastDay(own) >= lastDay(newest)) return;
+  // Of 10-minute values the inventory is up to a day behind the files, so it can't tell how far the others go.
+  const others = interval === '10min' ? 'have newer values' : `up to ${newest.last}`;
+  return `${choice.station.name} has ${INTERVAL_WORDS[interval]} ${observed.element} up to ${own.last}, other stations ${others}.`;
 }
 
 function toElementResult(
@@ -771,7 +803,12 @@ function renderSummary(
   { day_counts, highest, lowest, mean, total, ...values }: Summary,
   { element, unit }: Pick<ElementResult, 'element' | 'unit'>,
 ): string {
-  const { values_doubtful: doubtful, values_expected: expected, values_used: used } = values;
+  const {
+    values_coded: coded,
+    values_doubtful: doubtful,
+    values_expected: expected,
+    values_used: used,
+  } = values;
   return joinBlocks([
     `### Summary of ${inline(element)} over the whole period`,
     used < expected
@@ -787,6 +824,7 @@ function renderSummary(
       fact('Values used', used),
       fact('Values a complete period has', expected),
       fact('Doubtful values left out', doubtful),
+      coded === undefined ? undefined : fact('Hours with a code left out', coded),
     ]),
     day_counts &&
       renderTable(day_counts, [

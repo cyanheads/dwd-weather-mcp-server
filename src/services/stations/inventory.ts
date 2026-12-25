@@ -290,24 +290,50 @@ export function firstDay({ first }: RecordSpan): string {
 }
 
 /** The last day of a span, `YYYY-MM-DD`, whatever its interval. */
-export function lastDay({ last }: RecordSpan): string {
+export function lastDay({ last }: Pick<RecordSpan, 'last'>): string {
   if (last.length === 4) return `${last}-12-31`;
   if (last.length > 7) return last.slice(0, 10);
   return `${last}-${daysInMonth(Number(last.slice(0, 4)), Number(last.slice(5)))}`;
 }
 
+/** The span that ends last, up to which DWD has published values of a series. `undefined` for an empty inventory. */
+export function newestSpan(inventory: Inventory): RecordSpan | undefined {
+  let newest: RecordSpan | undefined;
+  for (const span of inventory.values()) {
+    if (!newest || span.last > newest.last) newest = span;
+  }
+  return newest;
+}
+
+/** Days that a value may come later than at other stations. About one rain gauge in six is at least a day behind. */
+export const LATE_DAYS = 10;
+
 /** Days after the end of its last value for which a series counts as still reporting: 2 months, 2 years. */
 const REPORTING_DAYS: Record<ClimateInterval, number> = {
-  '10min': 10,
-  hour: 10,
-  day: 10,
+  '10min': LATE_DAYS,
+  hour: LATE_DAYS,
+  day: LATE_DAYS,
   month: 62,
   year: 731,
 };
 
-export function isReporting(span: RecordSpan, interval: ClimateInterval, now: Date): boolean {
+export function isReporting(
+  span: Pick<RecordSpan, 'last'>,
+  interval: ClimateInterval,
+  now: Date,
+): boolean {
   const today = now.toISOString().slice(0, 10);
   return addDays(lastDay(span), REPORTING_DAYS[interval]) >= today;
+}
+
+/**
+ * Whether a series lacks nothing but values that are at most {@link LATE_DAYS} late. A month or year still missing that
+ * long after its end counts as a gap, which {@link isReporting} does not tell apart.
+ */
+export function isUpToDate(span: RecordSpan, interval: ClimateInterval, now: Date): boolean {
+  if (interval !== 'month' && interval !== 'year') return isReporting(span, interval, now);
+  const next = addDays(lastDay(span), 1).slice(0, span.last.length);
+  return isReporting({ last: next }, 'day', now);
 }
 
 /** Whether a span is at least that many calendar years long. */

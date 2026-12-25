@@ -9,7 +9,9 @@ import {
   firstDay,
   hasYears,
   isReporting,
+  isUpToDate,
   lastDay,
+  newestSpan,
   type RecordSpan,
 } from '@/services/stations/inventory.js';
 import {
@@ -409,6 +411,32 @@ describe('a series still reports', () => {
     // The test process runs 14 hours ahead of UTC, so its own date is the 25th from 10:00 UTC on.
     expect(isReporting(only('2026-12-14'), 'day', new Date('2026-12-24T23:59:59Z'))).toBe(true);
     expect(isReporting(only('2026-12-14'), 'day', new Date('2026-12-25T00:00:00Z'))).toBe(false);
+  });
+});
+
+describe('a series is up to date', () => {
+  it.each([
+    ['day', '2026-12-14', '2026-12-13', '2026-12-24'],
+    ['hour', '2026-12-14T00:00:00Z', '2026-12-13T23:00:00Z', '2026-12-24'],
+    ['10min', '2026-12-14T00:00:00Z', '2026-12-13T23:50:00Z', '2026-12-24'],
+    // November was over on the 30th, and 2025 on December 31.
+    ['month', '2026-10', '2026-09', '2026-12-10'],
+    ['month', '2026-11', '2026-10', '2026-12-11'],
+    ['year', '2024', '2023', '2026-01-10'],
+    ['year', '2025', '2024', '2026-01-11'],
+  ] as const)('by %s with a last value of %s, not of %s, on %s', (interval, last, old, today) => {
+    const now = new Date(`${today}T09:00:00Z`);
+    expect(isUpToDate(only(last), interval, now)).toBe(true);
+    expect(isUpToDate(only(old), interval, now)).toBe(false);
+  });
+});
+
+describe('the newest span', () => {
+  it('is the one that ends last, and none without a station', () => {
+    const early = { first: '1990-01-01', last: '2026-12-22' };
+    const late = { first: '2001-01-01', last: '2026-12-23' };
+    expect(newestSpan(new Map(Object.entries({ a: early, b: late, c: early })))).toBe(late);
+    expect(newestSpan(new Map())).toBeUndefined();
   });
 });
 

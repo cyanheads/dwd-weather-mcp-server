@@ -144,6 +144,16 @@ describe('the element table', () => {
     ['temperature_min', 'year', 'mean of the daily minimum temperatures of the year'],
     ['fresh_snow', 'month', 'sum of the daily fresh snow depths of the month'],
     ['sunshine', 'year', 'total sunshine duration of the year'],
+    [
+      'cloud_cover',
+      'hour',
+      'share of the sky covered by cloud, one observation an hour; -1, and rarely 9, is a code and no amount, mostly for fog, though automatic stations often give it without fog',
+    ],
+    [
+      'wind_direction',
+      'hour',
+      'mean direction the wind came from in the hour before the time given, in degrees from north; 990 is a code for a light wind of changing direction, and 0 stands for calm',
+    ],
   ] as const)('says what one value of %s by %s stands for', (name, interval, meaning) => {
     expect(getClimateLayer(name, interval).meaning).toBe(meaning);
   });

@@ -574,7 +574,7 @@ const ROWS: Record<ElementName, ElementRow> = {
       hour: {
         code: 'D',
         meaning:
-          'mean direction the wind came from in the hour before the time given, in degrees from north',
+          'mean direction the wind came from in the hour before the time given, in degrees from north; 990 is a code for a light wind of changing direction, and 0 stands for calm',
       },
     },
     spellings: ['wind dir', 'direction of wind', 'Windrichtung', 'DD', 'DD_10'],
@@ -713,7 +713,11 @@ const ROWS: Record<ElementName, ElementRow> = {
     description: 'Share of the sky covered by cloud in eighths: 0 is clear, 8 is overcast.',
     unit: 'eighths',
     layers: {
-      hour: { code: 'N', meaning: 'share of the sky covered by cloud, one observation an hour' },
+      hour: {
+        code: 'N',
+        meaning:
+          'share of the sky covered by cloud, one observation an hour; -1, and rarely 9, is a code and no amount, mostly for fog, though automatic stations often give it without fog',
+      },
       day: { code: 'N', meaning: 'mean cloud cover of the day' },
       ...monthAndYear('N', (p) => `mean cloud cover of the ${p}`),
     },
@@ -831,6 +835,17 @@ const SUMMED: ReadonlySet<ElementName> = new Set(['precipitation', 'sunshine', '
 
 /** Whether the values of an element add up over time. */
 export const isSummed = (name: ElementName): boolean => SUMMED.has(name);
+
+/** The whole sky, in eighths. */
+const OVERCAST = 8;
+
+/**
+ * Whether a value is a code that a mean has to leave out. Only hourly cloud cover has such codes, and DWD's description
+ * of the files names neither: `-1`, mostly for fog, and at two stations 15 times `9`. The 990 of hourly wind directions
+ * needs no such care, because no mean is taken of a direction.
+ */
+export const isCode = (value: number, { element, interval }: ClimateSeries): boolean =>
+  element === 'cloud_cover' && interval === 'hour' && (value < 0 || value > OVERCAST);
 
 /** The notice for monthly and yearly temperature extremes, `undefined` for every other series. */
 export function meanOfExtremesNotice(

@@ -4,7 +4,7 @@ description: Checks, tool choice and SQL for the dwd_* tools (Deutscher Wetterdi
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.2"
+  version: "1.3"
 ---
 
 ## Identifiers
@@ -95,7 +95,7 @@ Leave out gauges that `notice` says DWD has a remark on: about 125 gave too litt
 
 Set `stage` to true, take `table.name`, call dwd_dataframe_describe for the columns, then dwd_dataframe_query. Stage each further series in a call of its own and join the tables by name. If a table has expired, stage it again.
 
-- **Doubtful values** are in the tables. Leave out flags 5 and 7; a flag can be NULL, so write `coalesce(…_flag, 0) NOT IN (5, 7)`. `total` in dwd_compare_stations includes them, `summary` in dwd_get_observations does not, so the two can differ for one station.
+- **Doubtful values and codes** are in the tables. Leave out flags 5 and 7; a flag can be NULL, so write `coalesce(…_flag, 0) NOT IN (5, 7)`. `total` in dwd_compare_stations includes them, `summary` in dwd_get_observations does not, so the two can differ for one station. An hourly `cloud_cover` of -1, rarely 9, is a code and no amount, mostly for fog, though automatic stations often give it without fog: write `cloud_cover BETWEEN 0 AND 8` before taking a mean, which then holds for the other hours only. Interval `day` has the cloud cover of whole days, at most stations. An hourly `wind_direction` of 990 is a code for a light wind of changing direction, and 0 stands for calm: write `wind_direction BETWEEN 1 AND 360` before counting directions.
 - **Missing days** look different by tool. dwd_get_observations has no row for a day without any value, and NULL where one of several elements is missing. dwd_compare_stations has a row with NULL.
 - **Your own mean is not DWD's normal** where the station moved: DWD's normals of `temperature` are homogenised (`basis`). At Potsdam, which did not move, both agree (June 1991-2020: 17.4 °C). At Freiburg, which moved in 2006, the mean of the raw Junes is 18.9 °C and DWD's normal 18.3 °C, so June 2026 is 3.5 K or 4.1 K too warm. Quote `anomaly` from dwd_get_station_climate, or say which mean you used.
 

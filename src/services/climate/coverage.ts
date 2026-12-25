@@ -93,7 +93,7 @@ export function describeCoverage(request: CoverageRequest): SeriesCoverage {
   if (period.to < life.from) {
     return { coverage: nothing, notices: [startNotice], status: 'before_record_start' };
   }
-  const stillReports = isReporting({ first: span.first, last }, interval, now);
+  const stillReports = isReporting({ last }, interval, now);
   const endNotice = stillReports
     ? newestValueNotice(request, last)
     : `The record ended on ${last}.`;

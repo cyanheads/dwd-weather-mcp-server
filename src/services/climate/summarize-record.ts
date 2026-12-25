@@ -4,7 +4,7 @@
  * @module services/climate/summarize-record
  */
 
-import { type ClimateSeries, type ElementName, isSummed } from './elements.js';
+import { type ClimateSeries, type ElementName, isCode, isSummed } from './elements.js';
 import { isDoubtful } from './quality.js';
 import type { SeriesRecord } from './series-record.js';
 import { isNight, slotsIn } from './slots.js';
@@ -25,6 +25,8 @@ export interface RecordSummary {
   mean: number;
   /** For elements whose values add up over time. */
   total?: number;
+  /** Hours whose value is a code and no amount, which no figure includes. Absent when there are none. */
+  values_coded?: number;
   /** Values DWD objected to, which no figure includes. */
   values_doubtful: number;
   /** Values the whole period would have, also where it reaches beyond the record. */
@@ -60,8 +62,8 @@ const DAY_COUNTS: Partial<Record<ElementName, readonly DayCount[]>> = {
 };
 
 /**
- * Sums up a record that was cut to `period`. Values DWD objected to are left out and counted, and so are hours of
- * sunshine at night, which most of the record lacks.
+ * Sums up a record that was cut to `period`. Codes and values DWD objected to are left out and counted. Hours of sunshine
+ * at night, which most of the record lacks, are left out too.
  * @returns `undefined` when no value is left, and for a direction, whose mean and extremes mean nothing
  */
 export function summarizeRecord(
@@ -73,6 +75,7 @@ export function summarizeRecord(
   if (element === 'wind_direction') return;
   const dayCounts = interval === 'day' ? (DAY_COUNTS[element] ?? []) : [];
   const days = dayCounts.map(() => 0);
+  let coded = 0;
   let doubtful = 0;
   let used = 0;
   let sum = 0;
@@ -84,6 +87,10 @@ export function summarizeRecord(
     const step = steps[at] as number;
     const value = values[at] as number;
     if (isNight(step, series)) continue;
+    if (isCode(value, series)) {
+      coded++;
+      continue;
+    }
     if (isDoubtful(flags[at])) {
       doubtful++;
       continue;
@@ -106,6 +113,7 @@ export function summarizeRecord(
     values_used: used,
     values_expected: countSteps(slotsIn(period, series)),
     values_doubtful: doubtful,
+    ...(coded > 0 && { values_coded: coded }),
     ...(isSummed(element) && { total: roundTotal(sum) }),
     mean: Number((sum / used).toFixed(2)),
     highest: toExtreme(highest),
@@ -114,6 +122,32 @@ export function summarizeRecord(
       day_counts: dayCounts.map(({ measure }, index) => ({ days: days[index] ?? 0, measure })),
     }),
   };
+}
+
+/** A sentence on the codes in a record that was cut to its period, which {@link summarizeRecord} leaves out. */
+export function describeCodes(
+  { flags, values }: SeriesRecord,
+  series: ClimateSeries,
+): string | undefined {
+  const codes = new Set<number>();
+  let coded = 0;
+  let hasUsable = false;
+  for (let at = 0; at < values.length; at++) {
+    const value = values[at] as number;
+    if (isCode(value, series)) {
+      codes.add(value);
+      coded++;
+    } else {
+      hasUsable ||= !isDoubtful(flags[at]);
+    }
+  }
+  if (coded === 0) return;
+  const [hours, these] = coded === 1 ? ['1 hour', 'this hour'] : [`${coded} hours`, 'these hours'];
+  const written = [...codes].sort((a, b) => a - b).join(' or ');
+  const left = hasUsable
+    ? `summary leaves ${these} out, and its mean is that of the others`
+    : 'No usable value is left for a summary';
+  return `${series.element} is ${written} in ${hours} of this period. That is a code and no amount of cloud, mostly for fog, though automatic stations often give it without fog. ${left}. Interval day has the cloud cover of whole days, at most stations.`;
 }
 
 /** Sums of decimal fractions are not exact. DWD gives three decimals at most. */

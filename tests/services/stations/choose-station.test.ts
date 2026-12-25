@@ -5,7 +5,7 @@
  * @module tests/services/stations/choose-station.test
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ClimateInterval, ElementName } from '@/services/climate/elements.js';
 import { distanceKm } from '@/services/places/geo-point.js';
 import {
@@ -235,7 +235,7 @@ const climateRules = (
     closureOf?: ClimateNeed['closureOf'];
     element?: ElementName;
     interval?: ClimateInterval;
-    period?: readonly [from: string, to: string];
+    period?: readonly [from: string, to?: string];
     target?: string;
   } = {},
 ): ChoiceRules =>
@@ -504,6 +504,138 @@ describe('a climate station for a period', () => {
       );
     expect(choose(TOWN, stations, years('1960'))?.id).toBe('Near');
     expect(choose(TOWN, stations, years('1961'))?.id).toBe('Far');
+  });
+});
+
+describe('a climate station for a period without an end', () => {
+  const FROM = '2026-11-24';
+  const near = (last: string, first = '1950-01-01') =>
+    ({ Far: LONG, Near: [first, last] }) as const;
+  const stations = [at('Near', 5), at('Far', 20)];
+  const chosenFor = (spans: Spans, from = FROM, options = {}) =>
+    choose(TOWN, stations, climateRules(spans, { ...options, period: [from] }));
+
+  it('may be late by a quarter of the days published, which the reason says', () => {
+    // 29 days, November 24 to December 22.
+    expect(chosenFor(near('2026-12-15'))).toEqual({
+      alternatives: ['Far'],
+      because:
+        'Nearest station that has a daily temperature record spanning 2026-11-24 to the newest date published, delays of up to 7 days aside, 5 km away.',
+      id: 'Near',
+      km: 5,
+    });
+    expect(chosenFor(near('2026-12-14'))?.id).toBe('Far');
+    // 4 days.
+    expect(chosenFor(near('2026-12-21'), '2026-12-19')).toMatchObject({
+      because: expect.stringContaining('delays of up to 1 day aside,'),
+      id: 'Near',
+    });
+    expect(chosenFor(near('2026-12-20'), '2026-12-19')?.id).toBe('Far');
+  });
+
+  it('is not late at all in a period of three days or fewer', () => {
+    expect(chosenFor(near('2026-12-21'), '2026-12-20')).toMatchObject({
+      because:
+        'Nearest station that has a daily temperature record spanning 2026-12-20 to the newest date published, 20 km away.',
+      id: 'Far',
+    });
+    expect(chosenFor(near(TODAY), '2026-12-22')?.id).toBe('Near');
+  });
+
+  it('is at most 10 days late, however long the period', () => {
+    expect(chosenFor(near('2026-12-14'), '2026-01-01')).toMatchObject({
+      because: expect.stringContaining('delays of up to 10 days aside,'),
+      id: 'Near',
+    });
+    expect(chosenFor(near('2026-12-13'), '2026-01-01')?.id).toBe('Far');
+  });
+
+  it('is the one with the newest values among those equally far away', () => {
+    const spans = { Current: LONG, Late: ['1950-01-01', '2026-12-21'] } as const;
+    const chosenAt = (late: number, current: number, place = TOWN) =>
+      choose(
+        place,
+        [at('Late', late), at('Current', current)],
+        climateRules(spans, { period: [FROM] }),
+      );
+    expect(chosenAt(5, 5)).toMatchObject({ alternatives: ['Late'], id: 'Current' });
+    // Both are 5 km away in the result.
+    expect(chosenAt(4.96, 5.04)).toMatchObject({
+      because: expect.stringMatching(/aside, 5 km away\.$/),
+      id: 'Current',
+    });
+    expect(chosenAt(5, 5.1)?.id).toBe('Late');
+  });
+
+  it('has a record that goes back to the start', () => {
+    expect(chosenFor(near('2026-12-21', FROM))?.id).toBe('Near');
+    expect(chosenFor(near('2026-12-21', '2026-11-25'))?.id).toBe('Far');
+  });
+
+  it('is not one that is closed at the start or today', () => {
+    const closed =
+      (on: string): ClimateNeed['closureOf'] =>
+      (id, date) =>
+        id === 'Near' && date === on ? { from: on, to: on } : undefined;
+    const chosenWith = (on: string) =>
+      chosenFor(near('2026-12-21'), FROM, { closureOf: closed(on) })?.id;
+    expect(chosenWith(FROM)).toBe('Far');
+    expect(chosenWith('2026-12-24')).toBe('Far');
+    expect(chosenWith('2026-12-01')).toBe('Near');
+  });
+
+  it('is up to date by the month and year, where a value missing for longer is a gap', () => {
+    const chosenBy = (interval: 'month' | 'year', newest: string, last: string) => {
+      const first = '1950-01'.slice(0, last.length);
+      return choose(
+        TOWN,
+        stations,
+        climateRules(
+          { Far: [first, newest], Near: [first, last] },
+          { interval, period: ['2000-01-01'] },
+        ),
+      )?.id;
+    };
+    // It is December 24. November was over for 24 days, the year 2025 for almost a year.
+    expect(chosenBy('month', '2026-11', '2026-10')).toBe('Far');
+    expect(chosenBy('year', '2025', '2024')).toBe('Far');
+    expect(chosenBy('month', '2026-11', '2026-11')).toBe('Near');
+    // What no station has yet is not held against one, however late it is.
+    expect(chosenBy('year', '2024', '2024')).toBe('Near');
+  });
+
+  it('may lack a month that is a quarter of the period, and the reason speaks of delays only then', () => {
+    vi.setSystemTime('2027-01-06T09:00:00Z');
+    const chosenSince = (from: string) =>
+      choose(
+        TOWN,
+        stations,
+        climateRules(
+          { Far: ['1950-01', '2026-12'], Near: ['1950-01', '2026-11'] },
+          { interval: 'month', period: [from] },
+        ),
+      );
+    expect(chosenSince('2026-08-01')).toMatchObject({
+      because: expect.stringContaining('newest date published, delays of up to 10 days aside,'),
+      id: 'Near',
+    });
+    expect(chosenSince('2026-10-01')).toMatchObject({
+      because: expect.stringContaining('newest date published, 20 km away.'),
+      id: 'Far',
+    });
+  });
+
+  it('is chosen as for a record when none has a value since the start', () => {
+    expect(chosenFor(near('2026-12-21'), '2026-12-24')).toMatchObject({
+      because:
+        'There is no station within 30 km that has a daily temperature record spanning 2026-12-24 to the newest date published, so this is the nearest that still reports daily temperature and has at least 30 years of it, 5 km away.',
+      id: 'Near',
+    });
+  });
+
+  it('is held to the newest date when an end is sent', () => {
+    const rules = climateRules(near('2026-12-21'), { period: [FROM, '2026-12-24'] });
+    expect(choose(TOWN, stations, rules)?.id).toBe('Far');
   });
 });
 

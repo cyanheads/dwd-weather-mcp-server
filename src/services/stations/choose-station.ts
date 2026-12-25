@@ -10,13 +10,17 @@ import { OWN_STATION_KM } from '@/services/places/find-named.js';
 import { distanceKm, type GeoPoint } from '@/services/places/geo-point.js';
 import { placeKey } from '@/services/places/normalize-name.js';
 import type { ResolvedPlace } from '@/services/places/resolved-place.js';
+import { daysBetween } from '@/services/time/calendar-date.js';
 import type { Closure } from './closures.js';
 import {
   firstDay,
   hasYears,
   type Inventory,
   isReporting,
+  isUpToDate,
+  LATE_DAYS,
   lastDay,
+  newestSpan,
   type RecordSpan,
 } from './inventory.js';
 
@@ -61,6 +65,8 @@ export interface StationChoice<T> {
 interface ChoiceRule {
   /** The candidate may stand far above the place. */
   readonly anyHeight?: boolean;
+  /** Days its values are behind the newest ones. Of candidates equally far away, the one least behind comes first. */
+  readonly daysLate?: (id: string) => number;
   /** Every candidate fits when absent. */
   readonly fits?: (id: string) => boolean;
   /** To 0.1 km, as results give distances. No limit when absent. */
@@ -109,6 +115,16 @@ const FAR_KM = 100;
 const NEAR_ENDED_KM = 5;
 /** The length of a climate normal. */
 const LONG_RECORD_YEARS = 30;
+/** The part of a period that a late station may lack. Of a few days it has to have all that are published. */
+const MOST_LATE = 1 / 4;
+/** Days in one value. A late station lacks at least one. */
+const VALUE_DAYS: Record<ClimateInterval, number> = {
+  '10min': 1,
+  hour: 1,
+  day: 1,
+  month: 31,
+  year: 366,
+};
 
 export interface ClimateNeed {
   /** When a station, by its id, was closed around a date. */
@@ -117,8 +133,11 @@ export interface ClimateNeed {
   readonly elements: readonly [ElementName, ...ElementName[]];
   readonly interval: ClimateInterval;
   readonly inventories: ReadonlyMap<ElementName, Inventory>;
-  /** The dates that values are wanted for, `YYYY-MM-DD`. Absent for a record or a rank, which need a long series. */
-  readonly period?: { readonly from: string; readonly to: string };
+  /**
+   * The dates that values are wanted for, `YYYY-MM-DD`. Without `to` they end at the newest value of the station itself,
+   * which may be late by a part of the period. Absent for a record or a rank, which need a long series.
+   */
+  readonly period?: { readonly from: string; readonly to?: string | undefined };
   /** A date to find in a long series. Stations whose series goes back to it come first. */
   readonly target?: string | undefined;
 }
@@ -143,31 +162,55 @@ export function climateStationRules(need: ClimateNeed, now: Date = new Date()): 
   });
   const series = (wanted: readonly ElementName[]) => `${INTERVAL_WORDS[interval]} ${list(wanted)}`;
 
-  /** Days that no station has yet are not held against one. */
   const newest = new Map(
-    [...inventories].map(([element, inventory]) => [element, newestDay(inventory)]),
+    [...inventories].map(([element, inventory]) => {
+      const span = newestSpan(inventory);
+      return [element, span && lastDay(span)] as const;
+    }),
   );
   const covering = (wanted: readonly ElementName[]): ChoiceRule[] => {
     if (!period) return [];
     const { from, to } = period;
+    const today = now.toISOString().slice(0, 10);
+    const daysLate = (element: ElementName, id: string) => {
+      const span = inventories.get(element)?.get(id);
+      const published = newest.get(element);
+      return span && published ? daysBetween(lastDay(span), published) : 0;
+    };
+    const mostDaysLate = (element: ElementName) => {
+      const published = newest.get(element);
+      return published ? Math.floor((daysBetween(from, published) + 1) * MOST_LATE) : 0;
+    };
     const covers = (span: RecordSpan, element: ElementName, id: string) => {
-      const published = newest.get(element) ?? to;
       const last = lastDay(span);
+      // Days that no station has yet are not held against one, and without an end neither are a few that this one lacks.
+      const reachesEnd =
+        last === newest.get(element) ||
+        (to === undefined
+          ? isUpToDate(span, interval, now) && daysLate(element, id) <= mostDaysLate(element)
+          : last >= to);
       return (
         firstDay(span) <= from &&
-        from <= published &&
-        (last >= to || last >= published) &&
+        from <= last &&
+        reachesEnd &&
         !closureOf(id, from) &&
-        !closureOf(id, to)
+        !closureOf(id, to ?? today)
       );
     };
-    const isPublished = to <= (newest.get(first) ?? to);
-    const end = isPublished ? to : 'the newest date published';
+    const most = to === undefined ? mostDaysLate(first) : 0;
+    const lateDays = most < VALUE_DAYS[interval] ? 0 : Math.min(LATE_DAYS, most);
+    const late =
+      lateDays > 0 ? `, delays of up to ${lateDays} day${lateDays === 1 ? '' : 's'} aside` : '';
+    const end =
+      to !== undefined && to <= (newest.get(first) ?? to) ? to : `the newest date published${late}`;
     return [
       rule(wanted, covers, {
         maxKm: NEAR_KM,
         // Only the ends are checked. A gap in between is shown with the values.
         that: `has a ${series(wanted)} record spanning ${from} to ${end}`,
+        ...(to === undefined && {
+          daysLate: (id) => Math.max(...wanted.map((element) => daysLate(element, id))),
+        }),
       }),
     ];
   };
@@ -205,15 +248,6 @@ export function climateStationRules(need: ClimateNeed, now: Date = new Date()): 
   };
 }
 
-function newestDay(inventory: Inventory): string {
-  let newest = '';
-  for (const span of inventory.values()) {
-    const day = lastDay(span);
-    if (day > newest) newest = day;
-  }
-  return newest;
-}
-
 /** Chooses for a place. `undefined` when no candidate meets even the last rule. */
 export function chooseStation<T extends Candidate>(
   place: ChoicePlace,
@@ -228,11 +262,18 @@ export function chooseStation<T extends Candidate>(
   /** The first rule, once it has found nothing. */
   let missed: Miss | undefined;
   for (const rule of rules) {
-    const { fits, maxKm = Number.POSITIVE_INFINITY } = rule;
+    const { daysLate, fits, maxKm = Number.POSITIVE_INFINITY } = rule;
     const fitting = byDistance.filter(
       (candidate) =>
         roundKm(candidate.distanceKm) <= maxKm && (fits?.(candidate.station.id) ?? true),
     );
+    if (daysLate) {
+      fitting.sort(
+        (a, b) =>
+          roundKm(a.distanceKm) - roundKm(b.distanceKm) ||
+          daysLate(a.station.id) - daysLate(b.station.id),
+      );
+    }
     const [nearest] = fitting;
     const chosen = rule.anyHeight ? nearest : fitting.find(isLow);
     if (chosen && nearest) {
