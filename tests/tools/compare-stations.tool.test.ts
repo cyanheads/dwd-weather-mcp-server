@@ -1640,9 +1640,12 @@ describe('a call that DWD keeps waiting', () => {
       await new Promise((resolve) => setTimeout(resolve, ms));
       return answer(request);
     };
-  /** Lets started work go on until so many requests have gone out. The fake clock stands still, the event loop turns. */
+  /**
+   * Lets started work go on until so many requests have gone out. The fake clock stands still, the event loop turns, and
+   * on a busy machine it turns many times before a file has been read.
+   */
   async function untilSent(count: number): Promise<void> {
-    for (let turn = 0; turn < 1000 && dwd.sent.length < count; turn++) {
+    for (let turn = 0; turn < 100_000 && dwd.sent.length < count; turn++) {
       await pass(0);
       await new Promise((resolve) => setImmediate(resolve));
     }
