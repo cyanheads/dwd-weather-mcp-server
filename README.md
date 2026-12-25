@@ -19,6 +19,12 @@
 
 </div>
 
+<div align="center">
+
+**Public Hosted Server:** [https://dwd-weather.caseyjhand.com/mcp](https://dwd-weather.caseyjhand.com/mcp)
+
+</div>
+
 ---
 
 ## Overview
@@ -194,7 +200,13 @@ Agent-friendly output:
 
 ## Getting started
 
-Add it to Claude Code:
+Connect to the hosted instance, no install:
+
+```sh
+claude mcp add --transport http dwd-weather-mcp-server https://dwd-weather.caseyjhand.com/mcp
+```
+
+Or run it locally. Add it to Claude Code:
 
 ```sh
 claude mcp add dwd-weather-mcp-server -- npx -y @cyanheads/dwd-weather-mcp-server
