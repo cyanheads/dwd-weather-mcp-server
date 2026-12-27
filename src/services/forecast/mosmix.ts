@@ -43,6 +43,8 @@ export interface ForecastStep {
 export interface PointForecast {
   /** Height the forecast is made for, in metres. */
   readonly elevationM: number;
+  /** A search can read several files. Only report a failed refresh on the chosen one. */
+  readonly fallbackReadAt?: Date;
   readonly issuedAt: Date;
   /** To two decimals, which is closer than the whole minutes of the catalogue. */
   readonly point: GeoPoint;
@@ -238,6 +240,6 @@ export async function getPointForecast(
   id: string,
   deadline: Deadline,
 ): Promise<PointForecast | undefined> {
-  const { value } = await forecasts.get(id, deadline);
-  return value;
+  const { loadedAt, refreshFailed, value } = await forecasts.get(id, deadline);
+  return value && refreshFailed ? { ...value, fallbackReadAt: loadedAt } : value;
 }

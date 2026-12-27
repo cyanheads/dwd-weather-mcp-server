@@ -427,43 +427,46 @@ describe('dwd_dataframe_query', () => {
           tool: 'dwd_get_observations',
         })
       ).name;
-    const TOO_LARGE = {
-      code: JsonRpcErrorCode.ValidationError,
-      message: 'The result is larger than 1 MB.',
-      reason: 'result_too_large',
-      recovery: 'Select fewer columns, aggregate, or lower limit, then repeat dwd_dataframe_query.',
-    };
-
-    it('is 1,000,000 bytes as JSON at most', async () => {
+    it('keeps a full page on either side of one million JSON bytes', async () => {
       const fitting = [990, ...Array<number>(999).fill(991)];
       expect(bytesOf(fitting)).toBe(1_000_000);
       const name = await stageTexts(fitting.map((length) => 'x'.repeat(length)));
       const { data } = await query(`SELECT t FROM ${name} ORDER BY n`, 1000);
       expect(Buffer.byteLength(JSON.stringify(data.rows))).toBe(1_000_000);
 
-      // One more byte, in the one row that had room for it.
-      const longer = `SELECT concat(t, CASE n WHEN 0 THEN 'x' ELSE '' END) AS t FROM ${name}`;
-      expect(await errorOf(query(longer, 1000))).toEqual(TOO_LARGE);
+      const longer = `SELECT concat(t, CASE n WHEN 0 THEN 'x' ELSE '' END) AS t FROM ${name} ORDER BY n`;
+      const page = await query(longer, 1000);
+      expect(Buffer.byteLength(JSON.stringify(page.data.rows))).toBe(1_000_001);
+      expect(page.data.truncated).toBe(false);
+      expect(page.text.split('x'.repeat(991))).toHaveLength(1001);
       // The rows that a limit leaves out don't count.
       expect((await query(`SELECT t, t AS u FROM ${name}`, 400)).data).toMatchObject({
         row_count: 400,
         truncated: true,
       });
-      expect(await errorOf(query(`SELECT t, t AS u FROM ${name}`, 600))).toEqual(TOO_LARGE);
+      expect((await query(`SELECT t, t AS u FROM ${name}`, 600)).data).toMatchObject({
+        row_count: 600,
+        truncated: true,
+      });
     });
 
     it.each([
       ['two bytes', 'ü', 495, 496],
       ['a quote, which JSON escapes', '"', 495, 496],
       ['a control character, which JSON writes as six', '\u0001', 165, 166],
-    ])('counts bytes and not characters: %s', async (_, character, most, tooMany) => {
-      const name = await stageTexts(Array<string>(1000).fill(character.repeat(tooMany)));
-      const { data } = await query(`SELECT left(t, ${most}) AS t FROM ${name}`, 1000);
-      expect(data.row_count).toBe(1000);
-      expect(await errorOf(query(`SELECT t FROM ${name}`, 1000))).toEqual(TOO_LARGE);
-    });
+    ])(
+      'preserves multibyte and escaped values across the page: %s',
+      async (_, character, most, tooMany) => {
+        const name = await stageTexts(Array<string>(1000).fill(character.repeat(tooMany)));
+        const { data } = await query(`SELECT left(t, ${most}) AS t FROM ${name}`, 1000);
+        expect(data.row_count).toBe(1000);
+        const full = await query(`SELECT t FROM ${name}`, 1000);
+        expect(full.data.rows).toHaveLength(1000);
+        expect(full.data.rows[999]).toEqual({ t: character.repeat(tooMany) });
+      },
+    );
 
-    it('counts what is inside lists, structs and maps', async () => {
+    it('returns large lists, structs and maps in full', async () => {
       const name = await stageTexts(Array<string>(1100).fill('x'.repeat(1000)));
       for (const column of [
         'list(t)',
@@ -472,8 +475,10 @@ describe('dwd_dataframe_query', () => {
         "{'a': {'b': string_agg(t, '')}}",
         'array_agg(t)::JSON',
       ]) {
-        const error = await errorOf(query(`SELECT ${column} AS v FROM ${name}`));
-        expect(error, column).toEqual(TOO_LARGE);
+        const full = await query(`SELECT ${column} AS v FROM ${name}`);
+        expect(full.data.row_count, column).toBe(1);
+        const json = JSON.stringify(full.data.rows);
+        expect(json.length - json.replaceAll('x', '').length, column).toBe(1_100_000);
         const { data } = await query(`SELECT ${column} AS v FROM ${name} WHERE n < 900`);
         expect(data.row_count, column).toBe(1);
       }
@@ -483,7 +488,10 @@ describe('dwd_dataframe_query', () => {
       const columns = (count: number) => `SELECT ${Array(count).fill(1).join()}`;
       expect((await query(columns(1000))).data.columns).toHaveLength(1000);
       expect(await errorOf(query(columns(1001)))).toEqual({
-        ...TOO_LARGE,
+        code: JsonRpcErrorCode.ValidationError,
+        reason: 'result_too_large',
+        recovery:
+          'Select fewer columns, aggregate, or lower limit, then repeat dwd_dataframe_query.',
         message:
           'The result of a SELECT may have 1,000 columns, and one in this query has more, with the fields in its records counted. Name the columns you need.',
       });

@@ -317,6 +317,90 @@ describe.each([
 });
 
 describe('the SQL table of a comparison', () => {
+  it('keeps the reading and only the site fields that agree during an overlap', async () => {
+    const sites: SiteRow[] = [
+      ['105', 'Ahrbrück', '2019-01-01', '2026-12-31', '6.9711', '50.4844', '195'],
+      ['105', 'Ahrbrück', '2020-02-27', '2020-02-27', '7.1', '51', '270'],
+      ['105', 'Ahrbrück', '2020-02-28', '2020-02-28', '7.1', '51', '195'],
+      ['105', 'Ahrbrück', '2020-02-29', '2020-02-29', '6.9711', '50.4844', '270'],
+      ['105', 'Ahrbrück', '2020-03-01', '2020-03-01', '6.9711', '50.4844', '195'],
+    ];
+    const series: SeriesRow[] = [['105', 'P1D_RR', '2019-01-01T00:00:00', '2022-01-01T00:00:00']];
+    const stamps = [
+      '2020-02-26',
+      '2020-02-27',
+      '2020-02-28',
+      '2020-02-29',
+      '2020-03-01',
+      '2020-03-02',
+    ];
+    const rows = stamps.map((stamp, value) => ({ code: '105', stamp, value }));
+    dwd.answer(CLIMATE, ...times(10, measurementAnswer({ P1D_RR: rows }, { sites, series })));
+    const result = await compare({
+      element: 'precipitation',
+      start: stamps[0],
+      end: stamps.at(-1),
+      stage: true,
+    });
+    const table = await sql.query(
+      `SELECT latitude, longitude, elevation_m, value FROM ${result.table.name} ORDER BY time`,
+    );
+    const point = { latitude: 50.4844, longitude: 6.9711 };
+    expect(table.rows).toEqual([
+      { ...point, elevation_m: 195, value: 0 },
+      { latitude: null, longitude: null, elevation_m: null, value: 1 },
+      { latitude: null, longitude: null, elevation_m: 195, value: 2 },
+      { ...point, elevation_m: null, value: 3 },
+      { ...point, elevation_m: 195, value: 4 },
+      { ...point, elevation_m: 195, value: 5 },
+    ]);
+  });
+
+  it.each([
+    ['day', 'P1D_RR', ['2020-02-28', '2020-02-29', '2020-03-01'], [1, null, 2]],
+    ['month', 'P1M_RR', ['2020-02-01', '2020-03-01'], [1, 2]],
+    ['year', 'P1Y_RR', ['2020-01-01', '2021-01-01'], [1, 2]],
+    ['hour', 'PT1H_RR', ['2020-03-01T00:00:00', '2020-03-01T01:00:00'], [null, 2]],
+  ] as const)(
+    'uses each %s’s site even off the page, leaving a leap day gap unknown',
+    async (interval, property, stamps, heights) => {
+      const sites: SiteRow[] = [
+        ['105', 'Ahrbrück', '2019-01-01', '2020-02-28', '6.9711', '50.4844', '1'],
+        ['105', 'Ahrbrück', '2020-03-01', '2026-12-31', '7.1', '51', '2'],
+      ];
+      const series: SeriesRow[] = [['105', property, '2019-01-01T00:00:00', '2022-01-01T00:00:00']];
+      const rows = stamps.map((stamp) => ({ code: '105', stamp, value: 3 }));
+      dwd.answer(CLIMATE, ...times(10, measurementAnswer({ [property]: rows }, { sites, series })));
+      const label = (stamp: string) =>
+        interval === 'hour'
+          ? `${stamp}Z`
+          : stamp.slice(0, interval === 'year' ? 4 : interval === 'month' ? 7 : 10);
+      const result = await compare({
+        element: 'precipitation',
+        interval,
+        start: label(stamps[0]),
+        end: label(stamps.at(-1) ?? ''),
+        offset: 1,
+        stage: true,
+        radius_km: 100,
+      });
+      expect(result.stations).toEqual([]);
+      expect(result.stations_total).toBe(1);
+      expect(result.notice).not.toContain('moved');
+      const table = await sql.query(
+        `SELECT latitude, longitude, elevation_m, value FROM ${result.table.name} ORDER BY time`,
+      );
+      expect(table.rows).toEqual(
+        heights.map((height) => ({
+          latitude: height === null ? null : height === 1 ? 50.4844 : 51,
+          longitude: height === null ? null : height === 1 ? 6.9711 : 7.1,
+          elevation_m: height,
+          value: 3,
+        })),
+      );
+    },
+  );
+
   it.each([
     ['days', DAYS, 'DATE', 'The day.', 'daily precipitation'],
     ['hours', HOURS, 'TIMESTAMP', 'End of the hour, in UTC.', 'hourly precipitation'],

@@ -11,6 +11,7 @@ import {
   coverageOutput,
   dayDefinitionsOutput,
   doubtfulValueOutput,
+  qualityLegendOutput,
   qualityOutput,
   relocationsOutput,
   stationOutput,
@@ -45,7 +46,10 @@ describe('the fields of the shared blocks', () => {
     ['coverage.gaps', coverageOutput.shape.gaps.element, 'from to missing'],
     ['relocations', relocationsOutput.element, 'from to latitude longitude elevation_m'],
     ['day_definitions', dayDefinitionsOutput.element, 'from to text covers?'],
-    ['quality', qualityOutput, 'flag? flag_text? level? level_text?'],
+    ['quality', qualityOutput, 'flag? level?'],
+    ['quality_legend', qualityLegendOutput.unwrap(), 'flags levels'],
+    ['quality_legend.flags', qualityLegendOutput.unwrap().shape.flags.element, 'code text'],
+    ['quality_legend.levels', qualityLegendOutput.unwrap().shape.levels.element, 'code text'],
     // The design writes quality_level without a question mark.
     ['doubtful', doubtfulValueOutput, 'date value quality_flag quality_level?'],
     [

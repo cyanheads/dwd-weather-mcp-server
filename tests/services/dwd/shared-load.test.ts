@@ -63,10 +63,11 @@ function sharedFiles(options: Partial<SharedLoadOptions<string>> = {}) {
     ...options,
   });
   return {
+    files,
     /** Asks for a file in a call of its own. */
     ask(key = 'a', limits?: DeadlineLimits) {
       const own = startCall(limits);
-      return { call: track(files.get(key, own.deadline)), cancel: own.cancel };
+      return { call: track(files.get(key, own.deadline)), ...own };
     },
   };
 }
@@ -442,6 +443,18 @@ const NOW_MS = 15 * MINUTE;
 const OLD = { loadedAt: at('09:00:00'), stale: true, value: 'old' };
 
 describe('an old value whose callers wait for the new one', () => {
+  it('keeps refreshing for another caller after one waiter leaves with the old copy', async () => {
+    const files = await withOldValue({}, delayed(4000, text('new')));
+    const early = files.ask('a', { requestMs: 1000, totalMs: 1000 });
+    const patient = files.ask();
+    await pass(1000);
+    expect(early.call.value).toEqual(OLD);
+    expect(patient.call.status).toBe('pending');
+    await pass(3000);
+    expect(patient.call.value).toEqual({ loadedAt: at('09:15:00'), stale: false, value: 'new' });
+    expect(dwd.sent).toHaveLength(2);
+  });
+
   it('is replaced by it', async () => {
     const files = await withOldValue({}, delayed(3000, text('new')));
     const { call } = files.ask();
@@ -455,7 +468,10 @@ describe('an old value whose callers wait for the new one', () => {
     const files = await withOldValue({ source: 'uv' }, delayed(500, htmlPage(500)), text('new'));
     const { call } = files.ask();
     await pass(500);
-    expect(call).toMatchObject({ settledAtMs: NOW_MS + 500, value: OLD });
+    expect(call).toMatchObject({
+      settledAtMs: NOW_MS + 500,
+      value: { ...OLD, refreshFailed: true },
+    });
     expect(statusOf('uv')?.lastFailure).toEqual({
       at: at('09:15:00.500'),
       reason: 'upstream_unavailable',
@@ -513,7 +529,7 @@ describe('an old value whose callers wait for the new one', () => {
     await pass(ageMs);
     const { call } = files.ask();
     await pass(0);
-    if (served) expect(call.value).toEqual(OLD);
+    if (served) expect(call.value).toEqual({ ...OLD, refreshFailed: true });
     else expect(call.error).toMatchObject({ data: { reason: 'upstream_unavailable' } });
   });
 
@@ -530,6 +546,71 @@ describe('an old value whose callers wait for the new one', () => {
 
 describe('an old value that is refreshed in the background', () => {
   const background = { refresh: 'background' } as const;
+
+  it('keeps a failure local to its copy, including after eviction and explicit removal', async () => {
+    dwd.answer(A, text('a'), htmlPage(500), htmlPage(500), text('a2'), htmlPage(500), text('a3'));
+    dwd.answer('opendata.dwd.de/b', text('b'), text('b2'));
+    const { ask, files } = sharedFiles({
+      ...background,
+      reportRefreshFailure: true,
+      maxEntries: 1,
+    });
+    ask();
+    await pass(11 * MINUTE);
+    const started = ask();
+    await pass(0);
+    expect(started.deadline.fallbacks.size).toBe(0);
+    const failed = ask();
+    await pass(0);
+    expect(failed.deadline.fallbacks.get('hourly_archive')).toEqual(at('09:00:00'));
+    files.drop('a');
+    const replaced = ask();
+    await pass(11 * MINUTE);
+    expect(replaced.call.value).toEqual({ loadedAt: at('09:11:00'), stale: false, value: 'a2' });
+    const retry = ask();
+    await pass(0);
+    expect(retry.call.value).not.toHaveProperty('refreshFailed');
+    const other = ask('b');
+    await pass(11 * MINUTE);
+    expect(other.deadline.fallbacks.size).toBe(0);
+    const otherRetry = ask('b');
+    await pass(0);
+    expect(otherRetry.call.value).not.toHaveProperty('refreshFailed');
+    const evicted = ask();
+    await pass(0);
+    expect(evicted.call.value).toEqual({ loadedAt: at('09:33:00'), stale: false, value: 'a3' });
+  });
+
+  it('carries the oldest failed dependency to every waiter and later hit of a derived value', async () => {
+    dwd.answer(A, text('a'), htmlPage(500), text('a2'));
+    dwd.answer('opendata.dwd.de/b', text('b'), htmlPage(500), text('b2'));
+    const inner = sharedFiles({ reportRefreshFailure: true });
+    inner.ask();
+    await pass(MINUTE);
+    inner.ask('b');
+    await pass(11 * MINUTE);
+    const derived = sharedFiles({
+      source: 'measurements',
+      load: async (_key, deadline) => {
+        const rows = await Promise.all(['b', 'a'].map((key) => inner.files.get(key, deadline)));
+        return rows.map(({ value }) => value).join(' ');
+      },
+    });
+    const calls = Array.from({ length: 32 }, () => derived.ask());
+    await pass(0);
+    calls.push(derived.ask());
+    await pass(0);
+    for (const { call, deadline } of calls) {
+      expect(call.value).toMatchObject({ stale: false, value: 'b a' });
+      expect([...deadline.fallbacks]).toEqual([['hourly_archive', at('09:00:00')]]);
+    }
+    expect(dwd.sent).toHaveLength(4);
+    await pass(11 * MINUTE);
+    const newer = derived.ask();
+    await pass(0);
+    expect(newer.call.value?.value).toBe('b2 a2');
+    expect(newer.deadline.fallbacks.size).toBe(0);
+  });
 
   it('is served at once, marked as old, until the one refresh is through', async () => {
     const files = await withOldValue(background, delayed(3000, text('new')));
@@ -563,7 +644,7 @@ describe('an old value that is refreshed in the background', () => {
     await pass(1000);
     const second = files.ask();
     await pass(0);
-    expect(second.call.value).toEqual(OLD);
+    expect(second.call.value).toEqual({ ...OLD, refreshFailed: true });
     const third = files.ask();
     await pass(0);
     expect(third.call.value).toMatchObject({ stale: false, value: 'new' });

@@ -29,6 +29,7 @@ import {
 import { htmlPage } from '../helpers/dwd-answers.js';
 import { type Answer, never, useFakeDwd } from '../helpers/fake-dwd.js';
 import { cellsAnswer, MAPS } from '../helpers/fake-map.js';
+import { keepPlaceIndex } from '../helpers/keep-place-index.js';
 import {
   type MeasuredRow,
   type Measurements,
@@ -56,6 +57,7 @@ import { watchDecoding } from '../helpers/watch-decoding.js';
 /** 10:00 in Germany. */
 useFakeClock('2026-12-24T09:00:00Z');
 const dwd = useFakeDwd();
+await keepPlaceIndex();
 
 type GetObservations =
   typeof import('@/mcp-server/tools/definitions/get-observations.tool.js')['getObservations'];
@@ -310,17 +312,16 @@ describe('daily values of two elements', () => {
       ],
       elements_not_read: [],
       period: { end: '2026-12-22', interval: 'day', start: '2026-12-20', timezone: 'date' },
+      quality_legend: {
+        flags: [{ code: 5, text: 'objected to' }],
+        levels: [{ code: 3, text: 'automatic check and correction' }],
+      },
       relocations: [],
       rows: [
         { time: '2026-12-20', values: { precipitation: 0, temperature_max: 8.1 } },
         {
           quality: {
-            temperature_max: {
-              flag: 5,
-              flag_text: 'objected to',
-              level: 3,
-              level_text: 'automatic check and correction',
-            },
+            temperature_max: { flag: 5, level: 3 },
           },
           time: '2026-12-21',
           values: { temperature_max: 7.4 },
@@ -1189,16 +1190,23 @@ describe('hours of long periods', () => {
     ];
     serveHours('1443', past, [['2025123123', 1, 2.4, 90]]);
     const { data } = await get({ ...LONG, quality: 'all' });
+    expect(data.quality_legend).toEqual({
+      flags: [],
+      levels: [
+        { code: 10, text: 'check finished, all corrections finished' },
+        { code: 1, text: 'formal check only' },
+      ],
+    });
     expect(data.rows).toEqual([
       {
         quality: {
-          temperature: { level: 10, level_text: 'check finished, all corrections finished' },
+          temperature: { level: 10 },
         },
         time: '2023-07-01T12:00:00Z',
         values: { temperature: 20.5 },
       },
       {
-        quality: { temperature: { level: 1, level_text: 'formal check only' } },
+        quality: { temperature: { level: 1 } },
         time: '2025-12-31T23:00:00Z',
         values: { temperature: 2.4 },
       },
@@ -1307,13 +1315,13 @@ describe('hourly gusts and vapour pressure from archive files', () => {
     });
     expect(data.rows).toEqual([
       {
-        quality: { wind_gust_max: { level: 1, level_text: 'formal check only' } },
+        quality: { wind_gust_max: { level: 1 } },
         time: '2026-12-23T22:00:00Z',
         values: { wind_gust_max: 36 },
       },
       {
         quality: {
-          wind_gust_max: { level: 3, level_text: 'automatic check and correction' },
+          wind_gust_max: { level: 3 },
         },
         time: '2026-12-23T23:00:00Z',
         values: { wind_gust_max: 42.1 },
@@ -1547,6 +1555,18 @@ describe('hours of sunshine', () => {
 });
 
 describe('what else a result says of the period', () => {
+  it('does not count overlapping site records as moves', async () => {
+    serve({
+      sites: [...STATIONS, ['1443', 'Freiburg', '2026-12-21', '2026-12-22', '7.85', '48', '269']],
+    });
+    const { data, trailer } = await get({ ...MAXIMUM, start: '2026-12-21', end: '2026-12-21' });
+    expect(data.relocations).toHaveLength(2);
+    for (const surface of [data.notice, trailer]) {
+      expect(surface).toContain('overlap');
+      expect(surface).not.toContain('moved');
+    }
+  });
+
   it.each([
     ['2006-11-01', '2006-11-30', 'The station moved once in this period.', 2],
     ['1958-08-17', '1988-11-23', 'The station moved 3 times in this period.', 4],
@@ -1654,6 +1674,29 @@ describe('what else a result says of the period', () => {
         station: { alternatives: [{ id: 'cdc:1443', last: '2026-12-23' }, {}], id: 'cdc:99' },
       });
       expect(trailer.replaceAll('\\', '')).toContain(NOTICE);
+    });
+
+    it.each([
+      ['precipitation first', ['precipitation', 'temperature_max'], '2026-12-23'],
+      ['both late', ['temperature_max', 'precipitation'], '2026-12-22'],
+    ] as const)('compares every element with its own inventory, %s', async (_, elements, last) => {
+      serve({
+        ...LATE,
+        series: [
+          ...(LATE.series ?? []),
+          ['99', 'P1D_RR', '2019-01-01T00:00:00', `${last}T00:00:00`],
+        ],
+        values: { ...LATE.values, P1D_RR: daily('2026-10-01', last, { code: '99' }) },
+      });
+      const { data, trailer } = await get({ ...TOWN, elements: [...elements] });
+      expect(data.station.id).toBe('cdc:99');
+      expect(data.period.end).toBe(last);
+      const rain =
+        'Freiburg-Wiehre has daily precipitation up to 2026-12-22, other stations up to 2026-12-23.';
+      for (const text of [data.notice, trailer.replaceAll('\\', '')]) {
+        expect(text.split(NOTICE)).toHaveLength(2);
+        expect(text.split(rain)).toHaveLength(last === '2026-12-22' ? 2 : 1);
+      }
     });
 
     it('with the same word when another element of it is newer and sets the end', async () => {
@@ -1897,23 +1940,40 @@ describe('quality', () => {
   const DAYS = { ...MAXIMUM, end: '2026-12-23', start: '2026-12-19' };
   const qualityIn = ({ rows }: Record<string, any>) =>
     rows.map(({ quality }: Record<string, any>) => quality?.temperature_max);
-  const OBJECTED = {
-    flag: 5,
-    flag_text: 'objected to',
-    level: 3,
-    level_text: 'automatic check and correction',
-  };
-  const FORMALLY = {
-    flag: 7,
-    flag_text: 'formally objected to',
-    level: 1,
-    level_text: 'formal check only',
-  };
+  it('explains only the codes on this page and skips pages without ratings', async () => {
+    serve({ values: RATED });
+    const input = { ...DAYS, limit: 1, quality: 'all' as const };
+    const { data, text } = await get({ ...input, offset: 2 });
+    expect(data.quality_legend).toEqual({
+      flags: [{ code: 9, text: 'not explained by DWD' }],
+      levels: [{ code: 10, text: 'check finished, all corrections finished' }],
+    });
+    expect(text).toContain('flag 9; level 10');
+    expect(text.match(/not explained by DWD/g)).toHaveLength(1);
+    for (const offset of [3, 5]) {
+      const page = await get({ ...input, offset });
+      expect(page.data).not.toHaveProperty('quality_legend');
+      expect(page.text).not.toContain('Quality legend');
+    }
+  });
+
+  const OBJECTED = { flag: 5, level: 3 };
+  const FORMALLY = { flag: 7, level: 1 };
 
   it('is given for doubtful values alone, whose values stand all the same', async () => {
     serve({ values: RATED });
     const { data } = await get(DAYS);
     expect(qualityIn(data)).toEqual([OBJECTED, FORMALLY, undefined, undefined, undefined]);
+    expect(data.quality_legend).toEqual({
+      flags: [
+        { code: 5, text: 'objected to' },
+        { code: 7, text: 'formally objected to' },
+      ],
+      levels: [
+        { code: 3, text: 'automatic check and correction' },
+        { code: 1, text: 'formal check only' },
+      ],
+    });
     expect(data.rows.map(({ values }: any) => values.temperature_max)).toEqual([1, 2, 3, 4, 5]);
   });
 
@@ -1923,20 +1983,15 @@ describe('quality', () => {
     expect(qualityIn(data)).toEqual([
       OBJECTED,
       FORMALLY,
-      {
-        flag: 9,
-        flag_text: 'not explained by DWD',
-        level: 10,
-        level_text: 'check finished, all corrections finished',
-      },
+      { flag: 9, level: 10 },
       undefined,
-      {
-        flag: 3,
-        flag_text: 'confirmed, objection rejected',
-        level: 4,
-        level_text: 'not explained by DWD',
-      },
+      { flag: 3, level: 4 },
     ]);
+    expect(data.quality_legend.flags).toContainEqual({
+      code: 3,
+      text: 'confirmed, objection rejected',
+    });
+    expect(data.quality_legend.levels).toContainEqual({ code: 4, text: 'not explained by DWD' });
   });
 });
 
@@ -2284,6 +2339,14 @@ function readBack(blocks: readonly ReadBlock[], quote: ReadBlock | undefined, tr
           Longitude: 'longitude',
           To: 'to',
         });
+      } else if (heading === 'Quality legend') {
+        const meanings = table(block, { Code: 'code', Meaning: 'text' });
+        result.quality_legend = {
+          flags: meanings.filter(({ Kind }) => Kind === 'Flag').map(({ Kind, ...entry }) => entry),
+          levels: meanings
+            .filter(({ Kind }) => Kind === 'Level')
+            .map(({ Kind, ...entry }) => entry),
+        };
       } else if (heading === 'Values') {
         result.rows = table(block, {}).map(({ Preliminary, Time, ...cells }) => {
           const row: Fields = { time: Time, values: {} };
@@ -2295,13 +2358,7 @@ function readBack(blocks: readonly ReadBlock[], quote: ReadBlock | undefined, tr
               row.quality[rated] = Object.fromEntries(
                 String(cell)
                   .split('; ')
-                  .flatMap((part) => {
-                    const [, kind = '', code, text] = /^(flag|level) (\d+): (.*)$/.exec(part) ?? [];
-                    return [
-                      [kind, code],
-                      [`${kind}_text`, text],
-                    ];
-                  }),
+                  .map((part) => part.split(' ')),
               );
             } else {
               const [, element = '', unit] = /^(\w+) \((.*)\)$/.exec(column) ?? [];
@@ -2351,6 +2408,35 @@ describe('the text of a result', () => {
       at('2005-01-01T01:00:00', 8, { code: '5792' }),
     ],
   };
+
+  it('serves six distinct elements and names the rest on both surfaces', async () => {
+    vi.stubEnv('DWD_CLAMP_LIMITS', 'false');
+    serve({ values: SIX_VALUES });
+    const elements = [' TXK ', ' ', ...SIX.elements, 'sunshine', 'temperature_min', 'sunshine'];
+    const { data, trailer } = await get({
+      ...SIX,
+      elements,
+      start: '2026-12-20',
+      end: '2026-12-22',
+    });
+    expect(data.elements).toMatchObject(SIX.elements.map((element) => ({ element })));
+    expect(data.notice).toContain('sunshine and temperature_min');
+    expect(trailer).toContain('sunshine');
+    expect(trailer).toContain('temperature');
+  });
+
+  it('counts blank and repeated slots toward the raw limit only', async () => {
+    serve();
+    const elements = [...Array(98).fill(' TXK '), ' ', 'temperature_max'];
+    const { data } = await get({ ...MAXIMUM, elements });
+    expect(data.elements).toMatchObject([{ element: 'temperature_max' }]);
+    expect(data.notice ?? '').not.toContain('Ask separately');
+    for (const invalid of [[], [' ', ''], [...elements, ''], [...SIX.elements, 'invalid']]) {
+      const result = await call({ ...MAXIMUM, elements: invalid });
+      expect(result.data.error.data.reason).toBe('invalid_arguments');
+      expect(result.text).toContain('invalid_arguments');
+    }
+  });
 
   it('says all that the structured content does, for one element and for six', async () => {
     const PERIOD = { end: '2026-12-22', start: '2026-12-20' };
@@ -2434,7 +2520,10 @@ describe('the text of a result', () => {
       expect(trailer.replaceAll('\\', '')).toContain(notice);
     }
     expect(results.map(({ data }) => data)).toMatchObject([
-      { rows: [{}, {}, {}, { preliminary: true }, { preliminary: true }] },
+      {
+        quality_legend: { flags: [{ code: 111, text: 'not explained by DWD' }] },
+        rows: [{}, {}, {}, { preliminary: true }, { preliminary: true }],
+      },
       { elements: [{ rows_outside_record: 1 }] },
       { elements_not_read: ['precipitation'] },
     ]);

@@ -48,3 +48,14 @@ function isSameLocation(location: Relocation, { elevationM, point }: StationSite
     location.elevation_m === elevationM
   );
 }
+
+/** Overlapping records describe possible sites, not a sequence of moves. */
+export function overlapNotice(locations: readonly Relocation[], name: string): string | undefined {
+  for (const [index, location] of locations.entries()) {
+    const next = locations[index + 1];
+    if (next && next.from <= location.to) {
+      return `DWD lists overlapping locations for ${name}. The site of a reading during the overlap is uncertain.`;
+    }
+  }
+  return;
+}

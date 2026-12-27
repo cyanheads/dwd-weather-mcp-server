@@ -7,8 +7,8 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { getPlaceIndex } from '@/services/places/place-index.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { findStations as warm } from '@/mcp-server/tools/definitions/find-stations.tool.js';
 import {
   pastFileName,
   pastFolder,
@@ -22,6 +22,7 @@ import {
 import { htmlPage } from '../helpers/dwd-answers.js';
 import { type Answer, never, useFakeDwd } from '../helpers/fake-dwd.js';
 import { cellsAnswer, MAPS } from '../helpers/fake-map.js';
+import { keepPlaceIndex } from '../helpers/keep-place-index.js';
 import { readMarkdown } from '../helpers/read-markdown.js';
 import { STATION_LIST, stationListAnswer } from '../helpers/station-list.js';
 import {
@@ -49,12 +50,7 @@ type FindStations =
   typeof import('@/mcp-server/tools/definitions/find-stations.tool.js')['findStations'];
 type Input = Parameters<typeof runToolContract<FindStations>>[1];
 
-/** The tool with the lists it has read so far, which stay fresh because the clock stands still. */
-let warm: FindStations;
-beforeAll(async () => {
-  await getPlaceIndex();
-  ({ findStations: warm } = await import('@/mcp-server/tools/definitions/find-stations.tool.js'));
-});
+await keepPlaceIndex();
 
 /** The tool of a process that has just started. */
 async function startTool(env: Readonly<Record<string, string>> = {}): Promise<FindStations> {
@@ -368,6 +364,16 @@ describe('stations around a town', () => {
 });
 
 describe('a name in query', () => {
+  it.each(['!!!', ', Bayern', '---, Bayern, Deutschland', '\u0301'])(
+    'rejects a wordless query %j',
+    async (query) => {
+      expect(await errorOf({ query, state: 'BY' })).toMatchObject({
+        code: JsonRpcErrorCode.ValidationError,
+        reason: 'query_without_words',
+        details: { recovery: { hint: expect.stringContaining('Freiburg') } },
+      });
+    },
+  );
   it.each([
     'Muskau, Bad',
     'Bad Muskau',
@@ -447,6 +453,51 @@ describe('a state', () => {
 });
 
 describe('one station by its id', () => {
+  it('keeps a station with no hourly series when no reporting or date filter is set', async () => {
+    const result = await find({ interval: 'hour', station_id: 'cdc:10803' });
+    expect(result.data.stations).toMatchObject([{ coverage: [], active: false }]);
+    expect(result.data.notice).toContain('no values');
+    expectSameInText(result);
+  });
+
+  it.each([{ active_only: true }, { data_before: '1900' }, { data_after: '2025' }])(
+    'requires coverage for %j',
+    async (filter) => {
+      const result = await find({ interval: 'hour', station_id: 'cdc:10803', ...filter });
+      expect(result.data).toMatchObject({ stations: [], totalCount: 0 });
+      expect(result.data.notice).toContain('no values');
+      expect(result.data.notice).not.toContain('meets');
+      expectSameInText(result);
+    },
+  );
+
+  it('explains station_id precedence only beyond the unrounded radius on a returned page', async () => {
+    dwd.answer(
+      MAPS,
+      ...times(4, cellsAnswer({ Gemeinden: ['708311002,Freiburg-Ost mit Schwarzwald'] })),
+    );
+    const point = { latitude: 48.1232, longitude: 7.8343, station_id: 'cdc:1443' };
+    const km =
+      2 *
+      6371.0088 *
+      Math.asin(Math.abs(Math.sin(((48.0232 - point.latitude) * (Math.PI / 180)) / 2)));
+    for (const radius_km of [km, 12]) {
+      expect((await find({ ...point, radius_km })).data.notice).toBeUndefined();
+    }
+    const outside = await find({ ...point, radius_km: 11.1, element: 'temperature' });
+    expect(outside.data.stations[0].distance_km).toBe(11.1);
+    expect(outside.data.notice).toContain('station_id');
+    expect(outside.data.notice).toContain('radius_km');
+    expectSameInText(outside);
+    const past = await find({ ...point, radius_km: 1, offset: 1 });
+    expect(past.data.notice).not.toContain('radius_km');
+  });
+
+  it('explains the default radius for a distant station', async () => {
+    const far = await find({ place: 'Kiel', station_id: 'cdc:1443' });
+    expect(far.data.notice).toContain('718.4 km');
+    expectSameInText(far);
+  });
   it.each(['cdc:1443', 'CDC:01443', '1443', '01443', 'mosmix:10803'])(
     '%s is Freiburg',
     async (station_id) => {
@@ -597,6 +648,39 @@ describe('an element', () => {
     expectSameInText(vapor);
   });
 
+  it.each([
+    { include: ['inventory'], state: 'BW' },
+    { interval: 'hour', station_id: 'cdc:1443' },
+    { active_only: true, interval: 'hour', station_id: 'cdc:10803' },
+    { interval: 'hour', station_id: 'cdc:10803' },
+    { element: 'wind_gust_max', interval: 'hour', station_id: 'cdc:1443' },
+  ])('reports one unavailable hourly archive for %j', async (input) => {
+    const tool = await startTool();
+    dwd.answer(stationDescriptionFile('FX'), htmlPage(504));
+    serve();
+    const result = await run(tool, input);
+    const { data } = result;
+    if ('element' in input) {
+      expect(data.error.data.reason).toBe('upstream_unavailable');
+      expect(result.text).toContain('upstream_unavailable');
+      return;
+    }
+    expect(data.notice.split('wind_gust_max')).toHaveLength(2);
+    expect(data.notice).not.toContain('vapor_pressure');
+    expect(data.notice).not.toContain('no values');
+    if ('active_only' in input) {
+      expect(data.totalCount).toBe(0);
+      expect(data.notice).toContain('could be confirmed');
+    } else if ('state' in input) {
+      expect(data.stations).toHaveLength(4);
+    } else if (input.station_id === 'cdc:1443') {
+      expect(data.stations[0].measures).toEqual(['vapor_pressure']);
+    } else {
+      expect(data.stations[0].coverage).toEqual([]);
+    }
+    expectSameInText(result);
+  });
+
   it('still returns WFS inventory when opendata.dwd.de archive listings fail', async () => {
     const tool = await startTool();
     dwd.answer(CLIMATE, ...times(8, climateAnswer()));
@@ -610,6 +694,7 @@ describe('an element', () => {
     }
     const { data, isError } = await run(tool, { include: ['inventory'], station_id: 'cdc:1443' });
     expect(isError).toBeFalsy();
+    expect(data.notice).toContain('wind_gust_max and vapor_pressure');
     expect(
       data.stations[0].inventory.map(
         ({ element, interval }: Record<string, string>) => `${element} ${interval}`,
@@ -862,11 +947,59 @@ describe('the cap of 200 stations', () => {
     );
   });
 
-  it('is an error above it when limits are not clamped', async () => {
+  it.each(['true', 'false'])('pages details with clamping %s', async (clamp) => {
+    const tool = await startTool({ DWD_CLAMP_LIMITS: clamp });
+    serve(MANY);
+    const plain = await run(tool, { state: 'BW' });
+    expect(plain.data).toMatchObject({ cap: 10, shown: 10, next_offset: 10 });
+    for (const offset of [0, 5, 200, 205]) {
+      const result = await run(tool, { include: ['history'], state: 'BW', offset });
+      expect(result.data.totalCount).toBe(205);
+      expect(result.data.notice).toContain('5');
+      expect(result.data.stations).toHaveLength(offset === 205 ? 0 : 5);
+      if (offset < 200) {
+        expect(result.data).toMatchObject({
+          cap: 5,
+          shown: 5,
+          truncated: true,
+          next_offset: offset + 5,
+        });
+      } else {
+        for (const key of ['cap', 'shown', 'truncated', 'next_offset'])
+          expect(result.data).not.toHaveProperty(key);
+      }
+      expectSameInText(result);
+    }
+  });
+
+  it.each(['true', 'false'])('pages details with explicit 10 and clamping %s', async (clamp) => {
+    const tool = await startTool({ DWD_CLAMP_LIMITS: clamp });
+    serve(MANY);
+    const explicit = await run(tool, { include: ['inventory', 'history'], limit: 10, state: 'BW' });
+    if (clamp === 'false') {
+      expect(explicit.data.error.data).toMatchObject({
+        reason: 'limit_too_large',
+        maximum: 5,
+        requested: 10,
+      });
+    } else {
+      expect(explicit.data).toMatchObject({ cap: 5, shown: 5, next_offset: 5 });
+      expect(explicit.data.notice).toContain('limit 10');
+      expectSameInText(explicit);
+    }
+  });
+
+  it.each([
+    { state: 'BW' },
+    { station_id: 'cdc:1443' },
+    { state: 'BW', include: ['inventory', 'history'] },
+  ])('refuses a limit above 200 before looking up %o in strict mode', async (input) => {
     const tool = await startTool({ DWD_CLAMP_LIMITS: 'false' });
     serve();
-    const { data, isError } = await run(tool, { limit: 201, state: 'BW' });
+    const { data, isError, text } = await run(tool, { limit: 201, ...input });
     expect(isError).toBe(true);
+    expect(text).toContain('limit_too_large');
+    expect(dwd.sent).toHaveLength(0);
     expect(data.error.data).toMatchObject({
       maximum: 200,
       reason: 'limit_too_large',
@@ -876,21 +1009,24 @@ describe('the cap of 200 stations', () => {
 });
 
 describe('what include adds', () => {
+  it('accepts repeated details in any spelling beyond the number of choices', async () => {
+    const result = await find({
+      include: ['history', ' HISTORY ', 'history'],
+      station_id: 'cdc:4104',
+    });
+    expect(result.data.stations[0].history).toHaveLength(18);
+    expectSameInText(result);
+  });
+
   it('is served for several stations up to a limit of 5', async () => {
     const { data } = await find({ include: ['history'], limit: 5, state: 'BW' });
     expect(data.stations.map(({ history }: { history: unknown[] }) => history.length)).toEqual([
       1, 1, 8, 1,
     ]);
-    expect(await errorOf({ include: ['history'], limit: 6, state: 'BW' })).toMatchObject({
-      code: JsonRpcErrorCode.ValidationError,
-      details: {
-        recovery: {
-          hint: 'Set limit to 5 or less, or name one station_id, to include inventory or history.',
-        },
-      },
-      message: '4 stations match, and include was sent with limit 6.',
-      reason: 'include_needs_small_page',
-    });
+    const clamped = await find({ include: ['history'], limit: 6, state: 'BW' });
+    expect(clamped.data.stations).toEqual(data.stations);
+    expect(clamped.data.notice).toContain('maximum of 5');
+    expectSameInText(clamped);
   });
 
   it('is served for one station whatever the limit', async () => {

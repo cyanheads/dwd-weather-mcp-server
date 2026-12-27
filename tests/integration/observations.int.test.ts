@@ -12,6 +12,8 @@ import { toStep } from '@/services/climate/time-steps.js';
 import {
   hourlyArchive,
   notFound,
+  nowArchive,
+  nowFile,
   pastFileName,
   pastFolder,
   pastListing,
@@ -107,6 +109,92 @@ describe('a SQL table of observations', () => {
     vi.useRealTimers();
   });
 
+  it('keeps checked and preliminary ten-minute values together across pages', async () => {
+    const { getObservations } = await import(
+      '@/mcp-server/tools/definitions/get-observations.tool.js'
+    );
+    dwd.answer(
+      CLIMATE,
+      ...times(
+        12,
+        measurementAnswer(
+          {
+            PT10M_T2M: [
+              { code: '1443', flag: 111, level: 2, stamp: '2026-12-24T07:20:00', value: 4 },
+            ],
+          },
+          { series: [['1443', 'PT10M_T2M', '2001-11-01T00:00:00', '2026-12-23T09:00:00']] },
+        ),
+      ),
+    );
+    dwd.answer(
+      nowFile('TU', '1443'),
+      zipAnswer(
+        nowArchive({
+          group: 'TU',
+          rows: [['202612240730', 1001.4, 7.5, 4.5, 92, 4.1]],
+          station: '1443',
+        }),
+      ),
+    );
+    const input = {
+      elements: ['temperature'],
+      end: '2026-12-24T07:30Z',
+      interval: '10min',
+      stage: true,
+      start: '2026-12-24T07:20Z',
+      station_id: 'cdc:1443',
+    };
+    const { result } = await sql.call(getObservations, { ...input, quality: 'all' });
+    expect(result.structuredContent).toMatchObject({
+      rows: [
+        { quality: { temperature: { flag: 111, level: 2 } }, values: { temperature: 4 } },
+        { preliminary: true, values: { temperature: 7.5 } },
+      ],
+      table: { row_count: 2 },
+    });
+    const { dataframeDescribe } = await import(
+      '@/mcp-server/tools/definitions/dataframe-describe.tool.js'
+    );
+    const page = await sql.call(getObservations, { ...input, limit: 1, offset: 1 });
+    for (const response of [result, page.result]) {
+      const { table } = getObservations.output.parse(response.structuredContent);
+      if (!table) throw new Error('No staged observations');
+      expect(table.columns).toContainEqual({ name: 'temperature_level', type: 'INTEGER' });
+      expect(table.columns).toContainEqual({ name: 'preliminary', type: 'BOOLEAN' });
+      const described = await sql.call(dataframeDescribe, { table_name: table.name });
+      expect(described.result.structuredContent).toMatchObject({
+        table: {
+          columns: expect.arrayContaining([
+            expect.objectContaining({
+              name: 'temperature_level',
+              description: expect.stringContaining('control level'),
+            }),
+            expect.objectContaining({
+              name: 'preliminary',
+              description: expect.stringContaining('not checked'),
+            }),
+          ]),
+        },
+      });
+      for (const { content } of [response, described.result]) {
+        const text = content
+          .map((block) => ('text' in block ? block.text : ''))
+          .join('')
+          .replaceAll('\\', '');
+        expect(text).toContain('temperature_level');
+        expect(text).toContain('preliminary');
+      }
+      const { rows } = await sql.query(
+        `SELECT temperature_flag, temperature_level, preliminary FROM ${table.name} ORDER BY time`,
+      );
+      expect(rows).toEqual([
+        { temperature_flag: 111, temperature_level: 2, preliminary: false },
+        { temperature_flag: null, temperature_level: null, preliminary: true },
+      ]);
+    }
+  });
+
   it('has every row of the period, not the page, and NULL where one element has no value', async () => {
     const { getObservations } = await import(
       '@/mcp-server/tools/definitions/get-observations.tool.js'
@@ -156,8 +244,10 @@ describe('a SQL table of observations', () => {
           { name: 'station_id', type: 'VARCHAR' },
           { name: 'temperature_max', type: 'DOUBLE' },
           { name: 'temperature_max_flag', type: 'INTEGER' },
+          { name: 'temperature_max_level', type: 'INTEGER' },
           { name: 'precipitation', type: 'DOUBLE' },
           { name: 'precipitation_flag', type: 'INTEGER' },
+          { name: 'precipitation_level', type: 'INTEGER' },
         ],
         name: expect.stringMatching(/^dwd_[0-9a-v]{26}$/),
         row_count: 365,

@@ -6,7 +6,7 @@
 
 import { requestCancelled } from '@cyanheads/mcp-ts-core/errors';
 import { logger, type RequestContext, requestContextService } from '@cyanheads/mcp-ts-core/utils';
-import { createDeadline, type Deadline } from './deadline.js';
+import { createDeadline, type Deadline, noteFallback } from './deadline.js';
 import { isUpstreamFailure, upstreamTimeout } from './dwd-errors.js';
 import { DWD_SOURCES, type DwdSource, recordNextUpdate } from './source-status.js';
 
@@ -19,8 +19,16 @@ export interface Loaded<T> {
 }
 
 export interface SharedValue<T> extends Loaded<T> {
+  /** Present only after the load itself failed, never just because a waiter ran out of time. */
+  readonly refreshFailed?: true;
   /** The value is out of date, because its refresh failed or has not finished. */
   readonly stale: boolean;
+}
+
+interface Kept<T> extends Loaded<T> {
+  /** A derived result can outlive the inventory it used. */
+  readonly dependencies?: ReadonlyMap<DwdSource, Date>;
+  refreshFailed?: true;
 }
 
 export interface SharedLoadOptions<T> {
@@ -44,6 +52,8 @@ export interface SharedLoadOptions<T> {
   readonly mostLoadMs?: number;
   /** Whether a caller who finds an old value waits for the new one or takes the old one at once. */
   readonly refresh: 'background' | 'wait';
+  /** Record fallback reads for this call when the caller uses the whole result. */
+  readonly reportRefreshFailure?: true;
   readonly source: DwdSource;
 }
 
@@ -51,7 +61,7 @@ interface RunningLoad<T> {
   readonly controller: AbortController;
   /** Runs on without waiters, because someone was told to ask again or is served the old value. */
   keepRunning: boolean;
-  readonly result: Promise<Loaded<T>>;
+  readonly result: Promise<Kept<T>>;
   /** Resolves when the load has ended either way. */
   readonly settled: Promise<void>;
   waiters: number;
@@ -61,7 +71,7 @@ interface RunningLoad<T> {
 const runningLoads = new Set<Pick<RunningLoad<unknown>, 'controller' | 'settled'>>();
 
 export class SharedLoad<T> {
-  readonly #kept = new Map<string, Loaded<T>>();
+  readonly #kept = new Map<string, Kept<T>>();
   readonly #options: SharedLoadOptions<T>;
   readonly #running = new Map<string, RunningLoad<T>>();
 
@@ -76,19 +86,32 @@ export class SharedLoad<T> {
    */
   async get(key: string, deadline: Deadline): Promise<SharedValue<T>> {
     const kept = this.#find(key);
-    if (kept && this.#isFresh(key, kept)) return { ...kept, stale: false };
+    if (kept && this.#isFresh(key, kept)) return this.#serve(kept, false, deadline);
 
     const running = this.#running.get(key) ?? this.#start(key, kept, deadline.context);
     if (kept && this.#options.refresh === 'background') {
       running.keepRunning = true;
-      return { ...kept, stale: true };
+      return this.#serve(kept, true, deadline);
     }
     try {
-      return { ...(await this.#wait(key, running, deadline)), stale: false };
+      return this.#serve(await this.#wait(key, running, deadline), false, deadline);
     } catch (error) {
-      if (kept && isUpstreamFailure(error)) return { ...kept, stale: true };
+      if (kept && isUpstreamFailure(error)) return this.#serve(kept, true, deadline);
       throw error;
     }
+  }
+
+  #serve(copy: Kept<T>, stale: boolean, deadline: Deadline): SharedValue<T> {
+    const { dependencies, loadedAt, value } = copy;
+    if (dependencies) {
+      for (const [source, readAt] of dependencies) noteFallback(deadline, source, readAt);
+    }
+    if (stale && copy.refreshFailed) {
+      if (this.#options.reportRefreshFailure)
+        noteFallback(deadline, this.#options.source, loadedAt);
+      return { loadedAt, value, stale, refreshFailed: true };
+    }
+    return { loadedAt, value, stale };
   }
 
   /** Forgets a kept value that turned out to be of no use. The next caller has it loaded again. */
@@ -97,7 +120,7 @@ export class SharedLoad<T> {
   }
 
   /** The kept value if it may still be served, counted as used just now. */
-  #find(key: string): Loaded<T> | undefined {
+  #find(key: string): Kept<T> | undefined {
     const kept = this.#kept.get(key);
     if (!kept) return;
     this.#kept.delete(key);
@@ -112,7 +135,7 @@ export class SharedLoad<T> {
     return until === undefined || Date.now() < until.getTime();
   }
 
-  #start(key: string, previous: Loaded<T> | undefined, caller: RequestContext): RunningLoad<T> {
+  #start(key: string, previous: Kept<T> | undefined, caller: RequestContext): RunningLoad<T> {
     const { mostLoadMs = MOST_LOAD_MS, source } = this.#options;
     const controller = new AbortController();
     const context = requestContextService.createRequestContext({
@@ -130,6 +153,9 @@ export class SharedLoad<T> {
         () => this.#forget(key, running),
         (error: unknown) => {
           this.#forget(key, running);
+          if (previous && !controller.signal.aborted && isUpstreamFailure(error)) {
+            previous.refreshFailed = true;
+          }
           if (running.waiters === 0 && !controller.signal.aborted) {
             logger.warning(`Refreshing ${source} failed: ${String(error)}`, context);
           }
@@ -142,14 +168,15 @@ export class SharedLoad<T> {
     return running;
   }
 
-  async #load(
-    key: string,
-    deadline: Deadline,
-    previous: Loaded<T> | undefined,
-  ): Promise<Loaded<T>> {
+  async #load(key: string, deadline: Deadline, previous: Loaded<T> | undefined): Promise<Kept<T>> {
     const { freshUntil, load, source } = this.#options;
     const loadedAt = new Date();
-    const loaded = { loadedAt, value: await load(key, deadline, previous) };
+    const value = await load(key, deadline, previous);
+    const loaded = {
+      loadedAt,
+      value,
+      ...(deadline.fallbacks.size > 0 && { dependencies: deadline.fallbacks }),
+    };
     if (deadline.signal.aborted) return loaded;
 
     this.#kept.delete(key);
@@ -173,7 +200,7 @@ export class SharedLoad<T> {
     }
   }
 
-  async #wait(key: string, running: RunningLoad<T>, deadline: Deadline): Promise<Loaded<T>> {
+  async #wait(key: string, running: RunningLoad<T>, deadline: Deadline): Promise<Kept<T>> {
     const { limits, signal } = deadline;
     const { source } = this.#options;
     const left = Promise.withResolvers<never>();

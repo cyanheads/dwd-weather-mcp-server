@@ -60,14 +60,19 @@ import { startDeadline } from '@/services/dwd/deadline.js';
 import { ifReadable } from '@/services/dwd/if-readable.js';
 import { resolvePoint } from '@/services/places/resolve-location.js';
 import { roundKm } from '@/services/stations/choose-station.js';
-import { findClimateStation } from '@/services/stations/find-station.js';
+import { findClimateStations } from '@/services/stations/find-station.js';
 import { getInventory, type Inventory } from '@/services/stations/inventory.js';
+import { findRelocations, overlapNotice } from '@/services/stations/relocations.js';
 import { getStateLookup, STATE_UNREAD } from '@/services/stations/state-outlines.js';
 import { getClimateStations } from '@/services/stations/station-index.js';
 import { describeUnplaced } from '@/services/stations/unplaced-stations.js';
 import { addDays } from '@/services/time/calendar-date.js';
 import { parseDateInput, parseDateRange } from '@/services/time/date-input.js';
-import { renderDayDefinitions } from '../render/climate-blocks.js';
+import {
+  renderDayDefinitions,
+  renderQualityLegend,
+  renderRelocations,
+} from '../render/climate-blocks.js';
 import {
   type Column,
   fact,
@@ -76,7 +81,7 @@ import {
   joinBlocks,
   renderTable,
 } from '../render/markdown.js';
-import { addNotice, listInWords, noticeTrailer } from '../render/notice.js';
+import { addNotice, listInWords, noticeTrailer, refreshNotices } from '../render/notice.js';
 import {
   renderAttribution,
   renderNextOffset,
@@ -84,11 +89,16 @@ import {
   renderStagedTable,
 } from '../render/result-blocks.js';
 import { attributionOutput, dataAttribution } from '../schemas/attribution.js';
-import { dayDefinitionsOutput, qualityOutput } from '../schemas/climate-output.js';
+import {
+  dayDefinitionsOutput,
+  qualityLegendOutput,
+  qualityOutput,
+  relocationsOutput,
+} from '../schemas/climate-output.js';
 import { elementInput } from '../schemas/element-input.js';
 import { applyLimit, limitInput, offsetInput } from '../schemas/limit-input.js';
 import { locationInput, readLocation } from '../schemas/location-input.js';
-import { QUALITY_CHOICES, shownQuality } from '../schemas/quality.js';
+import { QUALITY_CHOICES, qualityLegend, shownQuality } from '../schemas/quality.js';
 import { resolvedOutput } from '../schemas/resolved-output.js';
 import { readState } from '../schemas/state-input.js';
 import { enumText, optionalText } from '../schemas/text-input.js';
@@ -135,14 +145,21 @@ const comparedStation = z
     state: z
       .string()
       .optional()
-      .describe('Federal state, in German. Absent for stations at sea or abroad.'),
-    latitude: z.number().describe('Latitude of its site in the period, decimal degrees.'),
-    longitude: z.number().describe('Longitude of its site in the period, decimal degrees.'),
+      .describe('Federal state of the displayed site, in German. Absent at sea or abroad.'),
+    latitude: z
+      .number()
+      .describe('Latitude of the last site in the selection during the period, decimal degrees.'),
+    longitude: z.number().describe('Longitude of that site, decimal degrees.'),
     elevation_m: z.number().describe('Height of that site above sea level in metres.'),
     distance_km: z
       .number()
       .optional()
-      .describe('Distance from the place or coordinates sent, in kilometres.'),
+      .describe('Distance to that site from the place or coordinates sent, in kilometres.'),
+    relocations: relocationsOutput
+      .optional()
+      .describe(
+        'All locations DWD lists for this period, oldest first. Present for multiple locations, including overlapping records.',
+      ),
     values: z
       .array(z.number().nullable().describe('The value, or null when it is missing.'))
       .describe(
@@ -195,21 +212,25 @@ export const compareStations = tool(NAME, {
       .min(1)
       .max(MOST_KM)
       .default(30)
-      .describe('Radius of the circle around the place or coordinates, in kilometres.'),
+      .describe(
+        'Radius around the place or coordinates in kilometres. Any site inside during the period includes the station and all its values.',
+      ),
     state: optionalText.describe(
-      'All stations in this federal state instead of a circle: a name or code, such as Bayern, Bavaria or BY.',
+      'All stations with a site in this federal state at any time in the period. Send a name or code, such as Bayern, Bavaria or BY.',
     ),
     station_ids: z
       .array(z.string().max(200).describe('Station id, such as cdc:1443.'))
-      .max(100)
+      .max(1000)
       .optional()
       .describe(
-        'These stations instead of a circle or state: ids from dwd_find_stations. The result keeps their order.',
+        `Ids from dwd_find_stations instead of a circle or state. Reads the first ${MOST_STATIONS} distinct stations in order, skipping blanks. The notice lists any unchecked ids.`,
       ),
     element: elementInput,
     interval: z
       .preprocess(enumText(SET_INTERVALS), z.enum(SET_INTERVALS).default('day'))
-      .describe('Length of the step between two values.'),
+      .describe(
+        'Length of the step between two values. For hourly wind_gust_max and vapor_pressure use dwd_get_observations per station. DWD publishes those hours only in archive files.',
+      ),
     start: z
       .string()
       .max(200)
@@ -230,7 +251,7 @@ export const compareStations = tool(NAME, {
       .boolean()
       .default(false)
       .describe(
-        'Also put all stations of the selection, missing values included, in a SQL table; the result says how to query it.',
+        'Also put all stations and times, missing values included, in a SQL table. Site fields refer to each date and are NULL where absent or conflicting. The result says how to query it.',
       ),
   }),
 
@@ -253,6 +274,7 @@ export const compareStations = tool(NAME, {
       .describe(
         'One page of stations: nearest first, by name for a state, as sent for station_ids. One that sent nothing is in the list too.',
       ),
+    quality_legend: qualityLegendOutput,
     stations_total: z.number().describe('Stations on all pages.'),
     stations_with_missing: z.number().describe('How many of them, on all pages, miss a value.'),
     stations_outside_record: z
@@ -358,7 +380,7 @@ export const compareStations = tool(NAME, {
       code: JsonRpcErrorCode.ValidationError,
       when: 'DWD does not have the element in this interval, or serves it only in per-station archive files.',
       recovery:
-        'Choose an interval or period that DWD has for this element. dwd_get_observations serves all of them, and dwd_list_reference with topic elements lists them.',
+        'Choose an interval listed for comparison. For hourly wind_gust_max and vapor_pressure use dwd_get_observations per station.',
       thrownBy: 'service',
     },
     {
@@ -420,7 +442,10 @@ export const compareStations = tool(NAME, {
     const { element, interval, offset } = input;
     const series: SetSeries = { element, interval };
     const limit = applyLimit({ cap: MOST_STATIONS, requested: input.limit, tool: NAME }, ctx);
-    const { meaning } = getWfsClimateLayer(element, interval);
+    const { meaning } = getWfsClimateLayer(element, interval, {
+      intervals: SET_INTERVALS,
+      field: 'interval',
+    });
     const asked = readPeriod(input, interval, now);
     const longest = LONGEST[interval];
     if (countSteps(asked) > longest.steps) {
@@ -444,7 +469,7 @@ export const compareStations = tool(NAME, {
 
     const [place, listed, stations, inventory, stateOf] = await Promise.all([
       location && resolvePoint(location, deadline),
-      Promise.all(stationIds.map((id) => findClimateStation(id, deadline))),
+      findClimateStations(stationIds, MOST_STATIONS, deadline),
       getClimateStations(deadline),
       getInventory(element, interval, deadline),
       state ? getStateLookup(deadline) : ifReadable(getStateLookup(deadline)),
@@ -453,7 +478,7 @@ export const compareStations = tool(NAME, {
       ? { by: 'circle', point: place.point, radiusKm: input.radius_km }
       : state && stateOf
         ? { by: 'state', state, stateOf }
-        : { by: 'list', stations: listed };
+        : { by: 'list', stations: listed.stations };
     const selected = selectStations(selection, { inventory, stations }, asked, interval);
 
     const page = selected.listed.slice(offset, offset + limit.value);
@@ -492,6 +517,7 @@ export const compareStations = tool(NAME, {
     const rows = pageStations.map((one) => {
       const stateName = stateOf?.(one.site)?.name;
       return toComparedStation(one, {
+        dates,
         gaps: gapsOf.get(one.station.id) ?? [],
         period,
         series,
@@ -521,7 +547,11 @@ export const compareStations = tool(NAME, {
     );
 
     addNotice(ctx, [
+      ...refreshNotices(deadline),
       ...(place?.notices ?? []),
+      listed.unchecked.length > 0
+        ? `After ${MOST_STATIONS} distinct stations these ids were left unchecked: ${JSON.stringify(listed.unchecked)}. Send them in a separate call.`
+        : undefined,
       limit.notice?.(rows.length),
       offset > 0 && offset >= compared.length
         ? `offset ${offset} is past the end: the selection has ${compared.length} stations.`
@@ -534,6 +564,18 @@ export const compareStations = tool(NAME, {
         : undefined,
       selection.by === 'list' ? describeLeftOut(selected.outsideRecord, element) : undefined,
       isPublished ? describeUnplaced(selected.unplaced ?? []) : undefined,
+      ...rows.flatMap((row, index) => {
+        if (!row.relocations) return [];
+        const history =
+          overlapNotice(row.relocations, ofStation(row)) ??
+          `${ofStation(row)} moved during this period.`;
+        const outside = pageStations[index]?.outside;
+        if (!outside) return history;
+        const when = listInWords(
+          outside.map(({ from, to }) => (from === to ? from : `${from} to ${to}`)),
+        );
+        return `${history} It stood outside the selected area on these dates (${when}). All values are included.`;
+      }),
       withMissing > 0
         ? `${withMissing} of ${compared.length} stations ${withMissing === 1 ? 'has' : 'have'} missing values in this period; missing is not zero.`
         : undefined,
@@ -571,6 +613,7 @@ export const compareStations = tool(NAME, {
     if (hasMore) ctx.enrich({ truncated: true, shown: rows.length, cap: limit.value });
 
     const usesBoundaries = place !== undefined || rows.some((row) => row.state !== undefined);
+    const legend = qualityLegend(rows.values().flatMap(({ quality }) => quality));
     return {
       ...(place && { resolved: place.resolved }),
       element,
@@ -580,6 +623,7 @@ export const compareStations = tool(NAME, {
       day_definitions: rows.length > 0 ? (definitions ?? []) : [],
       times: listTimes(period, interval),
       stations: rows,
+      ...(legend && { quality_legend: legend }),
       stations_total: compared.length,
       stations_with_missing: withMissing,
       stations_outside_record:
@@ -608,6 +652,10 @@ export const compareStations = tool(NAME, {
       resolved && renderResolved(resolved),
       '### Stations',
       stations.length === 0 ? 'No station on this page.' : renderStations(stations, unit),
+      ...stations.map(
+        (station) =>
+          station.relocations && renderRelocations(station.relocations, inline(ofStation(station))),
+      ),
       `### Values (${inline(unit)})`,
       stations.length === 0
         ? `**Times:** ${times.join(', ') || 'none'}`
@@ -617,6 +665,7 @@ export const compareStations = tool(NAME, {
       '### Quality of single values',
       renderQuality(stations),
       renderNextOffset(next_offset),
+      renderQualityLegend(result.quality_legend),
       renderDayDefinitions(result.day_definitions, {
         columns: [{ heading: 'Stations', show: ({ station_ids }) => station_ids.join(', ') }],
         empty: 'No definition is given.',
@@ -668,12 +717,14 @@ type StationRow = ListedStation & {
 function toComparedStation(
   { distanceKm, gaps: missing, record, site, station }: StationRow,
   {
+    dates,
     gaps,
     period,
     series: { element, interval },
     shown,
     state,
   }: {
+    dates: ReturnType<typeof datesOfSteps>;
     gaps: StationGap[];
     period: StepRange;
     series: SetSeries;
@@ -682,6 +733,7 @@ function toComparedStation(
   },
 ): ComparedStation {
   const values = new Array<number | null>(countSteps(period)).fill(null);
+  const relocations = findRelocations(station, dates);
   const quality: ComparedStation['quality'] = [];
   const hasTotal = isSummed(element) && missing.length === 0 && record.steps.length > 0;
   let sum = 0;
@@ -697,6 +749,7 @@ function toComparedStation(
     ...(state !== undefined && { state }),
     ...site.point,
     elevation_m: site.elevationM,
+    ...(relocations.length > 0 && { relocations }),
     ...(distanceKm !== undefined && { distance_km: roundKm(distanceKm) }),
     values,
     ...(hasTotal && { total: roundTotal(sum) }),
@@ -755,19 +808,19 @@ const STATION_COLUMNS: readonly StagedColumn[] = [
     name: 'latitude',
     type: 'DOUBLE',
     unit: '°',
-    description: 'Latitude of its site in the period.',
+    description: 'Latitude on the row date, using the start of an hour in UTC. NULL if unknown.',
   },
   {
     name: 'longitude',
     type: 'DOUBLE',
     unit: '°',
-    description: 'Longitude of its site in the period.',
+    description: 'Longitude on the row date, using the start of an hour in UTC. NULL if unknown.',
   },
   {
     name: 'elevation_m',
     type: 'DOUBLE',
     unit: 'm',
-    description: 'Height of that site above sea level.',
+    description: 'Height of that site above sea level. NULL if unknown.',
   },
 ];
 
@@ -776,18 +829,36 @@ function* toSqlRows(
   period: StepRange,
   interval: SetInterval,
 ): Generator<Record<string, StagedValue>> {
-  for (const { record, site, station } of stations) {
+  const dates = Array.from({ length: countSteps(period) }, (_, at) => {
+    const step = period.from + at;
+    return datesOfSteps({ from: step, to: step }, interval).first;
+  });
+  for (const { locations, record, station } of stations) {
     const values = new Map(Array.from(readValues(record), (one) => [one.step, one]));
-    for (let step = period.from; step <= period.to; step++) {
+    const positions = locations.map(({ from, to, sites }) => {
+      const point = sites[0]?.point;
+      const height = sites[0]?.elevationM;
+      return {
+        from,
+        to,
+        latitude: sites.every((s) => s.point.latitude === point?.latitude) ? point?.latitude : null,
+        longitude: sites.every((s) => s.point.longitude === point?.longitude)
+          ? point?.longitude
+          : null,
+        elevation: sites.every((s) => s.elevationM === height) ? height : null,
+      };
+    });
+    for (const [at, date] of dates.entries()) {
+      const step = period.from + at;
+      const site = positions.find(({ from, to }) => from <= date && date <= to);
       const { flag, level, value } = values.get(step) ?? {};
       yield {
         station_id: station.id,
         station_name: station.name,
-        ...site.point,
-        elevation_m: site.elevationM,
-        time: isClockTime(interval)
-          ? stepInstant(step, interval)
-          : datesOfSteps({ from: step, to: step }, interval).first,
+        latitude: site?.latitude ?? null,
+        longitude: site?.longitude ?? null,
+        elevation_m: site?.elevation ?? null,
+        time: isClockTime(interval) ? stepInstant(step, interval) : date,
         value: value ?? null,
         flag: flag ?? null,
         level: level ?? null,
@@ -956,8 +1027,6 @@ function renderQuality(stations: readonly ComparedStation[]): string {
     { heading: 'Station', show: ({ station }) => ofStation(station) },
     { heading: 'Time', show: ({ quality }) => quality.time },
     { heading: 'Flag', show: ({ quality }) => quality.flag },
-    { heading: 'Meaning of the flag', show: ({ quality }) => quality.flag_text },
     { heading: 'Level', show: ({ quality }) => quality.level },
-    { heading: 'Meaning of the level', show: ({ quality }) => quality.level_text },
   ]);
 }

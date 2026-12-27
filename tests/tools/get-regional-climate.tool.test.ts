@@ -763,6 +763,7 @@ describe('the comparison with reference periods', () => {
     [undefined, ['1991-2020']],
     [['1991-2020'], ['1991-2020']],
     [['1981-2010'], ['1981-2010']],
+    [Array(5).fill('1991-2020'), ['1991-2020']],
     [['1971-2000'], ['1971-2000']],
     [['1961-1990'], ['1961-1990']],
     [
@@ -790,13 +791,10 @@ describe('the comparison with reference periods', () => {
     );
   });
 
-  it.each([[['1951-1980']], [['1991-2020', '']], [Array(5).fill('1991-2020')]])(
-    'is refused for %j',
-    async (periods) => {
-      expect((await call({ reference_periods: periods as Period[] })).isError).toBe(true);
-      expect(dwd.sent).toEqual([]);
-    },
-  );
+  it.each([[['1951-1980']], [['1991-2020', '']]])('is refused for %j', async (periods) => {
+    expect((await call({ reference_periods: periods as Period[] })).isError).toBe(true);
+    expect(dwd.sent).toEqual([]);
+  });
 
   it('rounds a mean of 8.105 °C up like any other half', async () => {
     serveGermany(YEARLY_TEMPERATURE, (year) => (year % 2 === 0 ? 8.1 : 8.11));

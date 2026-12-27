@@ -63,11 +63,12 @@ import {
   describeChoice,
 } from '@/services/stations/climate-station-choice.js';
 import { lastDay, newestSpan } from '@/services/stations/inventory.js';
-import { findRelocations } from '@/services/stations/relocations.js';
+import { findRelocations, overlapNotice } from '@/services/stations/relocations.js';
 import { type DateValue, datesCovered, parseDateRange } from '@/services/time/date-input.js';
 import {
   renderCoverage,
   renderDayDefinitions,
+  renderQualityLegend,
   renderRelocations,
   renderStation,
 } from '../render/climate-blocks.js';
@@ -79,7 +80,7 @@ import {
   joinBlocks,
   renderTable,
 } from '../render/markdown.js';
-import { addNotice, listInWords, noticeTrailer } from '../render/notice.js';
+import { addNotice, listInWords, noticeTrailer, refreshNotices } from '../render/notice.js';
 import {
   renderAttribution,
   renderNextOffset,
@@ -90,19 +91,21 @@ import { attributionOutput, dataAttribution } from '../schemas/attribution.js';
 import {
   coverageOutput,
   dayDefinitionsOutput,
+  qualityLegendOutput,
   qualityOutput,
   relocationsOutput,
   stationOutput,
 } from '../schemas/climate-output.js';
-import { elementInput } from '../schemas/element-input.js';
+import { optionalElementInput } from '../schemas/element-input.js';
 import { applyLimit, limitInput, offsetInput } from '../schemas/limit-input.js';
 import { locationInput, readLocation, stationIdInput } from '../schemas/location-input.js';
-import { QUALITY_CHOICES, shownQuality } from '../schemas/quality.js';
+import { QUALITY_CHOICES, qualityLegend, shownQuality } from '../schemas/quality.js';
 import { resolvedOutput } from '../schemas/resolved-output.js';
 import { enumText, optionalText } from '../schemas/text-input.js';
 
 const NAME = 'dwd_get_observations';
 const MOST_ROWS = 1000;
+const MOST_ELEMENTS = 6;
 
 /** Length of the period when the caller sends no start, in steps. */
 const DEFAULT_STEPS: Record<ClimateInterval, number> = {
@@ -254,10 +257,16 @@ export const getObservations = tool(NAME, {
     ...locationInput,
     station_id: stationIdInput,
     elements: z
-      .array(elementInput)
+      .array(optionalElementInput)
       .min(1)
-      .max(6)
-      .describe('What was measured, 1 to 6 elements, such as temperature_max or precipitation.'),
+      .max(100)
+      .refine(
+        (values) => values.some((value) => value !== undefined),
+        'Send at least one nonblank element.',
+      )
+      .describe(
+        `What was measured, such as temperature_max or precipitation. Reads the first ${MOST_ELEMENTS} distinct elements in order, skipping blanks. The notice names any others.`,
+      ),
     interval: z
       .preprocess(enumText(CLIMATE_INTERVALS), z.enum(CLIMATE_INTERVALS).default('day'))
       .describe('Time step of the values. 10min covers at most 31 days per call.'),
@@ -285,7 +294,7 @@ export const getObservations = tool(NAME, {
       .boolean()
       .default(false)
       .describe(
-        'Also put all rows of the period in a SQL table; the result says how to query it. Use it for long periods.',
+        'Also put all rows of the period in a SQL table with every available flag and control level regardless of quality. For 10min, preliminary marks rows with unchecked values. The result says how to query the table. Use it for long periods.',
       ),
   }),
 
@@ -306,6 +315,7 @@ export const getObservations = tool(NAME, {
     rows: z
       .array(observationRow)
       .describe('One page of values. Times at which no element has a value are left out.'),
+    quality_legend: qualityLegendOutput,
     elements_not_read: z
       .array(z.enum(ELEMENT_NAMES).describe('Climate element.'))
       .describe('Elements DWD did not deliver in time or at all. Empty when all were read.'),
@@ -472,6 +482,7 @@ export const getObservations = tool(NAME, {
     const { interval, offset, order, station_id } = input;
     const limit = applyLimit({ cap: MOST_ROWS, requested: input.limit, tool: NAME }, ctx);
     const elements = toDistinct(input.elements);
+    const remaining = elements.splice(MOST_ELEMENTS);
     for (const element of elements) getClimateLayer(element, interval);
     const range = parseDateRange(input, now);
     const asked = toAskedPeriod(range, interval, now);
@@ -537,6 +548,9 @@ export const getObservations = tool(NAME, {
       toRow(row, interval, input.quality),
     );
     if (order === 'newest_first') rows.reverse();
+    const legend = qualityLegend(
+      rows.values().flatMap(({ quality }) => Object.values(quality ?? {})),
+    );
 
     const start = stepText(period.from, interval);
     const end = stepText(period.to, interval);
@@ -552,13 +566,18 @@ export const getObservations = tool(NAME, {
     const hasMore = rows.length > 0 && nextOffset < steps.length;
 
     addNotice(ctx, [
+      ...refreshNotices(deadline),
       ...(place?.notices ?? []),
+      remaining.length > 0
+        ? `Only the first ${MOST_ELEMENTS} distinct elements were requested from DWD. Ask separately for ${listInWords(remaining)}.`
+        : undefined,
       limit.notice?.(rows.length),
       offset > 0 && offset >= steps.length
         ? `offset ${offset} is past the end: the period has ${steps.length} rows.`
         : undefined,
       ...describeMissing(observed, { interval, stationName: station.name }),
-      relocations.length > 0 ? movedNotice(relocations.length - 1) : undefined,
+      overlapNotice(relocations, station.name) ??
+        (relocations.length > 0 ? movedNotice(relocations.length - 1) : undefined),
       observed.some(({ dayDefinitions }) => dayDefinitions && hasDayChanged(dayDefinitions))
         ? 'What counts as a day changed within this period; see day_definitions.'
         : undefined,
@@ -577,13 +596,9 @@ export const getObservations = tool(NAME, {
         : `Hours of sunshine up to ${solarTimeEnd} are stamped in true solar time, 25 to 60 minutes ahead of UTC.`,
       ...describeUnread(observations, interval),
       ...lost,
-      place && station_id === undefined && !range.end
-        ? describeLate(
-            chosen,
-            observed.find(({ element }) => element === elements[0]),
-            interval,
-          )
-        : undefined,
+      ...(place && station_id === undefined && !range.end
+        ? observed.map((item) => describeLate(chosen, item, interval))
+        : []),
       staged && !staged.isStaged ? staged.notice : undefined,
       ...describeAbsentValues({ ...dates, elements, interval, place, stationId: station.id }),
     ]);
@@ -607,6 +622,7 @@ export const getObservations = tool(NAME, {
         return toElementResult(one, interval, summary);
       }),
       rows,
+      ...(legend && { quality_legend: legend }),
       elements_not_read: [...failed.keys()],
       relocations,
       ...(staged?.isStaged && { table: staged.table }),
@@ -632,6 +648,7 @@ export const getObservations = tool(NAME, {
       '### Values',
       result.rows.length === 0 ? 'No value on this page.' : renderRows(result.rows, elements),
       renderNextOffset(next_offset),
+      renderQualityLegend(result.quality_legend),
       renderRelocations(result.relocations),
       table && renderStagedTable(table),
       renderAttribution(result.attribution),
@@ -641,8 +658,9 @@ export const getObservations = tool(NAME, {
 });
 
 /** The elements without repetitions. The schema asks for at least one. */
-function toDistinct(elements: readonly ElementName[]) {
-  return [...new Set(elements)] as [ElementName, ...ElementName[]];
+function toDistinct(elements: readonly (ElementName | undefined)[]) {
+  const named = elements.filter((value) => value !== undefined);
+  return [...new Set(named)] as [ElementName, ...ElementName[]];
 }
 
 /** What a caller asked for, up to now when no end was sent. `undefined` when neither end was. */
@@ -694,11 +712,12 @@ function endAtNewest(
 /** Tells that other stations have newer values of an element than the one chosen. */
 function describeLate(
   { choice, inventories }: ChosenClimateStation,
-  observed: ElementObservation | undefined,
+  observed: ElementObservation,
   interval: ClimateInterval,
 ): string | undefined {
-  const own = observed?.covered?.coverage;
-  const newest = observed && newestSpan(inventories.get(observed.element) ?? new Map());
+  const own = observed.covered?.coverage;
+  const inventory = inventories.get(observed.element);
+  const newest = inventory && newestSpan(inventory);
   if (!own || !newest || lastDay(own) >= lastDay(newest)) return;
   // Of 10-minute values the inventory is up to a day behind the files, so it can't tell how far the others go.
   const others = interval === '10min' ? 'have newer values' : `up to ${newest.last}`;
@@ -866,12 +885,12 @@ function renderRows(rows: readonly ObservationRow[], elements: readonly ElementR
   ]);
 }
 
-/** `flag 5: objected to; level 3: automatic check and correction`, and nothing for a value without quality. */
+/** Keep the two kinds distinct when only one code is present. */
 function describeQuality(quality: z.infer<typeof qualityOutput> | undefined): string {
   if (!quality) return '';
-  const { flag, flag_text, level, level_text } = quality;
+  const { flag, level } = quality;
   return [
-    ...(flag === undefined ? [] : [`flag ${flag}: ${flag_text}`]),
-    ...(level === undefined ? [] : [`level ${level}: ${level_text}`]),
+    ...(flag === undefined ? [] : [`flag ${flag}`]),
+    ...(level === undefined ? [] : [`level ${level}`]),
   ].join('; ');
 }

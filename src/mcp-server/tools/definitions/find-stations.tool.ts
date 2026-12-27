@@ -16,6 +16,7 @@ import {
 import { type Deadline, startDeadline } from '@/services/dwd/deadline.js';
 import { stateConflict } from '@/services/dwd/dwd-errors.js';
 import { ifReadable } from '@/services/dwd/if-readable.js';
+import { placeKey } from '@/services/places/normalize-name.js';
 import { findState, type GermanState, isGermany } from '@/services/places/regions.js';
 import { resolvePointOrState } from '@/services/places/resolve-location.js';
 import { roundKm } from '@/services/stations/choose-station.js';
@@ -44,18 +45,19 @@ import {
 import { getSynopticStations } from '@/services/stations/synoptic-stations.js';
 import { datesCovered, parseDateInput } from '@/services/time/date-input.js';
 import { codeBlock, joinBlocks, renderTable } from '../render/markdown.js';
-import { addNotice, noticeTrailer } from '../render/notice.js';
+import { addNotice, listInWords, noticeTrailer, refreshNotices } from '../render/notice.js';
 import { renderAttribution, renderNextOffset, renderResolved } from '../render/result-blocks.js';
 import { attributionOutput, dataAttribution } from '../schemas/attribution.js';
 import { elevation, latitude, longitude } from '../schemas/climate-output.js';
-import { elementText } from '../schemas/element-input.js';
-import { applyLimit, limitInput, offsetInput } from '../schemas/limit-input.js';
+import { optionalElementInput } from '../schemas/element-input.js';
+import { applyLimit, checkLimit, offsetInput, optionalLimitInput } from '../schemas/limit-input.js';
 import { locationInput, readLocation } from '../schemas/location-input.js';
 import { resolvedOutput } from '../schemas/resolved-output.js';
 import { readState } from '../schemas/state-input.js';
 import { enumText, optionalText } from '../schemas/text-input.js';
 
 const NAME = 'dwd_find_stations';
+const DEFAULT_LIMIT = 10;
 const MOST_STATIONS = 200;
 /** The most stations whose inventory and history one call reads. */
 const MOST_WITH_DETAILS = 5;
@@ -153,7 +155,7 @@ export const findStations = tool(NAME, {
       'Words of the station name, in any order: Freiburg Herdern. Every word must be in the name.',
     ),
     station_id: optionalText.describe(
-      'One station by its id, such as cdc:1443. Without element, everything it measures in the interval is listed.',
+      'One station by its id, such as cdc:1443. A point supplies distance only, even with element. Without element, everything it measures in the interval is listed.',
     ),
     state: optionalText.describe(
       'Only stations in this federal state: a name or code, such as Bayern, Bavaria or BY.',
@@ -163,12 +165,12 @@ export const findStations = tool(NAME, {
       .min(1)
       .max(MAX_RADIUS_KM)
       .default(30)
-      .describe('Largest distance from the place or coordinates, in kilometres.'),
-    element: z
-      .preprocess(elementText, z.enum(ELEMENT_NAMES).optional())
       .describe(
-        'Only stations that measure this. Without it, stations with temperature or precipitation are searched. dwd_list_reference with topic elements lists units and intervals.',
+        'Largest distance from the place or coordinates, in kilometres. With station_id the point gives distance only and this limit does not apply.',
       ),
+    element: optionalElementInput.describe(
+      'Only stations that measure this. Without it, stations with temperature or precipitation are searched. dwd_list_reference with topic elements lists units and intervals.',
+    ),
     interval: z
       .preprocess(enumText(CLIMATE_INTERVALS), z.enum(CLIMATE_INTERVALS).default('day'))
       .describe('Time step of the values to look for.'),
@@ -190,15 +192,14 @@ export const findStations = tool(NAME, {
             'inventory: every series of the station. history: every site it stood at, with a description in German.',
           ),
       )
-      .max(DETAILS.length)
       .default([])
       .describe(
-        `More about each station, for a result of one station or with limit at ${MOST_WITH_DETAILS} or less. Default: neither.`,
+        `More about each station. With multiple matches the default and maximum page size are both ${MOST_WITH_DETAILS}. Default: neither detail.`,
       ),
-    limit: limitInput({
+    limit: optionalLimitInput({
       cap: MOST_STATIONS,
-      defaultValue: 10,
-      description: 'Most stations to return.',
+      capText: `${MOST_STATIONS} (${MOST_WITH_DETAILS} with details and multiple matches)`,
+      description: `Most stations to return. Defaults to ${MOST_WITH_DETAILS} with details and multiple matches, otherwise ${DEFAULT_LIMIT}.`,
     }),
     offset: offsetInput(),
   }),
@@ -232,10 +233,11 @@ export const findStations = tool(NAME, {
         'Repeat the call with a place, coordinates, a station name in query, a state, or a station_id.',
     },
     {
-      reason: 'include_needs_small_page',
+      reason: 'query_without_words',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'include was sent with limit above 5, and more than one station matches.',
-      recovery: 'Set limit to 5 or less, or name one station_id, to include inventory or history.',
+      when: 'The nonblank query has no station name words after state and country qualifiers.',
+      recovery:
+        'Send a station name such as Freiburg in query, or use state alone for a federal state.',
     },
     {
       reason: 'location_conflict',
@@ -363,9 +365,16 @@ export const findStations = tool(NAME, {
 
   async handler(input, ctx) {
     const deadline = startDeadline(NAME, ctx);
-    const { element, include, interval, offset, station_id } = input;
+    const { element, interval, offset, station_id } = input;
+    const include = new Set(input.include);
     const { query, state: stateInQuery } = readQuery(input.query);
-    const limit = applyLimit({ cap: MOST_STATIONS, requested: input.limit, tool: NAME }, ctx);
+    if (input.limit !== undefined) checkLimit(input.limit, MOST_STATIONS);
+    if (query !== undefined && !placeKey(query)) {
+      throw ctx.fail(
+        'query_without_words',
+        'query needs at least one letter or digit before any state or country qualifier.',
+      );
+    }
     const location = readLocation(input);
     const namedState = input.state === undefined ? undefined : readState(input.state);
     const dataBefore = readDate('data_before', input.data_before)?.last;
@@ -395,7 +404,7 @@ export const findStations = tool(NAME, {
     const stateOf = outlines ?? (state && (await getStateLookup(deadline)));
 
     // A single station without an element is searched for everything it has.
-    const includeArchive = interval === 'hour' || include.includes('inventory');
+    const includeArchive = interval === 'hour' || include.has('inventory');
     const own =
       requested && !element
         ? await fetchStationInventories([requested.id], deadline, { includeArchive })
@@ -405,7 +414,7 @@ export const findStations = tool(NAME, {
       activeOnly: input.active_only,
       dataAfter,
       dataBefore,
-      elements: elements ?? toElements(own, interval),
+      elements: elements ?? toElements(own?.stations, interval),
       interval,
       near:
         place?.kind === 'point'
@@ -416,20 +425,22 @@ export const findStations = tool(NAME, {
       withoutElements: own !== undefined,
     };
     const hits = searchStations(searched, search, stateOf);
-    if (include.length > 0 && hits.length > 1 && input.limit > MOST_WITH_DETAILS) {
-      throw ctx.fail(
-        'include_needs_small_page',
-        `${hits.length} stations match, and include was sent with limit ${input.limit}.`,
-        { limit: input.limit, matches: hits.length },
-      );
-    }
+    const details = include.size > 0 && hits.length > 1;
+    const limit = applyLimit(
+      {
+        cap: details ? MOST_WITH_DETAILS : MOST_STATIONS,
+        requested: input.limit ?? (details ? MOST_WITH_DETAILS : DEFAULT_LIMIT),
+        tool: NAME,
+      },
+      ctx,
+    );
     const page = hits.slice(offset, offset + limit.value);
     const ids = page.map(({ station }) => station.id);
     const [inventories, descriptions] = await Promise.all([
-      include.includes('inventory') && ids.length > 0
+      include.has('inventory') && ids.length > 0
         ? (own ?? ifReadable(fetchStationInventories(ids, deadline)))
         : undefined,
-      include.includes('history') && ids.length > 0
+      include.has('history') && ids.length > 0
         ? ifReadable(fetchSiteDescriptions(ids, deadline))
         : undefined,
     ]);
@@ -437,7 +448,7 @@ export const findStations = tool(NAME, {
     const rows = page.map(({ active, coverage, distanceKm, station }): StationRow => {
       const forecastPoint = forecasts && pairedPoint(station.id, forecasts[1], forecasts[0]);
       const stateName = stateOf?.(station)?.name;
-      const inventory = inventories?.get(station.id);
+      const inventory = inventories?.stations.get(station.id);
       return {
         id: station.id,
         ...(forecastPoint && { forecast_id: forecastPoint.id }),
@@ -455,17 +466,28 @@ export const findStations = tool(NAME, {
         measures: coverage.map((span) => span.element),
         coverage: [...coverage],
         ...(inventory && { inventory: inventory.map(withMeaning) }),
-        ...(include.includes('history') && {
+        ...(include.has('history') && {
           history: toHistory(station, descriptions?.get(station.id)),
         }),
       };
     });
 
+    const unavailable = (own ?? inventories)?.unavailable ?? [];
+    const incomplete = interval === 'hour' && own && unavailable.length > 0;
+    const noValues = `DWD lists no values of this server's elements for the interval ${interval} at this station.`;
     const explainNoMatch = async (): Promise<string> => {
       if (query !== undefined && !isNamed(searched, query)) {
         return requested
           ? `The station ${requested.name} (${requested.id}) does not have all the words of query in its name.`
           : 'No station has all the words of query in its name.';
+      }
+      if (
+        own &&
+        requested &&
+        search.elements.length === 0 &&
+        (!state || stateOf?.(requested) === state)
+      ) {
+        return incomplete ? '' : noValues;
       }
       const nearMiss = await findNearMiss(
         searched,
@@ -492,15 +514,27 @@ export const findStations = tool(NAME, {
     };
     const nextOffset = offset + rows.length;
     const hasMore = rows.length > 0 && nextOffset < hits.length;
+    const distance = requested && page[0]?.distanceKm;
+    const noMatch = hits.length === 0 ? await explainNoMatch() : undefined;
     addNotice(ctx, [
+      ...refreshNotices(deadline),
       ...(place?.notices ?? []),
+      details && input.limit === undefined
+        ? `With inventory or history and multiple matches, the page size defaults to ${MOST_WITH_DETAILS} stations.`
+        : undefined,
       limit.notice?.(rows.length),
-      hits.length === 0 ? `No station matches. ${await explainNoMatch()}`.trimEnd() : undefined,
+      noMatch !== undefined
+        ? `${incomplete ? 'No matching coverage could be confirmed.' : 'No station matches.'} ${noMatch}`.trimEnd()
+        : undefined,
+      distance !== undefined && distance > input.radius_km
+        ? `The station is ${roundKm(distance)} km away. Its unrounded distance exceeds radius_km ${input.radius_km}. The point gives distance only because station_id takes precedence.`
+        : undefined,
       hits.length > 0 && rows.length === 0
         ? `offset ${offset} is past the end: ${hits.length} stations match.`
         : undefined,
-      requested && hits[0]?.coverage.length === 0
-        ? `DWD lists no values of this server's elements for the interval ${interval} at this station.`
+      requested && !incomplete && hits[0]?.coverage.length === 0 ? noValues : undefined,
+      unavailable.length > 0
+        ? `Hourly coverage is incomplete because DWD's archives could not be checked for ${listInWords(unavailable)}.`
         : undefined,
       stateOf ? undefined : STATE_UNREAD,
       forecasts
@@ -509,10 +543,10 @@ export const findStations = tool(NAME, {
       forecasts && !reports
         ? "has_current_report is missing, because DWD's list of reporting stations could not be read."
         : undefined,
-      include.includes('inventory') && ids.length > 0 && !inventories
+      include.has('inventory') && ids.length > 0 && !inventories
         ? 'inventory is missing, because DWD could not be read.'
         : undefined,
-      include.includes('history') && ids.length > 0 && !descriptions
+      include.has('history') && ids.length > 0 && !descriptions
         ? 'site_description is missing, because DWD could not be read.'
         : undefined,
     ]);

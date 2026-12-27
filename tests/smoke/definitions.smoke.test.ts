@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { z } from '@cyanheads/mcp-ts-core';
 import type { AnyToolDefinition } from '@cyanheads/mcp-ts-core/tools';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { publishedInput, publishedOutput, undescribedFields } from '../helpers/published-schema.js';
 
 /** § MCP Surface of the design. */
@@ -86,16 +86,11 @@ const toolsNamedIn = (text: string): string[] => [
   ...new Set([...text.matchAll(/\bdwd_[a-z]+(?:_[a-z]+)*\b/g)].map(([name]) => name)),
 ];
 
-let standard: Surface;
-let withDrop: Surface;
-let withoutSql: Surface;
-beforeAll(async () => {
-  standard = await loadSurface();
-  withDrop = await loadSurface({ DWD_DATAFRAME_DROP_ENABLED: 'true' });
-  withoutSql = await loadSurface({
-    CANVAS_PROVIDER_TYPE: 'none',
-    DWD_DATAFRAME_DROP_ENABLED: 'true',
-  });
+const standard = await loadSurface();
+const withDrop = await loadSurface({ DWD_DATAFRAME_DROP_ENABLED: 'true' });
+const withoutSql = await loadSurface({
+  CANVAS_PROVIDER_TYPE: 'none',
+  DWD_DATAFRAME_DROP_ENABLED: 'true',
 });
 afterAll(() => {
   vi.resetModules();

@@ -4,11 +4,17 @@
  * @module services/reference/source-entries
  */
 
+import { readFileSync } from 'node:fs';
+import { z } from '@cyanheads/mcp-ts-core';
 import {
   listSourceStatus,
   type SourceFailureReason,
   type SourceStatus,
 } from '@/services/dwd/source-status.js';
+
+const listsExtractedOn = z.iso
+  .date()
+  .parse(readFileSync(new URL('../../../data/extracted-on.txt', import.meta.url), 'utf8').trim());
 
 const FAILURES: Record<SourceFailureReason, string> = {
   upstream_changed: 'its answer did not have the expected layout',
@@ -70,9 +76,13 @@ export function listSourceEntries(now: Date) {
     return {
       code: source,
       name: title,
-      description: text,
+      description:
+        source === 'places'
+          ? `Packaged place lists extracted on ${listsExtractedOn}. ${text}`
+          : text,
       details: {
         state,
+        ...(source === 'places' && { lists_extracted_on: listsExtractedOn }),
         host,
         ...(lastReadAt && { last_read: toUtc(lastReadAt) }),
         ...(lastFailure && {

@@ -7,10 +7,11 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { csvAnswer, htmlPage, redirectTo } from '../helpers/dwd-answers.js';
 import { delayed, never, useFakeDwd } from '../helpers/fake-dwd.js';
 import { askedPoints, BACKUP_MAPS, cellsAnswer, MAPS } from '../helpers/fake-map.js';
+import { keepPlaceIndex } from '../helpers/keep-place-index.js';
 import {
   BERLIN_SECTIONS,
   BULLETIN_FILES,
@@ -45,16 +46,7 @@ type GetOutlook = typeof import('@/mcp-server/tools/definitions/get-outlook.tool
 type Input = Parameters<typeof runToolContract<GetOutlook>>[1];
 type Row = Record<string, any>;
 
-beforeAll(async () => {
-  const [index, regions] = await Promise.all([
-    import('@/services/places/place-index.js'),
-    import('@/services/places/regions.js'),
-  ]);
-  await index.getPlaceIndex();
-  // The real modules, kept for every start of the tool: reading the lists of places takes longer than a test.
-  vi.doMock('@/services/places/place-index.js', () => ({ ...index }));
-  vi.doMock('@/services/places/regions.js', () => ({ ...regions }));
-});
+await keepPlaceIndex();
 
 /** The tool of a process that has just started and has read nothing from DWD yet. */
 let tool: GetOutlook;
@@ -420,7 +412,7 @@ describe('sections', () => {
     });
     expect(sourceIds({ outlooks })).toEqual(['HEADER']);
     expect(notice).toBe(
-      "DWD's text has no road section today; available: headline, pattern, hazards, forecast. DWD's text has no details section today; available: headline, pattern, hazards, forecast.",
+      "DWD's text has no road section today; available: headline, pattern, hazards, forecast. State outlooks normally have no details section. The usual sections are headline, pattern, hazards, forecast and road.",
     );
   });
 
@@ -449,14 +441,14 @@ describe('sections', () => {
     expect(notice).toBe("DWD's text has no headline section today.");
   });
 
-  it('can be 6 and no more', async () => {
+  it('accepts repeated sections beyond the number of choices', async () => {
     serveState('Berlin');
     await ask({ place: 'Berlin', sections: Array.from({ length: 6 }, () => 'headline' as const) });
-    const { code } = await errorOf({
+    const result = await ask({
       place: 'Berlin',
       sections: Array.from({ length: 7 }, () => 'headline' as const),
     });
-    expect(code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(sourceIds(result)).toEqual(['HEADER']);
   });
 
   it('are the kinds of the list and no other', async () => {
@@ -511,7 +503,21 @@ describe('the overview for Germany', () => {
       sections: ['hazards', 'headline'],
     });
     expect(outlooks[0].sections).toHaveLength(1);
-    expect(notice).toBe("DWD's text has no hazards section today; available: headline, details.");
+    expect(notice).toBe(
+      'National outlooks support only headline and details. Unsupported sections: hazards.',
+    );
+  });
+
+  it('groups impossible requests without promising them on a later day', async () => {
+    serveMediumRange();
+    const { notice, outlooks } = await ask({
+      scope: 'germany_medium_range',
+      sections: ['road', 'pattern', 'road', 'hazards', 'forecast', 'details'],
+    });
+    expect(outlooks[0].sections.map(({ id }: Row) => id)).toEqual(['details']);
+    expect(notice).toBe(
+      'National outlooks support only headline and details. Unsupported sections: road, pattern, hazards, forecast.',
+    );
   });
 
   it('is the headline for an empty list, and in German whatever the language', async () => {
@@ -964,7 +970,7 @@ describe('when DWD', () => {
 });
 
 describe('the published input', () => {
-  it('has the defaults, values and limit of the design', () => {
+  it('lists the defaults and section names without a raw section count limit', () => {
     const { properties, required } = publishedInput(tool.input);
     expect(required ?? []).toEqual([]);
     expect(Object.keys(properties).toSorted()).toEqual([
@@ -989,8 +995,8 @@ describe('the published input', () => {
     expect(properties.language).toMatchObject({ default: 'en', enum: ['en', 'de'] });
     expect(properties.sections).toMatchObject({
       items: { enum: [...ALL_SECTIONS] },
-      maxItems: 6,
       type: 'array',
     });
+    expect(properties.sections).not.toHaveProperty('maxItems');
   });
 });

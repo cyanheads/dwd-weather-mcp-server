@@ -5,7 +5,7 @@
  * @module services/climate/national-ranking
  */
 
-import type { Deadline } from '@/services/dwd/deadline.js';
+import { type Deadline, noteFallback } from '@/services/dwd/deadline.js';
 import { ifReadable } from '@/services/dwd/if-readable.js';
 import type { SharedValue } from '@/services/dwd/shared-load.js';
 import type { GermanState } from '@/services/places/regions.js';
@@ -136,6 +136,7 @@ export function spanOfAll(spans: Iterable<RecordSpan>): RecordSpan | undefined {
 }
 
 const RANGE_COUNT = 400;
+const MAX_RANGE_COUNT = 5000;
 /** The most times a range is asked again without the stations already found. */
 const MOST_FURTHER_QUERIES = 8;
 
@@ -192,8 +193,11 @@ async function rankRange(
   deadline: Deadline,
 ): Promise<NationalRanking> {
   const { element, limit, offset, order, repeatStations, state } = request;
+  const count = repeatStations
+    ? Math.min(MAX_RANGE_COUNT, (Math.floor((offset + limit) / RANGE_COUNT) + 1) * RANGE_COUNT)
+    : RANGE_COUNT;
   const query: RankingPart = {
-    count: RANGE_COUNT,
+    count,
     element,
     from,
     layer: 'day',
@@ -201,12 +205,33 @@ async function rankRange(
     to,
     ...(state && { state: state.code }),
   };
+  if (repeatStations) {
+    // A wider query replaces the first answer entirely, including its cache history.
+    const first: Deadline = { ...deadline, fallbacks: new Map() };
+    let part = await getPeriodPart(query, first);
+    let list = toList(part.value.rows, request, part.value.end);
+    let canExtend = count < MAX_RANGE_COUNT && list.end !== undefined;
+    // A partial tie can change order when read again. Resolve it before serving even the first page.
+    if (canExtend && (list.end?.tiesMissing || list.ranked.length < offset + limit)) {
+      part = await getPeriodPart({ ...query, count: MAX_RANGE_COUNT }, deadline);
+      list = toList(part.value.rows, request, part.value.end);
+      canExtend = false;
+    } else {
+      for (const [source, readAt] of first.fallbacks) noteFallback(deadline, source, readAt);
+    }
+    const unplaced = state && (await ifReadable(findUnplacedStations(query, deadline)));
+    return {
+      ...toPage(list, request, canExtend),
+      ...(unplaced && { unplaced }),
+      computedAt: part.loadedAt,
+    };
+  }
   let part = await getPeriodPart(query, deadline);
   let computedAt = part.loadedAt;
   const rows = [...part.value.rows];
   let { end } = part.value;
   let list = toList(rows, request, end);
-  let queriesLeft = repeatStations ? 0 : MOST_FURTHER_QUERIES;
+  let queriesLeft = MOST_FURTHER_QUERIES;
   let hasFailed = false;
 
   while (list.end && queriesLeft > 0 && list.ranked.length <= offset + limit) {
@@ -421,18 +446,22 @@ function bestOfEach<Row extends StationValue>(sorted: readonly Row[]): Map<strin
 function toPage(
   { doubtful, end, ranked }: RankedList,
   { limit, offset, order }: RankingRequest,
+  canExtend = false,
 ): Pick<NationalRanking, 'doubtful' | 'end' | 'hasMore' | 'page' | 'total'> {
   const isAbove = ranksAbove[order];
-  const hasMore = offset + limit < ranked.length;
+  const hasMore = canExtend || offset + limit < ranked.length;
+  // A doubtful value belongs here when every preceding row beats it and it at least ties the last row.
+  const before = ranked[offset - 1];
+  const last = ranked[offset + limit - 1];
   return {
-    doubtful: doubtful.filter(({ value }) => {
-      const place = ranked.filter((row) => isAbove(row.value, value)).length;
-      // Those that would come after every ranked value are on the last page, full or not.
-      return place >= offset && (place < offset + limit || !hasMore);
-    }),
+    doubtful: doubtful.filter(
+      ({ value }) =>
+        (offset === 0 || (before && isAbove(before.value, value))) &&
+        (!hasMore || (last && !isAbove(last.value, value))),
+    ),
     ...(end && { end }),
     hasMore,
     page: ranked.slice(offset, offset + limit),
-    ...(!end?.tiesMissing && { total: ranked.length }),
+    ...(!canExtend && !end?.tiesMissing && { total: ranked.length }),
   };
 }

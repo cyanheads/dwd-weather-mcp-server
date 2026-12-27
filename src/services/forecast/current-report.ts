@@ -41,6 +41,8 @@ export interface MeasuredWeather {
 }
 
 interface StationReport {
+  /** Travel with the candidate until the nearest usable report is known. */
+  readonly fallbackReadAt?: Date;
   readonly measured: MeasuredWeather;
   readonly observedAt: Date;
 }
@@ -173,8 +175,8 @@ async function getReport(
   deadline: Deadline,
 ): Promise<StationReport | 'unreadable' | undefined> {
   try {
-    const { value } = await reports.get(id, deadline);
-    return value;
+    const { loadedAt, refreshFailed, value } = await reports.get(id, deadline);
+    return value && refreshFailed ? { ...value, fallbackReadAt: loadedAt } : value;
   } catch (error) {
     if (hasReason(error, 'upstream_changed')) return 'unreadable';
     throw error;

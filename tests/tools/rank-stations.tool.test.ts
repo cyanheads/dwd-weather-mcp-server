@@ -580,6 +580,50 @@ describe('the notice of a ranking', () => {
   });
 
   describe('when stations may repeat', () => {
+    it('reports a failed refresh only when its cached rows supply the ranking', async () => {
+      const date = '2025-07-25';
+      const rows = Array.from({ length: 460 }, (_, i) =>
+        row(i + 1, 500 - i, date, { flag: i < 30 ? 7 : 3 }),
+      );
+      const answer = measurementAnswer({ P1D_RR: rows }, LISTS);
+      const counts: string[] = [];
+      dwd.answer(
+        CLIMATE,
+        ...times(20, (request) => {
+          const count = new URL(request.url).searchParams.get('count');
+          if (count) counts.push(count);
+          if (count === '400' && counts.length > 1) return htmlPage(500);
+          return answer(request);
+        }),
+      );
+      const ask = (offset: number) =>
+        rank({
+          element: 'precipitation',
+          start: date,
+          end: date,
+          repeat_stations: true,
+          limit: 100,
+          offset,
+        });
+      await ask(0);
+      vi.setSystemTime(new Date('2026-12-24T10:20:00Z'));
+      const fresh = await ask(290);
+      expect(counts).toEqual(['400', '400', '5000']);
+      expect(fresh.structuredContent).toMatchObject({
+        computed_at: '2026-12-24T11:20:00+01:00',
+        ranking: expect.objectContaining({ length: 100 }),
+      });
+      expect(fresh.structuredContent).not.toMatchObject({
+        notice: expect.stringContaining('refresh failed'),
+      });
+      expect(fresh.text).not.toContain('refresh failed');
+      const stale = await ask(0);
+      expect(stale.structuredContent).toMatchObject({
+        notice: expect.stringContaining('09:00:00Z'),
+      });
+      expect(stale.text).toContain('09:00:00Z');
+    });
+
     const input = {
       element: 'precipitation',
       end: '2019-07-26',
@@ -588,6 +632,65 @@ describe('the notice of a ranking', () => {
     } as const;
     const days = (code: number, count: number, best: number) =>
       daysOf(code, '2019-07-22', count, best);
+
+    it('continues past an exactly full page without reporting the cutoff as the end', async () => {
+      const rows = Array.from({ length: 468 }, (_, i) =>
+        row(i + 1, i < 100 ? 2 : i === 100 ? 1 : 0, '2019-07-25', { flag: i === 100 ? 7 : 3 }),
+      );
+      serve({ P1D_RR: rows });
+      const first = await rank({ ...input, limit: 100 });
+      expect(first.structuredContent).toMatchObject({
+        truncated: true,
+        next_offset: 100,
+        doubtful_count: 0,
+        shown: 100,
+        cap: 100,
+      });
+      expect(first.structuredContent).not.toHaveProperty('totalCount');
+      expect(first.structuredContent).not.toHaveProperty('notice');
+      expect(first.text).toContain('Next offset');
+      expect(first.text).not.toContain('ends there');
+      const second = await read({ ...input, offset: 100, limit: 100 });
+      expect(second).toMatchObject({ totalCount: 467, next_offset: 200, doubtful_count: 1 });
+      expect(second.ranking[0]?.rank).toBe(101);
+      const last = await read({ ...input, offset: 400, limit: 100 });
+      expect(last.ranking).toHaveLength(67);
+      expect(last).toMatchObject({ totalCount: 467 });
+      expect(last).not.toHaveProperty('next_offset');
+      expect(last).not.toHaveProperty('complete_down_to');
+      expect(await read({ ...input, offset: 467 })).toMatchObject({ ranking: [], totalCount: 467 });
+    });
+
+    it.each([false, true])('stops at the 5000-row cap, all tied: %s', async (tied) => {
+      serve({ P1D_RR: Array.from({ length: 5100 }, (_, i) => row(i + 1, tied ? 0 : 5100 - i)) });
+      const last = await rank({ ...input, limit: 100, offset: 4900 });
+      const notice = tied ? 'may lack other stations' : 'and ends there';
+      expect(last.structuredContent).toMatchObject({
+        complete_down_to: tied ? 0 : 102,
+        notice: expect.stringContaining(notice),
+      });
+      expect(last.text).toContain(notice);
+      expect(last.structuredContent).toMatchObject({
+        ranking: expect.objectContaining({ length: tied ? 100 : 99 }),
+      });
+      expect(last.structuredContent).not.toHaveProperty('next_offset');
+      if (tied) expect(last.structuredContent).not.toHaveProperty('totalCount');
+      else expect(last.structuredContent).toMatchObject({ totalCount: 4999 });
+      const past = await read({ ...input, offset: 5000 });
+      expect(past.ranking).toEqual([]);
+      expect(past).not.toHaveProperty('next_offset');
+    });
+
+    it('reports a capped tie even when all readings are doubtful', async () => {
+      serve({
+        P1D_RR: Array.from({ length: 5001 }, (_, i) => row(i + 1, 0, '2019-07-25', { flag: 5 })),
+      });
+      const result = await read(input);
+      expect(result).toMatchObject({ complete_down_to: 0, ranking: [], doubtful_count: 5000 });
+      expect(result.doubtful).toHaveLength(20);
+      expect(result.notice).toContain('may lack other stations');
+      expect(result.notice).not.toContain('No station has a value');
+    });
 
     it('says that one station holds more than half of the page', async () => {
       serve({ P1D_RR: [...days(205, 3, 90), ...days(1346, 1, 50), ...days(1443, 1, 40)] });
@@ -898,6 +1001,16 @@ describe('a call that cannot be answered', () => {
     expect(dwd.sent).toEqual([]);
   });
 
+  it.each([
+    ['dew_point', 'dwd_compare_stations'],
+    ['wind_force', 'YYYY-MM'],
+  ] as const)('offers a usable alternative to an all-time ranking of %s', async (element, hint) => {
+    const error = await errorOf({ all_time: true, element });
+    expect(error.data.reason).toBe('all_time_not_available');
+    expect(error.data.recovery.hint).toContain(hint);
+    expect(error.data.recovery.hint).not.toContain('start and end');
+  });
+
   it.each(['Tirol', 'Freiburg', 'Bayernn', '?'])('names no German state: %s', async (state) => {
     const error = await errorOf({ date: '2019-07-25', element: 'temperature_max', state });
     expect(error).toMatchObject(
@@ -912,19 +1025,39 @@ describe('a call that cannot be answered', () => {
   });
 
   it.each([
-    { date: '2019-07', element: 'wind_gust_max' },
-    { date: '2019', element: 'snow_depth' },
-    { element: 'wind_direction', end: '2019-07-25', start: '2019-07-24' },
-    { element: 'dew_point' },
-  ] as const)('asks for values that the element does not have: %o', async (input) => {
-    expect(await errorOf(input)).toMatchObject(
-      declared(
-        'element_not_in_interval',
-        JsonRpcErrorCode.ValidationError,
-        'Choose an interval or period that DWD has for this element. dwd_get_observations serves all of them, and dwd_list_reference with topic elements lists them.',
-      ),
-    );
-  });
+    [{ date: '2019-07', element: 'wind_gust_max' }, ['day'], 'YYYY-MM-DD'],
+    [{ date: '2019', element: 'snow_depth' }, ['day'], 'YYYY-MM-DD'],
+    [{ date: '2026-10', element: 'wind_speed' }, ['day'], 'YYYY-MM-DD'],
+    [{ element: 'wind_force' }, ['month', 'year'], 'YYYY-MM'],
+    [
+      { element: 'wind_direction', end: '2019-07-25', start: '2019-07-24' },
+      [],
+      'dwd_compare_stations',
+    ],
+    [{ element: 'dew_point' }, [], 'dwd_compare_stations'],
+  ] as const)(
+    'asks for values that the element does not have: %o',
+    async (input, available, hint) => {
+      const error = await errorOf(input);
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.ValidationError,
+        data: {
+          available,
+          reason: 'element_not_in_interval',
+          recovery: { hint: expect.stringContaining(hint) },
+        },
+      });
+      expect(error.message).not.toMatch(/10min|hour/);
+      if (!available.length)
+        expect(error).toMatchObject({
+          data: {
+            recovery: {
+              hint: expect.stringContaining('interval "hour" with dwd_get_observations'),
+            },
+          },
+        });
+    },
+  );
 
   it.each([
     { date: '2019-02-29' },

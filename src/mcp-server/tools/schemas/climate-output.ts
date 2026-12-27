@@ -103,15 +103,29 @@ export const doubtfulCountOutput = z
   .number()
   .describe('Number of doubtful values that would rank on this page. At most 20 are listed.');
 
-/** A quality flag and level with their texts. */
+/** Codes on one value. The page explains them in quality_legend. */
 export const qualityOutput = z
   .object({
     flag: z.number().optional().describe('DWD quality flag. Absent when DWD gave none.'),
-    flag_text: z.string().optional().describe('Meaning of the flag.'),
     level: z.number().optional().describe('DWD control level. Absent when DWD gave none.'),
-    level_text: z.string().optional().describe('Meaning of the level.'),
   })
   .describe('How DWD rates the value.');
+
+const qualityCode = z
+  .object({
+    code: z.number().describe('Code shown on a value.'),
+    text: z.string().describe('Meaning of the code, or “not explained by DWD”.'),
+  })
+  .describe('One DWD code and its meaning.');
+
+/** Flags and levels can use the same number with different meanings. */
+export const qualityLegendOutput = z
+  .object({
+    flags: z.array(qualityCode).describe('Quality flags on this page, empty if none.'),
+    levels: z.array(qualityCode).describe('Control levels on this page, empty if none.'),
+  })
+  .optional()
+  .describe('Meanings of the codes in quality. Absent when no codes are shown on this page.');
 
 /** Where the station stood, for a request that spans more than one location. */
 export const relocationsOutput = z

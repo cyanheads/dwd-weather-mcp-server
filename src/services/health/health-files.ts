@@ -169,6 +169,7 @@ function healthFile<T extends Issue>(
     },
     maxEntries: 1,
     refresh: 'wait',
+    reportRefreshFailure: true,
     source,
   });
   return async (deadline) => (await copies.get('', deadline)).value.file;

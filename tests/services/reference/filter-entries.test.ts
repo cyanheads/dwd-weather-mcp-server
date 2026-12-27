@@ -5,7 +5,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { matchesFilter, type Searchable } from '@/services/reference/filter-entries.js';
+import {
+  matchesFilter,
+  referenceWords,
+  type Searchable,
+} from '@/services/reference/filter-entries.js';
 
 const HIGHEST: Searchable = {
   names: ['temperature_max', 'Highest temperature', 'Höchsttemperatur', 'TXK'],
@@ -146,9 +150,13 @@ describe('a word', () => {
 });
 
 describe('a filter without a letter or digit', () => {
+  it('preserves codes, units and umlauts across dash variants', () => {
+    expect(referenceWords('01 °C Höchst–Temperatur')).toEqual(['01', 'C', 'Höchst', 'Temperatur']);
+  });
   it.each(['', ' ', '-', '???', '„“', '_', '\u00AD', '\u200B', '\u{1F327}'])(
     'keeps no row: %j',
     (filter) => {
+      expect(referenceWords(filter)).toEqual([]);
       expect(matchesFilter(HIGHEST, filter)).toBe(false);
       // Nor one whose own name has none, which would be equal to it once both are cut down to nothing.
       expect(matchesFilter({ names: ['-', ''], texts: ['-'] }, filter)).toBe(false);

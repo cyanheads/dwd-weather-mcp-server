@@ -1,6 +1,6 @@
 # Lists of places
 
-Written by `bun run scripts/update-places.ts` on 23 December 2026. Don't edit the files by hand.
+`bun run scripts/update-places.ts` writes the three lists and their [UTC extraction date](extracted-on.txt). Don't edit the files by hand.
 
 | File | Content | Layer on `maps.dwd.de` |
 |:-----|:--------|:-----------------------|

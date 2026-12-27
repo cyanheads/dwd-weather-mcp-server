@@ -5,6 +5,8 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { referenceWords } from '@/services/reference/filter-entries.js';
 import { getReferenceList, REFERENCE_TOPICS } from '@/services/reference/reference-topics.js';
 import { toUtc } from '@/services/reference/source-entries.js';
 import { fact, inline, joinBlocks } from '../render/markdown.js';
@@ -68,7 +70,19 @@ export const listReference = tool('dwd_list_reference', {
   },
   enrichmentTrailer: noticeTrailer,
 
+  errors: [
+    {
+      reason: 'filter_without_words',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The nonblank filter has no searchable words.',
+      recovery: 'Send a code or name in filter, such as Bayern for regions, or omit filter.',
+    },
+  ],
+
   handler({ filter, topic }, ctx) {
+    if (filter !== undefined && referenceWords(filter).length === 0) {
+      throw ctx.fail('filter_without_words', 'filter needs at least one letter or digit.');
+    }
     const now = new Date();
     const list = getReferenceList(topic, { filter, now });
     if (list.entries.length === 0) {

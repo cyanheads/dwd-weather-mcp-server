@@ -12,6 +12,7 @@ import { notFound, nowFile } from '../helpers/climate-files.js';
 import { htmlPage } from '../helpers/dwd-answers.js';
 import { type Answer, delayed, never, useFakeDwd } from '../helpers/fake-dwd.js';
 import { cellsAnswer, MAPS } from '../helpers/fake-map.js';
+import { keepPlaceIndex } from '../helpers/keep-place-index.js';
 import {
   type MeasuredRow,
   type Measurements,
@@ -50,6 +51,7 @@ import { pass, track, useFakeClock } from '../helpers/tracked-call.js';
 /** 10:00 in Germany. */
 useFakeClock('2026-12-24T09:00:00Z');
 const dwd = useFakeDwd();
+await keepPlaceIndex();
 
 type GetStationClimate =
   typeof import('@/mcp-server/tools/definitions/get-station-climate.tool.js')['getStationClimate'];
@@ -321,6 +323,16 @@ describe('was 27 June 2026 a heat record for Freiburg?', () => {
     expect(measured.map(({ url }) => url.searchParams.get('CQL_FILTER'))).toEqual([
       "SDO_CODE='1443'",
     ]);
+  });
+
+  it('discloses overlapping locations in the station history', async () => {
+    serve({
+      sites: [...STATIONS, ['1443', 'Freiburg', '1991-09-01', '1992-06-30', '7.85', '48', '269']],
+    });
+    const { data, trailer } = await get(FREIBURG);
+    expect(data.relocations).toHaveLength(9);
+    expect(data.notice).toContain('overlap');
+    expect(trailer).toContain('overlap');
   });
 
   it('shows where the station has stood since the record began', async () => {

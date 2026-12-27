@@ -17,7 +17,8 @@ const SPELLINGS: readonly ((word: string) => string)[] = [
 /** `10 min`, `10-minute` and `10 Minuten` are the interval `10min`, which is one word. */
 const MINUTES = /(\p{N})[ -]?min(?:ute[ns]?)?(?!\p{L})/giu;
 
-function toWords(text: string): string[] {
+/** The searchable words of a filter or entry after normalizing units and typography. */
+export function referenceWords(text: string): string[] {
   return (
     text
       .normalize('NFKC')
@@ -50,13 +51,13 @@ export interface Searchable {
  * separated. A filter without a letter or digit matches nothing.
  */
 export function matchesFilter({ names, texts }: Searchable, filter: string): boolean {
-  const words = toWords(filter);
+  const words = referenceWords(filter);
   if (words.length === 0) return false;
 
   const joined = spellingKey(filter);
   if (names.some((name) => spellingKey(name) === joined)) return true;
 
-  const rowWords = [...names, ...texts].flatMap(toWords);
+  const rowWords = [...names, ...texts].flatMap(referenceWords);
   const spelled = SPELLINGS.map((spell) => ({
     rowWords: [...new Set(rowWords)].map(spell),
     words: words.map(spell),

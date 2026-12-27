@@ -119,6 +119,10 @@ function listElements(): Row[] {
             CLIMATE_INTERVALS.map((interval) => [interval, layers[interval]?.meaning]),
           ),
           regional_average: regional.get(name),
+          hourly_archive:
+            layers.hour && !layers.hour.property
+              ? 'Hourly values are in per-station archive files. Use dwd_get_observations. dwd_compare_stations cannot compare these hours.'
+              : undefined,
         }),
       },
       spellings,

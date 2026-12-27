@@ -184,8 +184,8 @@ export const limitTooLarge = (
     requested,
   });
 
-export const elementNotInInterval = (message: string, data?: ErrorData): McpError =>
-  build('element_not_in_interval', message, data);
+export const elementNotInInterval = (message: string, data?: ErrorData, hint?: string): McpError =>
+  build('element_not_in_interval', message, data, undefined, hint);
 
 /** Lists the candidates in the message as well as in `data.candidates`. */
 export const placeAmbiguous = (place: string, candidates: readonly PlaceCandidate[]): McpError =>

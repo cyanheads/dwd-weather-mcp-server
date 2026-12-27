@@ -30,28 +30,36 @@ function wholeNumber(minimum: number) {
  * A count of 1 or more for `limit` or `days`. The schema accepts any size, and {@link applyLimit} applies the cap in
  * the handler. A `maximum` is published only while `DWD_CLAMP_LIMITS` is `false`.
  */
-export function limitInput({
+function countInput({
   cap,
   capText = String(cap),
-  defaultValue,
   description,
 }: {
   cap: number;
   /** What to say of the cap where it depends on another input. `cap` is then the largest one. */
   capText?: string;
-  defaultValue: number;
   /** What is counted, as a full sentence. A sentence on the cap is added. */
   description: string;
 }) {
   const { clampLimits } = getRegistrationFlags();
-  return wholeNumber(1)
-    .meta({ type: 'integer', ...(clampLimits ? {} : { maximum: cap }) })
-    .default(defaultValue)
-    .describe(
-      clampLimits
-        ? `${description} A value above ${capText} is served as that maximum, with a notice.`
-        : `${description} At most ${capText}.`,
-    );
+  return {
+    schema: wholeNumber(1).meta({ type: 'integer', ...(clampLimits ? {} : { maximum: cap }) }),
+    description: clampLimits
+      ? `${description} A value above ${capText} is served as that maximum, with a notice.`
+      : `${description} At most ${capText}.`,
+  };
+}
+
+/** Keep omission distinct when the default depends on the search result. */
+export function optionalLimitInput(options: Parameters<typeof countInput>[0]) {
+  const { schema, description } = countInput(options);
+  return schema.optional().describe(description);
+}
+
+/** For tools whose default does not depend on the search result. */
+export function limitInput(options: Parameters<typeof countInput>[0] & { defaultValue: number }) {
+  const { schema, description } = countInput(options);
+  return schema.default(options.defaultValue).describe(description);
 }
 
 /** How many to skip, 0 when left out. An offset past the end is valid and gives an empty page. */
@@ -71,6 +79,11 @@ export interface AppliedLimit {
   value: number;
 }
 
+/** Reject an impossible page before a search that can lower the cap further. */
+export function checkLimit(requested: number, cap: number, name: 'days' | 'limit' = 'limit'): void {
+  if (requested > cap && !getServerConfig().clampLimits) throw limitTooLarge(name, requested, cap);
+}
+
 /**
  * Lowers a requested count to the cap, with a log line and a count in `dwd.limit.clamped`.
  * @throws ValidationError `limit_too_large` when the value is above the cap and `DWD_CLAMP_LIMITS` is `false`
@@ -85,7 +98,7 @@ export function applyLimit(
   ctx: Pick<Context, 'log'>,
 ): AppliedLimit {
   if (requested <= cap) return { value: requested };
-  if (!getServerConfig().clampLimits) throw limitTooLarge(name, requested, cap);
+  checkLimit(requested, cap, name);
   ctx.log.info('Served a count at its cap', { cap, name, requested, tool });
   clamped.add(1, { tool });
   return {

@@ -13,9 +13,13 @@ import { enumText } from './text-input.js';
  */
 export const elementText = enumText(ELEMENT_NAMES, ELEMENT_SPELLINGS);
 
-/** One required element, also as the item of an array. */
-export const elementInput = z
-  .preprocess(elementText, z.enum(ELEMENT_NAMES))
-  .describe(
-    'Climate element. dwd_list_reference with topic elements lists units and the intervals each one exists in.',
-  );
+const description =
+  'Climate element. dwd_list_reference with topic elements lists units and the intervals each one exists in.';
+
+/** One required element. */
+export const elementInput = z.preprocess(elementText, z.enum(ELEMENT_NAMES)).describe(description);
+
+/** A blank slot in a list does not consume an element. */
+export const optionalElementInput = z
+  .preprocess(elementText, z.enum(ELEMENT_NAMES).optional())
+  .describe(description);

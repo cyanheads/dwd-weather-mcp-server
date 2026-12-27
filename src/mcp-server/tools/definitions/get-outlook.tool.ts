@@ -109,10 +109,9 @@ export const getOutlook = tool(NAME, {
             'headline: summary. pattern: weather situation. hazards: expected dangerous weather. forecast: the coming days. road: road weather. details: the long part of a national overview, 10 to 16 KB.',
           ),
       )
-      .max(6)
       .optional()
       .describe(
-        'Sections to return. Default: headline, pattern and hazards for a state, headline for Germany. A state can have all but details, Germany headline and details. Ignored for sea, coast and sea_warnings, which are returned whole.',
+        'Sections to return. Default: headline, pattern and hazards for a state, headline for Germany. Germany has headline and details. A state normally has headline, pattern, hazards, forecast and road. Other state sections appear under details. Ignored for sea, coast and sea_warnings, which are returned whole.',
       ),
     language: z
       .preprocess(enumText(OUTLOOK_LANGUAGES), z.enum(OUTLOOK_LANGUAGES).default('en'))
@@ -301,12 +300,22 @@ function noticesOn(
     const the = forRegion === '' ? 'This' : 'The';
     const available = kindsIn(outlook);
     const missing = [...new Set(chosen)].filter((id) => !available.includes(id));
+    const unsupported = missing.filter((id) =>
+      scope === 'state' ? id === 'details' : id !== 'headline' && id !== 'details',
+    );
     const ageHours = Math.floor((now - outlook.issuedAt.getTime()) / HOUR_MS);
     return [
-      ...missing.map(
-        (id) =>
-          `DWD's text${forRegion} has no ${id} section today${available.length > 0 ? `; available: ${available.join(', ')}` : ''}.`,
-      ),
+      ...missing
+        .filter((id) => !unsupported.includes(id))
+        .map(
+          (id) =>
+            `DWD's text${forRegion} has no ${id} section today${available.length > 0 ? `; available: ${available.join(', ')}` : ''}.`,
+        ),
+      unsupported.length === 0
+        ? undefined
+        : scope === 'state'
+          ? `State outlooks${forRegion} normally have no details section. The usual sections are headline, pattern, hazards, forecast and road.`
+          : `National outlooks support only headline and details. Unsupported sections: ${unsupported.join(', ')}.`,
       ageHours >= notableAgeHours(scope)
         ? `${the} text${forRegion} was issued ${ageHours} hours ago.`
         : undefined,

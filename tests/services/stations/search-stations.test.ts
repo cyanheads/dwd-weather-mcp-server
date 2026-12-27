@@ -148,6 +148,17 @@ describe('words of a name', () => {
 });
 
 describe('the filters on a record', () => {
+  it('requires coverage when any coverage filter is set even for direct lookup', () => {
+    const stations = [station('1', 'Freiburg')];
+    expect(search(stations, ANY)).toHaveLength(1);
+    for (const filter of [
+      { activeOnly: true },
+      { dataAfter: '2025-01-01' },
+      { dataBefore: '1900-01-01' },
+    ]) {
+      expect(search(stations, { ...ANY, ...filter })).toEqual([]);
+    }
+  });
   const STATIONS = [station('cdc:1', 'A'), station('cdc:2', 'B'), station('cdc:3', 'C')];
   const TEMPERATURE = spans('temperature', {
     'cdc:1': ['1950-01-01', '2026-12-14'],

@@ -12,7 +12,7 @@ import {
   ELEMENT_NAMES,
   type ElementName,
   getClimateElement,
-  getClimateLayer,
+  getWfsClimateLayer,
   meanOfExtremesNotice,
 } from '@/services/climate/elements.js';
 import { compareWithNormal, getNormals } from '@/services/climate/normals.js';
@@ -61,7 +61,7 @@ import {
   describeChoice,
 } from '@/services/stations/climate-station-choice.js';
 import { isReporting, type RecordSpan } from '@/services/stations/inventory.js';
-import { findRelocations } from '@/services/stations/relocations.js';
+import { findRelocations, overlapNotice } from '@/services/stations/relocations.js';
 import { monthName } from '@/services/time/calendar-date.js';
 import { parseDateInput } from '@/services/time/date-input.js';
 import {
@@ -71,7 +71,7 @@ import {
   renderStation,
 } from '../render/climate-blocks.js';
 import { fact, factList, inline, joinBlocks, renderTable } from '../render/markdown.js';
-import { addNotice, listInWords, noticeTrailer } from '../render/notice.js';
+import { addNotice, listInWords, noticeTrailer, refreshNotices } from '../render/notice.js';
 import { renderAttribution, renderNextOffset, renderResolved } from '../render/result-blocks.js';
 import { attributionOutput, dataAttribution } from '../schemas/attribution.js';
 import {
@@ -392,7 +392,7 @@ export const getStationClimate = tool(NAME, {
       code: JsonRpcErrorCode.ValidationError,
       when: 'DWD has no values of the element for the period.',
       recovery:
-        'Choose an interval or period that DWD has for this element. dwd_get_observations serves all of them, and dwd_list_reference with topic elements lists them.',
+        'Choose a listed period and match target to it. If none is listed, use dwd_get_observations.',
       thrownBy: 'service',
     },
     {
@@ -453,7 +453,10 @@ export const getStationClimate = tool(NAME, {
     const now = new Date();
     const { element, month, offset, order, period, reference_period, station_id, value } = input;
     const limit = applyLimit({ cap: MOST_ROWS, requested: input.limit, tool: NAME }, ctx);
-    const { meaning } = getClimateLayer(element, period);
+    const { meaning } = getWfsClimateLayer(element, period, {
+      intervals: RANKING_LAYERS,
+      field: 'period',
+    });
 
     const date =
       input.target === undefined
@@ -568,7 +571,10 @@ export const getStationClimate = tool(NAME, {
           )
         : undefined;
 
+    const relocations = findRelocations(station, datesOfSteps(life, period));
     addNotice(ctx, [
+      ...refreshNotices(deadline),
+      overlapNotice(relocations, station.name),
       ...(place?.notices ?? []),
       limit.notice?.(page.rows.length),
       offset > 0 && offset >= of
@@ -645,7 +651,7 @@ export const getStationClimate = tool(NAME, {
         .slice(0, MOST_DOUBTFUL)
         .map((row) => ({ ...toRow(row, period), quality_flag: row.flag })),
       doubtful_count: page.doubtful.length,
-      relocations: findRelocations(station, datesOfSteps(life, period)),
+      relocations,
       normals: normals ?? [],
       ...(anomaly && { anomaly }),
       ...(page.hasMore && { next_offset: offset + page.rows.length }),

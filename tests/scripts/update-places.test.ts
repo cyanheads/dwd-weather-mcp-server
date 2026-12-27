@@ -164,9 +164,20 @@ AGS,GEN,BEZ,KREIS,LON_DEZ,LAT_DEZ
 `);
     expect(Object.keys(written()).toSorted()).toEqual([
       'centres.csv',
+      'extracted-on.txt',
       'municipalities.csv',
       'warning-cells.csv',
     ]);
+  });
+
+  it('dates the extracted lists in UTC', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-30T23:50:00Z') });
+    try {
+      await run();
+      expect(written()['extracted-on.txt']).toBe('2026-12-30\n');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('finds the centre of gravity with a hole, drawn either way, and of two parts', async () => {

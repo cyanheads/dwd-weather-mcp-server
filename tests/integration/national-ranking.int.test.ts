@@ -92,7 +92,14 @@ function findFaults({ limit, request, rows, stateCode }: Case, pages: NationalRa
     return [...best.values()];
   };
   const sound = entries(all.filter((row) => !isFlagged(row)));
-  const placeOf = (value: number) => sound.filter((other) => isAbove(other.value, value)).length;
+  const places = new Map<number, number>();
+  const placeOf = (value: number) => {
+    const known = places.get(value);
+    if (known !== undefined) return known;
+    const place = sound.filter((other) => isAbove(other.value, value)).length;
+    places.set(value, place);
+    return place;
+  };
   const faults: string[] = [];
 
   const listed = pages.flatMap(({ page }) => page);
@@ -209,7 +216,12 @@ async function run(testCase: Case, random: () => number, seed: number) {
     `seed ${seed}: ${JSON.stringify({ ...request, limit, stateCode })}`,
   ).toEqual([]);
   const queries = await measurementQueries(dwd.sent.slice(before));
-  return { end: pages.at(-1)?.end, pages: pages.length, queries: queries.length };
+  return {
+    cut: pages.some(({ end }) => end !== undefined),
+    end: pages.at(-1)?.end,
+    pages: pages.length,
+    queries: queries.length,
+  };
 }
 
 describe('a ranking of a range', () => {
@@ -246,8 +258,8 @@ describe('a ranking of a range', () => {
         ),
       );
     }
-    // The tables are of use only if some lists are cut, and some take more than one query.
-    expect(seen.some(({ end }) => end !== undefined)).toBe(true);
+    // Each table has fewer than 5,000 rows, so a repeated-station list can be cut only on an earlier page.
+    expect(seen.some(({ cut }) => cut)).toBe(true);
     expect(seen.some(({ queries }) => queries > 1)).toBe(true);
     expect(seen.some(({ pages }) => pages > 1)).toBe(true);
   });
@@ -267,9 +279,9 @@ describe('a ranking of a range', () => {
     expect((await run(once, random, 7)).end).toBeUndefined();
     const repeated = { limit: 100, request: { ...request, repeatStations: true }, rows };
     expect(await run(repeated, random, 7)).toMatchObject({
-      end: { tiesMissing: true, value: 0 },
-      pages: 4,
-      queries: 1,
+      end: undefined,
+      pages: 48,
+      queries: 13,
     });
   });
 });

@@ -55,6 +55,29 @@ export async function findClimateStation(
   return paired;
 }
 
+/**
+ * Resolve in order because even a forecast point may name a station already in the list.
+ * Once full, leave the rest untouched, including ids that would require another DWD list.
+ */
+export async function findClimateStations(
+  ids: readonly string[],
+  maximum: number,
+  deadline: Deadline,
+) {
+  const stations = new Map<string, ClimateStation>();
+  const checked = new Set<string>();
+  for (const [index, id] of ids.entries()) {
+    if (checked.has(id)) continue;
+    checked.add(id);
+    const station = await findClimateStation(id, deadline);
+    stations.set(station.id, station);
+    if (stations.size === maximum) {
+      return { stations: [...stations.values()], unchecked: ids.slice(index + 1) };
+    }
+  }
+  return { stations: [...stations.values()], unchecked: [] };
+}
+
 export type ForecastPlace =
   | {
       /** False when DWD's list of pairs could not be read, so the station may have a point of its own. */

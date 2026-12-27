@@ -51,7 +51,8 @@ export function readWindow(
   const isLong = start?.precision === 'month' || start?.precision === 'year';
   const last = end ?? (isLong ? start : undefined);
   const to = last ? lastMoment(last, calendar) : from + DAY_MS - 1;
-  return { from: new Date(from), to: new Date(to) };
+  // All supported calendars have whole-hour offsets. Step in UTC across skipped and repeated local hours.
+  return { from: new Date(Math.ceil(from / HOUR_MS) * HOUR_MS), to: new Date(to) };
 }
 
 function firstMoment(value: DateValue, calendar: DayCalendar): number {
@@ -62,6 +63,29 @@ function firstMoment(value: DateValue, calendar: DayCalendar): number {
 function lastMoment(value: DateValue, calendar: DayCalendar): number {
   if (value.precision === 'instant') return value.instant.getTime();
   return calendar.dayStart(addDays(datesCovered(value).last, 1)).getTime();
+}
+
+/** Missing hour endings, including gaps inside the run. Walk the forecast, even for a request spanning years. */
+export function missingHours(
+  steps: readonly ForecastStep[],
+  { from, to }: HourWindow,
+  calendar: DayCalendar,
+): string | undefined {
+  let next = from.getTime();
+  const missing: string[] = [];
+  const through = (last: number) => {
+    if (last < next) return;
+    const first = calendar.toIso(new Date(next));
+    missing.push(last === next ? first : `${first} to ${calendar.toIso(new Date(last))}`);
+  };
+  for (const { at } of steps) {
+    if (at > to) break;
+    if (at < from) continue;
+    through(at.getTime() - HOUR_MS);
+    next = at.getTime() + HOUR_MS;
+  }
+  through(Math.floor(to.getTime() / HOUR_MS) * HOUR_MS);
+  return missing.length ? `No forecast for the hours ending at ${missing.join(', ')}.` : undefined;
 }
 
 /** The steps of a window as rows. Empty when the forecast has none there. */

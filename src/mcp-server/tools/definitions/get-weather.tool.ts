@@ -16,7 +16,7 @@ import {
 import { findCurrentReport } from '@/services/forecast/current-report.js';
 import { RAIN_CHANCE_WINDOW, summarizeDays } from '@/services/forecast/daily-summary.js';
 import { calendarAt } from '@/services/forecast/day-calendar.js';
-import { readWindow, selectHours } from '@/services/forecast/hourly-window.js';
+import { missingHours, readWindow, selectHours } from '@/services/forecast/hourly-window.js';
 import {
   type ChosenForecast,
   FARTHEST_KM,
@@ -36,7 +36,7 @@ import type { ClimateStation } from '@/services/stations/station-index.js';
 import { parseDateRange } from '@/services/time/date-input.js';
 import { getWarningSummary, type WarningSummary } from '@/services/warnings/warning-summary.js';
 import { fact, factList, inline, joinBlocks, renderTable } from '../render/markdown.js';
-import { addNotice, noticeTrailer } from '../render/notice.js';
+import { addNotice, noticeTrailer, refreshNotice } from '../render/notice.js';
 import { renderAttribution, renderResolved } from '../render/result-blocks.js';
 import { attributionOutput, dataAttribution } from '../schemas/attribution.js';
 import { elevation } from '../schemas/climate-output.js';
@@ -242,7 +242,9 @@ export const getWeather = tool(NAME, {
     }),
     detail: z
       .preprocess(enumText(DETAILS), z.enum(DETAILS).default('daily'))
-      .describe('hourly adds one row per hour, for the next 24 hours or from start to end.'),
+      .describe(
+        'hourly adds one row per available hour ending in the next 24 hours or from start to end. The notice lists missing hours.',
+      ),
     start: optionalText.describe(
       'First hour wanted, only with detail hourly: today, tomorrow, a date, or a date and time such as 2026-07-01T15:00. A date is a day at the forecast point, a time without an offset German time. Default: now.',
     ),
@@ -427,9 +429,11 @@ export const getWeather = tool(NAME, {
     const hourly = isHourly ? selectHours(steps, window, calendar) : [];
     if (isHourly && hourly.length === 0) {
       const reason =
-        window.from > window.to
+        !range.start && window.to < now
           ? `end ${input.end} is before now, where the hours begin when start is left out.`
-          : `No forecast hour falls between ${calendar.toIso(window.from)} and ${calendar.toIso(window.to)}.`;
+          : window.from > window.to
+            ? 'The requested window contains no hour ending. Include at least one whole clock hour such as 15:00.'
+            : `No forecast hour falls between ${calendar.toIso(window.from)} and ${calendar.toIso(window.to)}.`;
       throw ctx.fail(
         'window_outside_forecast',
         `${reason} The forecast runs from ${firstTime} to ${lastTime}.`,
@@ -441,7 +445,10 @@ export const getWeather = tool(NAME, {
     const metresAbove =
       lowestGroundM === undefined ? 0 : Math.round(point.elevationM - lowestGroundM);
     addNotice(ctx, [
+      refreshNotice('forecasts', forecast.fallbackReadAt),
+      refreshNotice('reports', 'missing' in current ? undefined : current.fallbackReadAt),
       limit.notice?.(daily.length),
+      isHourly ? missingHours(steps, window, calendar) : undefined,
       ...daily
         .filter((day) => day.hours_covered !== day.hours_in_day)
         .map((day) => `${day.date} covers ${day.hours_covered} of ${day.hours_in_day} hours.`),

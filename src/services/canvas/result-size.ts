@@ -1,40 +1,20 @@
 /**
- * @fileoverview Keeps the result of a caller's SQL to a size that a call can return. The engine adds up the least that
- * the rows can take as JSON while it makes them, and ends the query when that is too much, before any of them is read.
- * What gets through is then measured exactly.
+ * @fileoverview Checks SQL result types and reads one page in the caller's order.
  * @module services/canvas/result-size
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { type CanvasInstance, quoteIdentifier } from '@cyanheads/mcp-ts-core/canvas';
-import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { invalidSql, resultTooLarge } from './sql-errors.js';
 import { quoteText } from './sql-text.js';
-
-/** The most the rows may take as JSON. */
-const MAX_RESULT_BYTES = 1_000_000;
 
 /** The most characters that the types of all lists and records in a result may have, as the engine writes them. */
 const MAX_TYPE_LENGTH = 4000;
 
-/** What the engine's error says when it ended a query for its size. */
-const SIZE_ERROR = 'The result is too large to read.';
-
-const TEXTS: ReadonlySet<string> = new Set(['ENUM', 'JSON', 'VARCHAR']);
-const LISTS: ReadonlySet<string> = new Set(['ARRAY', 'LIST']);
-const RECORDS: ReadonlySet<string> = new Set(['STRUCT', 'TUPLE']);
-
-/** Types whose values are short, whatever they are. A type in none of these sets is refused. */
-const SHORT =
-  /^(?:NULL|BOOLEAN|U?(?:TINY|SMALL|BIG|HUGE)INT|U?INTEGER|FLOAT|DOUBLE|DECIMAL|DATE|TIME[\w ]*|INTERVAL|UUID)$/;
-
-/** Around a named value in JSON: two quotes, a colon and a comma. */
-const NAME_BYTES = 4;
-
+const SCALAR =
+  /^(?:NULL|BOOLEAN|U?(?:TINY|SMALL|BIG|HUGE)INT|U?INTEGER|FLOAT|DOUBLE|DECIMAL|DATE|TIME[\w ]*|INTERVAL|UUID|ENUM|JSON|VARCHAR|BLOB)$/;
 /** A type, as the engine's parser reads its name. */
 const typeSchema = z.object({
-  /** The name of a column or of a struct's field. */
-  alias: z.string(),
   /** What it is made of. The labels of an ENUM and the length of an array are in here as well. */
   get children(): z.ZodDefault<z.ZodArray<typeof typeSchema>> {
     return z.array(typeSchema).default([]);
@@ -71,8 +51,7 @@ export interface SqlResult {
 /**
  * Runs one SELECT and reads up to `limit` of its rows, in the order of the SQL by itself.
  *
- * @throws {McpError} `result_too_large`, `invalid_sql` for a column of a type that can't be measured, and the canvas's
- * own errors.
+ * @throws `invalid_sql` for unsupported types and `result_too_large` for overly wide nested types.
  */
 export async function readRows(
   canvas: CanvasInstance,
@@ -81,22 +60,13 @@ export async function readRows(
   signal: AbortSignal,
 ): Promise<SqlResult> {
   const columns = await readColumns(canvas, sql, signal);
-  const types = await parseTypes(canvas, columns, signal);
-  try {
-    const { rows, truncated = false } = await canvas.query(
-      withSizeCheck(sql, columns, types, limit),
-      { denySystemCatalogs: true, rowLimit: limit, signal },
-    );
-    if (Buffer.byteLength(JSON.stringify(rows)) > MAX_RESULT_BYTES) throw tooLarge();
-    return { columns, rows, truncated };
-  } catch (error) {
-    if (error instanceof McpError && error.message.endsWith(SIZE_ERROR)) throw tooLarge();
-    throw error;
-  }
-}
-
-function tooLarge(): McpError {
-  return resultTooLarge(`The result is larger than ${MAX_RESULT_BYTES / 1_000_000} MB.`);
+  await checkTypes(canvas, columns, signal);
+  const { rows, truncated = false } = await canvas.query(pageQuery(sql, columns, limit), {
+    denySystemCatalogs: true,
+    rowLimit: limit,
+    signal,
+  });
+  return { columns, rows, truncated };
 }
 
 /**
@@ -122,110 +92,63 @@ async function readColumns(
   });
 }
 
-/** The types of the columns. The engine reads the names of those that are made of others. */
-async function parseTypes(
+/** DuckDB's parser separates nested types from their field names and enum labels. */
+async function checkTypes(
   canvas: CanvasInstance,
   columns: readonly ResultColumn[],
   signal: AbortSignal,
-): Promise<Type[]> {
-  const isComposed = ({ type }: ResultColumn) => !/^[\w ]+$/.test(type);
-  const composed = columns.filter(isComposed);
-  const length = composed.reduce(
-    (sum, { type }) => sum + (type.startsWith('DECIMAL') ? 0 : type.length),
-    0,
-  );
+): Promise<void> {
+  const composed: string[] = [];
+  let length = 0;
+  for (const { type } of columns) {
+    if (/^[\w ]+$/.test(type)) {
+      checkType({ type_name: type, children: [] });
+      continue;
+    }
+    composed.push(type);
+    if (!type.startsWith('DECIMAL')) length += type.length;
+  }
+  if (!composed.length) return;
   if (length > MAX_TYPE_LENGTH) {
     throw resultTooLarge(
       'The lists and records in the result have more fields than can be returned. Take out the ones you need, as in x.name.',
     );
   }
-  const parsed: Type[] = [];
-  if (composed.length > 0) {
-    const select = `SELECT ${composed.map(({ type }) => `NULL::${type}`).join(', ')}`;
-    const { rows } = await canvas.query(
-      `SELECT json_serialize_sql(${quoteText(select)})::VARCHAR AS tree`,
-      { signal },
-    );
-    const { statements } = typesSchema.parse(JSON.parse(String(rows[0]?.tree)));
-    if (!statements) {
-      throw invalidSql("A column has a type that can't be returned. Cast it to VARCHAR.");
-    }
-    parsed.push(...statements[0].node.select_list.map(({ type_expr }) => type_expr));
-  }
-  const types = parsed.values();
-  return columns.map((column) => {
-    const type = isComposed(column) ? types.next().value : undefined;
-    return { children: [], type_name: column.type, ...type, alias: column.name };
-  });
-}
-
-/**
- * The SQL inside a SELECT that ends in an error once the rows so far are larger than a result may be. A running total
- * needs one row at a time, so nothing is held back for it, and the rows stay in their order. A LIMIT right around the
- * SQL would let the engine sort in another way, and rows that compare as equal would change places.
- *
- * One row more than `limit` is read, to know that there is one. It comes without its values.
- */
-function withSizeCheck(
-  sql: string,
-  columns: readonly ResultColumn[],
-  types: readonly Type[],
-  limit: number,
-): string {
-  const ids = columns.map((_, index) => `c${index}`);
-  const values = columns.map(
-    ({ name }, index) => `CASE WHEN n <= ${limit} THEN c${index} END AS ${quoteIdentifier(name)}`,
+  const select = `SELECT ${composed.map((type) => `NULL::${type}`).join(', ')}`;
+  const { rows } = await canvas.query(
+    `SELECT json_serialize_sql(${quoteText(select)})::VARCHAR AS tree`,
+    { signal },
   );
-  const size = sizeOfFields(types, (index) => `c${index}`);
-  // As a text for query(), the SQL may end in a semicolon or a comment.
-  return `SELECT ${values.join(', ')} FROM (SELECT *, row_number() OVER () AS n, sum(${size}) OVER (ROWS UNBOUNDED PRECEDING) AS size FROM query(${quoteText(sql)}) AS page(${ids.join(', ')})) WHERE CASE WHEN n > ${limit} OR size <= ${MAX_RESULT_BYTES} THEN true ELSE error(${quoteText(SIZE_ERROR)}) END LIMIT ${limit + 1}`;
+  const { statements } = typesSchema.parse(JSON.parse(String(rows[0]?.tree)));
+  if (!statements) {
+    throw invalidSql("A column has a type that can't be returned. Cast it to VARCHAR.");
+  }
+  for (const { type_expr } of statements[0].node.select_list) checkType(type_expr);
 }
 
-/**
- * SQL for the least number of bytes that a value takes as JSON. It is never NULL.
- *
- * @param depth How many lists the value is in, which keeps the names of their items apart.
- */
-function sizeOf({ children, type_name }: Type, value: string, depth: number): string {
+function checkType({ type_name, children }: Type): void {
   const type = type_name.toUpperCase();
-  if (SHORT.test(type)) return '1';
-  if (TEXTS.has(type)) return `coalesce(strlen(${value}::VARCHAR), 1)`;
-  if (type === 'BLOB') return `coalesce(octet_length(${value}), 1)`;
-  if (LISTS.has(type)) return sizeOfItems(children[0], value, depth);
-  if (type === 'MAP') {
-    const parts = children.map((part, index) => ({
-      ...part,
-      alias: index === 0 ? 'key' : 'value',
-    }));
-    const entry = { alias: '', children: parts, type_name: 'STRUCT' };
-    return sizeOfItems(entry, `map_entries(${value})`, depth);
+  if (SCALAR.test(type)) return;
+  if (type === 'LIST' || type === 'ARRAY') {
+    if (children[0]) checkType(children[0]);
+    return;
   }
-  if (RECORDS.has(type)) {
-    const fields = sizeOfFields(
-      children,
-      (index) => `struct_extract_at(${value}, ${index + 1})`,
-      depth,
-    );
-    return `CASE WHEN ${value} IS NULL THEN 1 ELSE ${fields} END`;
+  if (type === 'MAP' || type === 'STRUCT' || type === 'TUPLE') {
+    for (const child of children) checkType(child);
+    return;
   }
   throw invalidSql(`A column of type ${type_name} can't be returned. Cast it to VARCHAR.`);
 }
 
-function sizeOfItems(item: Type | undefined, list: string, depth: number): string {
-  const id = `v${depth}`;
-  const size = item ? sizeOf(item, id, depth + 1) : '1';
-  if (size === '1') return `coalesce(len(${list}), 1)`;
-  return `coalesce(list_sum(list_transform(${list}, lambda ${id}: ${size})), 1)`;
-}
-
-/** The size of a row, or of a struct in it, with the names of its fields. */
-function sizeOfFields(
-  fields: readonly Type[],
-  fieldAt: (index: number) => string,
-  depth = 0,
-): string {
-  const sizes = fields.map((field, index) => sizeOf(field, fieldAt(index), depth));
-  const long = sizes.filter((size) => size !== '1');
-  const names = fields.reduce((sum, { alias }) => sum + Buffer.byteLength(alias) + NAME_BYTES, 0);
-  return `(${[names + sizes.length - long.length, ...long].join(' + ')})`;
+/**
+ * Number the ordered result before applying LIMIT so DuckDB cannot reorder ties with a top-N sort.
+ * The extra row tells the canvas there is another page without bringing its values into memory.
+ */
+function pageQuery(sql: string, columns: readonly ResultColumn[], limit: number): string {
+  const ids = columns.map((_, index) => `c${index}`);
+  const values = columns.map(
+    ({ name }, index) => `CASE WHEN n <= ${limit} THEN c${index} END AS ${quoteIdentifier(name)}`,
+  );
+  // query() accepts a trailing semicolon or comment in the caller's statement.
+  return `SELECT ${values.join(', ')} FROM (SELECT *, row_number() OVER () AS n FROM query(${quoteText(sql)}) AS page(${ids.join(', ')})) LIMIT ${limit + 1}`;
 }

@@ -4,7 +4,7 @@
  * @module services/climate/read-series
  */
 
-import type { Deadline } from '@/services/dwd/deadline.js';
+import { type Deadline, noteFallback } from '@/services/dwd/deadline.js';
 import { upstreamUnavailable } from '@/services/dwd/dwd-errors.js';
 import { ifReadable } from '@/services/dwd/if-readable.js';
 import { nextTurn } from '@/services/dwd/turns.js';
@@ -155,6 +155,7 @@ async function readTenMinutes(
   });
   const preliminaryFrom = later.steps.at(0);
   if (preliminaryFrom === undefined) return { record: checked, source: 'wfs' };
+  if (newest.fallbackReadAt) noteFallback(deadline, 'recent_measurements', newest.fallbackReadAt);
 
   const record = new RecordBuilder('10min');
   record.addAll(checked);
@@ -180,5 +181,9 @@ export async function findNewestStep(
   const last = toStep(span.last, interval);
   if (interval !== '10min' || !isReporting(span, interval, now)) return last;
   const newest = await ifReadable(getNewestTenMinutes({ element, stationId }, deadline));
-  return Math.max(last, newest?.steps.at(-1) ?? last);
+  const latest = newest?.steps.at(-1) ?? last;
+  if (newest?.fallbackReadAt && latest > last) {
+    noteFallback(deadline, 'recent_measurements', newest.fallbackReadAt);
+  }
+  return Math.max(last, latest);
 }

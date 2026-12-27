@@ -1,6 +1,5 @@
 /**
- * @fileoverview That a result which is too large never leaves the engine. The limit itself, to the byte, is tested with
- * `dwd_dataframe_query`.
+ * @fileoverview SQL pages preserve wide values, enforce type limits and omit the lookahead row's payload.
  * @module tests/services/canvas/result-size.test
  */
 
@@ -52,12 +51,18 @@ describe('readRows', () => {
     ['one long list', 'SELECT list(t) AS t FROM {table}'],
     ['one deep value', "SELECT {'a': [map_from_entries([(1, list(t))])]} AS t FROM {table}"],
     ['long names of fields', `SELECT list({'${'n'.repeat(1000)}': 1}) AS t FROM {table}`],
-  ])('leaves a result that is too large in the engine: %s', async (_, statement) => {
-    const { bytes, canvas } = await watchedCanvas();
-    const work = readRows(canvas, statement.replace('{table}', table), 1000, signal);
-    expect((await failureOf(work)).reason).toBe('result_too_large');
-    expect(bytes.length).toBeGreaterThan(0);
-    expect(Math.max(...bytes)).toBeLessThan(10_000);
+  ])('keeps a wide page intact: %s', async (_, statement) => {
+    const { canvas } = await watchedCanvas();
+    const { rows, truncated } = await readRows(
+      canvas,
+      statement.replace('{table}', table),
+      1000,
+      signal,
+    );
+    const many = statement === 'SELECT t FROM {table}';
+    expect(rows).toHaveLength(many ? 1000 : 1);
+    expect(truncated).toBe(many);
+    expect(Buffer.byteLength(JSON.stringify(rows))).toBeGreaterThan(1_000_000);
   });
 
   it.each([

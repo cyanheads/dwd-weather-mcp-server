@@ -5,7 +5,7 @@
  * @module tests/services/reference/reference-topics.test
  */
 
-import { beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { getRegionalClimate } from '@/mcp-server/tools/definitions/get-regional-climate.tool.js';
 import { getWarnings } from '@/mcp-server/tools/definitions/get-warnings.tool.js';
 import { rankStations } from '@/mcp-server/tools/definitions/rank-stations.tool.js';
@@ -207,7 +207,7 @@ describe('elements', () => {
         expect(getClimateLayer(name, interval).meaning).toBe(details[interval]);
       }
     }
-    const others = ['unit', 'regional_average', ...CLIMATE_INTERVALS];
+    const others = ['unit', 'regional_average', 'hourly_archive', ...CLIMATE_INTERVALS];
     expect(Object.keys(details).filter((key) => !others.includes(key as never))).toEqual([]);
   });
 
@@ -230,6 +230,11 @@ describe('elements', () => {
       'strongest gust in the hour before the time given, about 10 m above ground',
     );
     expect(vapor?.details?.hour).toBe('vapour pressure, one reading an hour');
+    for (const entry of [gust, vapor]) {
+      expect(entry?.details?.hourly_archive).toContain('dwd_get_observations');
+      expect(entry?.details?.hourly_archive).toContain('dwd_compare_stations');
+    }
+    expect(list('elements').filter(({ details }) => details?.hourly_archive)).toHaveLength(2);
     expect(codes('elements', 'FX_911')).toEqual(['wind_gust_max']);
     expect(codes('elements', 'VP_STD')).toEqual(['vapor_pressure']);
   });
@@ -446,12 +451,9 @@ describe('warning events', () => {
   });
 });
 
-describe('regions', () => {
-  /** The files of the index are read before a test has to be done in time. */
-  beforeAll(async () => {
-    await getPlaceIndex();
-  });
+await getPlaceIndex();
 
+describe('regions', () => {
   const regionOf = (text: string) => {
     const found = findRegions(text);
     expect(found, text).toHaveLength(1);
@@ -688,14 +690,14 @@ describe('a filter', () => {
     expect(missed).toEqual([]);
   });
 
-  it('finds an element by every spelling the element inputs accept', () => {
-    // Accepted by dwd_get_regional_climate alone, and tested below.
-    const spellings = [...REGIONAL_SPELLINGS].filter(([spelling]) => spelling !== 'hitzetage');
+  // Hitzetage is accepted by dwd_get_regional_climate alone and tested below.
+  const spellings = [...REGIONAL_SPELLINGS].filter(([spelling]) => spelling !== 'hitzetage');
+  it('covers the regional spellings as well as the station spellings', () => {
     expect(spellings.length).toBeGreaterThan(ELEMENT_SPELLINGS.size);
-    const missed = spellings.filter(
-      ([spelling, name]) => !codes('elements', spelling).includes(name),
-    );
-    expect(missed).toEqual([]);
+  });
+
+  it.each(spellings)('resolves the spelling %s to %s', (spelling, name) => {
+    expect(codes('elements', spelling)).toContain(name);
   });
 
   // The rows of the seven day counts are made without the spellings of the regional tool.

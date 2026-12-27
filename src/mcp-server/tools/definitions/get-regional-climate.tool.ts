@@ -146,7 +146,6 @@ export const getRegionalClimate = tool(NAME, {
       ),
     reference_periods: z
       .array(z.preprocess(enumText(REFERENCE_PERIODS), z.enum(REFERENCE_PERIODS)))
-      .max(REFERENCE_PERIODS.length)
       .default(['1991-2020'])
       .describe('Periods whose average the value is compared with. 1991-2020 when left out.'),
     limit: limitInput({

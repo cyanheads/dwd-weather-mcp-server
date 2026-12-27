@@ -8,7 +8,7 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CAP_FOLDER,
   type CapFileFacts,
@@ -28,6 +28,7 @@ import {
   MAPS,
   mapFailure,
 } from '../helpers/fake-map.js';
+import { keepPlaceIndex } from '../helpers/keep-place-index.js';
 import { readCellRows } from '../helpers/place-rows.js';
 import { readMarkdown } from '../helpers/read-markdown.js';
 import { STATION_LIST, stationListAnswer } from '../helpers/station-list.js';
@@ -42,16 +43,7 @@ type GetWarnings =
   typeof import('@/mcp-server/tools/definitions/get-warnings.tool.js')['getWarnings'];
 type Input = Parameters<typeof runToolContract<GetWarnings>>[1];
 
-beforeAll(async () => {
-  const [index, regions] = await Promise.all([
-    import('@/services/places/place-index.js'),
-    import('@/services/places/regions.js'),
-  ]);
-  await index.getPlaceIndex();
-  // The real modules, kept for every start of the tool: reading the lists of places takes longer than a test.
-  vi.doMock('@/services/places/place-index.js', () => ({ ...index }));
-  vi.doMock('@/services/places/regions.js', () => ({ ...regions }));
-});
+await keepPlaceIndex();
 
 /** The tool of a process that has just started and has read no warnings yet. */
 let tool: GetWarnings;

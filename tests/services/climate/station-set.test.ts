@@ -131,6 +131,37 @@ describe('a station belongs in a period', () => {
 
 const OPEN = ['1941-01-01', '2026-12-23'] as const;
 
+const moving = listsOf({
+  'cdc:1': {
+    sites: [
+      ['1941-01-01', '2021-07-12', 1],
+      ['2021-07-13', '2021-07-14', 40],
+      ['2021-07-15', '2021-07-16', 3],
+      ['2021-07-17', '2026-12-31', 50],
+    ],
+    span: OPEN,
+  },
+  'cdc:2': { sites: [['1941-01-01', '2026-12-31', 2]], span: OPEN },
+});
+
+it('uses the final site for an explicit id and keeps the order across a move', () => {
+  const selection = { by: 'list', stations: [...moving.stations.values()] } as const;
+  const { listed } = selectStations(selection, moving, FLOOD, 'day');
+  expect(idsOf(listed)).toEqual(['cdc:1', 'cdc:2']);
+  expect(listed[0]?.site.elevationM).toBe(103);
+});
+
+it('sorts by the last site inside the circle even after a second move out', () => {
+  const { listed } = selectStations(circle(), moving, FLOOD, 'day');
+  expect(idsOf(listed)).toEqual(['cdc:2', 'cdc:1']);
+  expect(listed[1]?.distanceKm).toBeCloseTo(3);
+  expect(listed[1]?.site.elevationM).toBe(102);
+  expect(listed[1]?.outside).toEqual([
+    { from: '2021-07-13', to: '2021-07-14' },
+    { from: '2021-07-17', to: '2021-07-17' },
+  ]);
+});
+
 describe('the stations of a circle', () => {
   it('come nearest first, whatever the order of the inventory, and by name at one distance', () => {
     const at = (km: number, name?: string): StationInput => ({

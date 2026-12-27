@@ -4,7 +4,7 @@ description: Checks, tool choice and SQL for the dwd_* tools (Deutscher Wetterdi
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.3"
+  version: "1.4"
 ---
 
 ## Identifiers
@@ -13,16 +13,14 @@ metadata:
 |:--|:--|:--|
 | `cdc:` id of a closed station | `notice` when the place has a nearer ended long record, or dwd_find_stations. The `alternatives` of a result for a place without dates are stations that still report | `station_id` of the climate tools |
 | `mosmix:` id of another forecast point | `forecast.point.alternatives` in dwd_get_weather | `station_id` of dwd_get_weather |
-| SQL table name | `table.name`, when `stage` was true | dwd_dataframe_describe, dwd_dataframe_query. No tool lists tables, so keep each name |
+| SQL table name | Check that dwd_dataframe_query is listed. Send `stage: true` and use `table.name` if the result includes a table | dwd_dataframe_describe, dwd_dataframe_query. No tool lists tables, so keep each name |
 
 ## Before calling something a record
-
-Go through these in order. Each can change the sentence you write.
 
 1. **`coverage`.** `years_without_data` names whole years; `gaps` has the exact dates. Ask whether a year that matters is missing: Rheinstetten, the station chosen for Karlsruhe, has no daily maxima from July 1985 to October 2008, so not the summer of 2003.
 2. **Another period.** Daily, monthly and yearly records of one station cover different years. Freiburg has no daily maxima from 1922 to April 1949, but the monthly mean of them for every June since 1881. For "the hottest June" ask with `period` `month`.
 3. **`doubtful`.** It lists only the values DWD objected to that would be on this page. `coverage.present` minus `of` is how many were left out of an unfiltered ranking: 515 at Freiburg.
-4. **`relocations`.** Find the site of each top value by its date. Freiburg's 40.2 °C in 2003 and 39.7 °C in 2026 were measured 2.6 km apart.
+4. **`relocations`.** Find the site of each top value by its date. Freiburg's 40.2 °C in 2003 and 39.7 °C in 2026 were measured 2.6 km apart. A comparison keeps readings from outside the circle if the station moved. Use the staged latitude, longitude and elevation for each date. NULL means DWD left that field unknown or its site records disagree.
 5. **`quality_level` of the newest values.** Below 7 they are not fully checked, so call them preliminary. Old values keep a low level for good: up to 1980 the best is 5, and Freiburg's 40.2 °C of 2003 has 3.
 6. **A longer record nearby.** Compare `first` in `alternatives`, then ask for that station, because `first` hides gaps. Closed stations are missing from `alternatives`, though `notice` names a nearer ended long record of the place when one starts earlier — for Karlsruhe, `cdc:2522` (1876 to 2008), which had 40.2 °C on 9 and 13 August 2003 — and dwd_find_stations lists the rest. For a synoptic weather station named as the place (Zugspitze, Brocken) whose own long record ended, dwd_get_station_climate uses that station directly unless `target` is after it ended.
 
@@ -96,6 +94,7 @@ Leave out gauges that `notice` says DWD has a remark on: about 125 gave too litt
 Set `stage` to true, take `table.name`, call dwd_dataframe_describe for the columns, then dwd_dataframe_query. Stage each further series in a call of its own and join the tables by name. If a table has expired, stage it again.
 
 - **Doubtful values and codes** are in the tables. Leave out flags 5 and 7; a flag can be NULL, so write `coalesce(…_flag, 0) NOT IN (5, 7)`. `total` in dwd_compare_stations includes them, `summary` in dwd_get_observations does not, so the two can differ for one station. An hourly `cloud_cover` of -1, rarely 9, is a code and no amount, mostly for fog, though automatic stations often give it without fog: write `cloud_cover BETWEEN 0 AND 8` before taking a mean, which then holds for the other hours only. Interval `day` has the cloud cover of whole days, at most stations. An hourly `wind_direction` of 990 is a code for a light wind of changing direction, and 0 stands for calm: write `wind_direction BETWEEN 1 AND 360` before counting directions.
+- **Archive hours can have a control level without a flag.** For hourly gusts, use `SELECT time, wind_gust_max, wind_gust_max_level FROM <table> WHERE wind_gust_max_flag IS NULL ORDER BY time`. For 10-minute observations, `WHERE preliminary` selects rows with unchecked readings. SQL keeps these columns whatever `quality` you chose for the inline page. Look up inline codes in that page’s `quality_legend`.
 - **Missing days** look different by tool. dwd_get_observations has no row for a day without any value, and NULL where one of several elements is missing. dwd_compare_stations has a row with NULL.
 - **Your own mean is not DWD's normal** where the station moved: DWD's normals of `temperature` are homogenised (`basis`). At Potsdam, which did not move, both agree (June 1991-2020: 17.4 °C). At Freiburg, which moved in 2006, the mean of the raw Junes is 18.9 °C and DWD's normal 18.3 °C, so June 2026 is 3.5 K or 4.1 K too warm. Quote `anomaly` from dwd_get_station_climate, or say which mean you used.
 

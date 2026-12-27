@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.1.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/dwd-weather-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/dwd-weather-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/dwd-weather-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.1.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/dwd-weather-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/dwd-weather-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/dwd-weather-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -57,7 +57,7 @@ Ships the [`dwd-weather-guide`](./skills/dwd-weather-guide/SKILL.md) agent skill
 
 ### `dwd_get_weather` <sub>tool</sub>
 
-- A `place`, `latitude` with `longitude`, or a `station_id`; `days` 1 to 10 (default 5). `detail: "hourly"` adds a row per hour for the next 24 hours, or from `start` to `end`
+- A `place`, `latitude` with `longitude`, or a `station_id`. Set `days` from 1 to 10 (default 5). `detail: "hourly"` adds available hourly rows for the next 24 hours, or from `start` to `end`. A `notice` names any missing hour endings in that window.
 - Returns `current` (a nearby station's report, at most 2 hours old), `forecast` with the point it comes from, and `warnings` with the count and highest level
 - `current` and `warnings` can be `null`; `current_unavailable_reason` and `warnings_unavailable_reason` say why
 - Coordinates outside Germany work where DWD has a forecast point within 50 km
@@ -85,7 +85,7 @@ Ships the [`dwd-weather-guide`](./skills/dwd-weather-guide/SKILL.md) agent skill
 ### `dwd_get_outlook` <sub>tool</sub>
 
 - `scope` is `state` (default, needs a place or coordinates), `germany_short_range`, `germany_medium_range`, `sea`, `coast` or `sea_warnings`
-- For state and national texts, `sections` picks `headline`, `pattern`, `hazards`, `forecast`, `road` or `details`
+- National overviews offer `headline` and `details`. For a state, choose `headline`, `pattern`, `hazards`, `forecast` or `road`. Other state sections appear under `details`.
 - State and national texts are in German only. `sea` and `coast` come in English (default) or German; `sea_warnings` has the open sea in English and the coasts in German
 
 ---
@@ -101,27 +101,32 @@ Ships the [`dwd-weather-guide`](./skills/dwd-weather-guide/SKILL.md) agent skill
 ### `dwd_find_stations` <sub>tool</sub>
 
 - Needs a `place`, coordinates, `query` (words of a station name), `state` or `station_id`; `radius_km` 1 to 300 (default 30), `limit` up to 200 (default 10)
+- With `station_id`, a place or coordinates give the distance even outside `radius_km`. Name and state filters still apply.
 - Narrow with `element`, `interval` (default `day`), `data_before`, `data_after` and `active_only`
 - Rows give the `cdc:` id, position, elevation, and the first and last value per element, which do not show gaps
+- `include` can add `inventory`, `history` or both. Detail pages for multiple matches return up to five stations. Follow `next_offset` for more.
 
 ---
 
 ### `dwd_get_observations` <sub>tool</sub>
 
-- A place, coordinates or `station_id`, 1 to 6 `elements`, and `interval` `10min`, `hour`, `day` (default), `month` or `year`; `limit` up to 1,000 rows (default 50)
+- A place, coordinates or `station_id`, `elements`, and `interval` `10min`, `hour`, `day` (default), `month` or `year`. `limit` up to 1,000 rows (default 50)
+- Send up to 100 entries. The server reads the first six distinct elements in order, skips blanks and names any extras in `notice`.
 - Daily values end yesterday or the day before. `10min` reaches today and covers at most 31 days per call
 - `summary` gives each element's total, mean, highest and lowest value over the whole period, and counts such as hot days or days with rain, without doubtful values
-- Each element has a `status`, such as `complete`, `has_gaps`, `not_measured` or `not_published_yet`, and doubtful values carry DWD's quality flag
-- `stage: true` also puts every row of the period in a [SQL table](#features)
+- Each element has a `status`, such as `complete`, `has_gaps`, `not_measured` or `not_published_yet`, and doubtful values carry DWD's quality flag. Use `quality_legend` on that page to look up each flag and control level.
+- `stage: true` also puts every row of the period in a [SQL table](#features). Each element has a flag and a control level column. Ten-minute rows also carry `preliminary`.
 
 ---
 
 ### `dwd_compare_stations` <sub>tool</sub>
 
-- One `element` from `start` to `end`, for a place or coordinates with `radius_km` (1 to 150, default 30), a `state`, or up to 100 `station_ids`
+- One `element` from `start` to `end`, for a place or coordinates with `radius_km` (1 to 150, default 30), a `state`, or `station_ids`
+- Send up to 1,000 IDs. The server skips blanks, stops at 100 distinct stations and lists unchecked inputs in `notice`.
 - `interval` is `day` (default, up to 92 days), `hour` (7 days), `month` (120 months) or `year` (150 years); `limit` up to 100 stations (default 25)
-- One value per station and time; `null` is missing, never zero, and `gaps` says how long each station was silent
-- `stage: true` also puts all stations of the selection in a [SQL table](#features)
+- One value per station and time. `null` is missing, never zero, and `gaps` says how long each station was silent. Read `quality_legend` for the codes on this page.
+- If a station moved, `relocations` lists its sites. A site inside the circle or state during the period qualifies the station. The result keeps its readings from outside the area and names those dates.
+- `stage: true` also puts all selected stations in a [SQL table](#features) with the site for each date. When DWD lists overlapping locations, the result flags the overlap and SQL leaves conflicting site fields NULL.
 
 ---
 
@@ -138,7 +143,8 @@ Ships the [`dwd-weather-guide`](./skills/dwd-weather-guide/SKILL.md) agent skill
 ### `dwd_rank_stations` <sub>tool</sub>
 
 - One `element` on a `date` (a day, month or year), from `start` to `end` (up to 366 days), or over the whole record with `all_time`. Without any of these, the latest day with values
-- Narrow with `state`; `order` is `highest` (default) or `lowest`, and `limit` goes up to 100 rows (default 10), one per station unless `repeat_stations` is set
+- Narrow with `state`. `order` is `highest` (default) or `lowest`, and `limit` goes up to 100 rows (default 10), one per station unless `repeat_stations` is set
+- For a range with `repeat_stations`, follow `next_offset` while present. DWD reads stop at 5,000 source rows. `complete_down_to` gives the cutoff when the list is bounded.
 - `all_time` covers the highest and lowest `temperature`, `temperature_max` and `temperature_min`, and the highest `precipitation`, `wind_gust_max` and `snow_depth`. Add `month` for one calendar month, such as every January
 
 ---
@@ -156,8 +162,8 @@ Ships the [`dwd-weather-guide`](./skills/dwd-weather-guide/SKILL.md) agent skill
 
 ### `dwd_list_reference` <sub>tool</sub>
 
-- `topic` is `elements`, `weather_codes`, `quality`, `warning_levels`, `warning_events`, `regions`, `identifiers`, `data_status` or `attribution`; `filter` keeps entries that have all of its words
-- `data_status` reports when each DWD source was last read and whether that failed
+- `topic` is `elements`, `weather_codes`, `quality`, `warning_levels`, `warning_events`, `regions`, `identifiers`, `data_status` or `attribution`. `filter` keeps entries that have all of its words. A nonblank `filter` or station `query` needs at least one searchable letter or digit.
+- `data_status` reports live reads and failures. The `places` entry also dates the packaged lists in `details.lists_extracted_on`.
 
 ---
 
@@ -170,7 +176,7 @@ Ships the [`dwd-weather-guide`](./skills/dwd-weather-guide/SKILL.md) agent skill
 
 ### `dwd_dataframe_query` <sub>tool</sub>
 
-- One `SELECT` or `WITH` statement (DuckDB) of at most 10,000 characters; tables can be joined. `limit` up to 1,000 rows (default 100), at most 1 MB and 20 seconds
+- One read-only `SELECT` or `WITH` statement (DuckDB) of at most 10,000 characters can join several tables. `limit` goes up to 1,000 rows (default 100). A query has 20 seconds.
 - 64-bit integers, decimals and dates come back as text, so cast `count(*)` to `INTEGER`
 
 ---
@@ -189,13 +195,14 @@ DWD-specific:
 - Places by name: towns, city quarters, districts, states, coasts, lakes, and stations such as `Zugspitze`. Postcodes are not accepted. An ambiguous name fails with the names to send back, such as `Neuenkirchen, Steinfurt`
 - 24 measured elements, including temperature, precipitation, snow depth, sunshine, gusts, humidity, pressure and soil temperature. `dwd_list_reference` lists the intervals each one has
 - Station ids carry a prefix: `cdc:1443` for a climate station, `mosmix:10803` for a forecast point
-- SQL tables: `stage: true` keeps up to 300,000 rows in a DuckDB table, until an hour after its last query and six hours at most
+- SQL tables: `stage: true` keeps up to 300,000 rows in a DuckDB table for an hour after its last query and six hours at most. When space runs out, a table idle for 10 minutes can expire early. Stage the data again if that happens.
 - DWD can be slow. A call that reads DWD stops after 30 to 52 seconds, depending on the tool; repeat it after a timeout, because what was already read is kept
 
 Agent-friendly output:
 
 - `resolved` states what a place or coordinates were taken to mean, and results name the station or forecast point used
 - Gaps, unpublished days, elements a station never measured, station moves and doubtful values are reported as such, so an empty result says why
+- When a refresh fails and a result uses older weather or climate data, `notice` gives the read time of the cached copy.
 - Failures carry a recovery step and a stable `reason`, such as `place_ambiguous`, `upstream_timeout` or `server_busy`
 
 ## Getting started
@@ -256,7 +263,7 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+Requires [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 
 - **Clone and install:**
 

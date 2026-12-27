@@ -91,7 +91,7 @@ const definition = tool(NAME, {
     {
       reason: 'result_too_large',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The result is over 1 MB or has too many columns, or the query needs more memory than there is.',
+      when: 'The result has too many columns or nested fields, or the query needs more memory than is available.',
       recovery: 'Select fewer columns, aggregate, or lower limit, then repeat dwd_dataframe_query.',
       thrownBy: 'service',
     },

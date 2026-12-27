@@ -38,6 +38,10 @@ const centres = await readCentres(buildPlaceIndex({ cells, centres: [], municipa
 await write('warning-cells.csv', CELL_COLUMNS, cells);
 await write('municipalities.csv', MUNICIPALITY_COLUMNS, municipalities);
 await write('centres.csv', CENTRE_COLUMNS, centres);
+await writeFile(
+  new URL('../data/extracted-on.txt', import.meta.url),
+  `${new Date().toISOString().slice(0, 10)}\n`,
+);
 await checkDistantStations(buildPlaceIndex({ cells, centres, municipalities }));
 
 /** The credit is kept for quarters only. Every other cell has the one of the map as a whole. */

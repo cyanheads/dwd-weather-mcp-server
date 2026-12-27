@@ -810,20 +810,59 @@ export function getClimateLayer(name: ElementName, interval: ClimateInterval): C
   );
 }
 
+type WfsInput =
+  | { intervals: readonly ClimateInterval[]; field: 'interval' }
+  | { intervals: readonly ('day' | 'month' | 'year')[]; field: 'period' | 'date' };
+
+/** Choices that work for the element on the calling tool, including alternatives to a daily ranking. */
+export function wfsChoices({ layers }: ClimateElement, input?: WfsInput) {
+  const intervals: readonly ClimateInterval[] = input?.intervals ?? CLIMATE_INTERVALS;
+  const available = CLIMATE_INTERVALS.filter(
+    (other) => layers[other]?.property !== undefined && intervals.includes(other),
+  );
+  if (!available.length) {
+    const hint = layers.hour?.property
+      ? 'Use interval "hour" with dwd_get_observations for one station or dwd_compare_stations for several.'
+      : 'Use dwd_get_observations for one station.';
+    return { available, hint };
+  }
+  if (!input || input.field === 'interval') {
+    return { available, hint: `Set interval to ${available.join(', ')}.` };
+  }
+  const formats = available
+    .map((choice) => (choice === 'day' ? 'YYYY-MM-DD' : choice === 'month' ? 'YYYY-MM' : 'YYYY'))
+    .join(' or ');
+  const hint =
+    input.field === 'date'
+      ? `Send date as ${formats} without start, end, all_time or month.`
+      : `Set period to ${available.join(' or ')}. If you send target, use ${formats} to match.`;
+  return { available, hint };
+}
+
 /**
  * The WFS series of an element in an interval.
  * @throws ValidationError `element_not_in_interval` when this server has no WFS series for the pair
  * (including archive-only hourly series, which are served only per station).
  */
-export function getWfsClimateLayer(name: ElementName, interval: ClimateInterval): WfsClimateLayer {
-  const layer = getClimateLayer(name, interval);
-  if (layer.property !== undefined) return { ...layer, property: layer.property };
-  const { layers } = getClimateElement(name);
-  const available = CLIMATE_INTERVALS.filter((other) => layers[other]?.property !== undefined);
-  throw elementNotInInterval(
-    `${interval} values of ${name} exist only in DWD's per-station archive files, not on its map server. Intervals with WFS layers: ${available.join(', ')}.`,
-    { available, element: name, interval },
-  );
+export function getWfsClimateLayer(
+  name: ElementName,
+  interval: ClimateInterval,
+  input?: WfsInput,
+): WfsClimateLayer {
+  const element = getClimateElement(name);
+  const layer = element.layers[interval];
+  if (layer?.property !== undefined) return { ...layer, property: layer.property };
+  const { available, hint } = wfsChoices(element, input);
+  const data = { available, element: name, interval };
+  if (!available.length) {
+    throw elementNotInInterval(`This tool has no values of ${name}.`, data, hint);
+  }
+  const choices = available.join(', ');
+  const message = layer
+    ? `DWD publishes ${name} at interval ${interval} only in per-station archive files. Available intervals here: ${choices}.`
+    : `This tool has no ${interval} values of ${name}. Available intervals: ${choices}.`;
+  const archive = layer ? ` For interval ${interval} use dwd_get_observations per station.` : '';
+  throw elementNotInInterval(message, data, `${hint}${archive}`);
 }
 
 /** DWD's value in the unit the server returns. */

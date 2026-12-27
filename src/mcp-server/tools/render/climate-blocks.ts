@@ -9,6 +9,7 @@ import type {
   coverageOutput,
   dayDefinitionsOutput,
   doubtfulValueOutput,
+  qualityLegendOutput,
   relocationsOutput,
   stationOutput,
 } from '../schemas/climate-output.js';
@@ -16,6 +17,25 @@ import { type Column, fact, factList, joinBlocks, renderTable } from './markdown
 
 type DayDefinition = z.infer<typeof dayDefinitionsOutput>[number];
 type DoubtfulValue = z.infer<typeof doubtfulValueOutput>;
+
+/** One table distinguishes a flag from a level with the same number. */
+export function renderQualityLegend(
+  legend: z.infer<typeof qualityLegendOutput>,
+): string | undefined {
+  if (!legend) return;
+  const rows = [
+    ...legend.flags.map((entry) => ({ kind: 'Flag', ...entry })),
+    ...legend.levels.map((entry) => ({ kind: 'Level', ...entry })),
+  ];
+  return joinBlocks([
+    '### Quality legend',
+    renderTable(rows, [
+      { heading: 'Kind', show: ({ kind }) => kind },
+      { heading: 'Code', show: ({ code }) => code },
+      { heading: 'Meaning', show: ({ text }) => text },
+    ]),
+  ]);
+}
 
 export function renderStation(station: z.infer<typeof stationOutput>): string {
   const { alternatives, distance_km } = station;
@@ -100,9 +120,13 @@ export function renderDoubtful<Value extends DoubtfulValue>(
   ]);
 }
 
-export function renderRelocations(locations: z.infer<typeof relocationsOutput>): string {
+/** Name the station when several share a comparison. */
+export function renderRelocations(
+  locations: z.infer<typeof relocationsOutput>,
+  station = 'the station',
+): string {
   return joinBlocks([
-    '### Locations of the station in this period',
+    `### Locations of ${station} in this period`,
     locations.length === 0
       ? 'The station did not move.'
       : renderTable(locations, [

@@ -85,6 +85,7 @@ export const pastFiles = new SharedLoad<ReadonlyMap<string, string>>({
     return byStation;
   },
   maxEntries: GROUPS.length,
+  reportRefreshFailure: true,
   source: 'hourly_archive',
 });
 
@@ -115,6 +116,7 @@ export const recentFiles = new SharedLoad<ReadonlySet<string>>({
     return stations;
   },
   maxEntries: GROUPS.length,
+  reportRefreshFailure: true,
   source: 'hourly_archive',
 });
 

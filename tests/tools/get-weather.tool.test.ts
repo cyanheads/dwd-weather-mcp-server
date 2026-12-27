@@ -7,7 +7,7 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { htmlPage } from '../helpers/dwd-answers.js';
 import { type Answer, delayed, never, useFakeDwd } from '../helpers/fake-dwd.js';
 import {
@@ -24,6 +24,7 @@ import {
   hourly,
   type StepValues,
 } from '../helpers/forecast-file.js';
+import { keepPlaceIndex } from '../helpers/keep-place-index.js';
 import { catalogueRow } from '../helpers/points-around.js';
 import { type ReadBlock, readMarkdown } from '../helpers/read-markdown.js';
 import { reportAddress, reportAnswer } from '../helpers/report-file.js';
@@ -52,19 +53,12 @@ type Input = Parameters<typeof runToolContract<GetWeather>>[1];
 /** The tool of a process that has just started, but for the lists of places, which come with the package. */
 async function startTool(): Promise<GetWeather> {
   vi.resetModules();
-  const [{ getWeather }, { getPlaceIndex }] = await Promise.all([
-    import('@/mcp-server/tools/definitions/get-weather.tool.js'),
-    import('@/services/places/place-index.js'),
-  ]);
-  await getPlaceIndex();
-  return getWeather;
+  return (await import('@/mcp-server/tools/definitions/get-weather.tool.js')).getWeather;
 }
 
 /** One that has read everything {@link serve} gives by itself. It stays fresh, because the clock stands still. */
-let warm: GetWeather;
-beforeAll(async () => {
-  warm = await startTool();
-});
+await keepPlaceIndex();
+const warm = await startTool();
 afterEach(() => {
   vi.unstubAllEnvs();
 });
@@ -881,6 +875,7 @@ describe('the hours of a result', () => {
       '2026-12-25T16:00:00+01:00',
     ]);
     expect(data.notice).not.toContain('start and end');
+    expect(data.notice).not.toContain('No forecast for the hours');
   });
 
   it('take a blank start and end as not sent', async () => {
@@ -912,6 +907,54 @@ describe('the hours of a result', () => {
       });
     },
   );
+
+  it('names both missing spans separately from the days shown', async () => {
+    const { data, trailer } = await ask({
+      ...FREIBURG,
+      detail: 'hourly',
+      days: 1,
+      start: '2026-12-24',
+      end: '2026-12-27',
+    });
+    expect(data.forecast.daily).toHaveLength(1);
+    expect(data.forecast.hourly).toHaveLength(79);
+    for (const span of [
+      '2026-12-24T01:00:00+01:00 to 2026-12-24T04:00:00+01:00',
+      '2026-12-27T12:00:00+01:00 to 2026-12-28T00:00:00+01:00',
+    ]) {
+      expect(data.notice).toContain(span);
+      expect(readMarkdown([trailer])[0]?.[0]).toMatchObject({
+        kind: 'quote',
+        text: expect.stringContaining(span),
+      });
+    }
+  });
+
+  it.each([
+    ['2026-12-25', '2026-12-25T00:30:00+01:00'],
+    ['2026-12-25T12:10', '2026-12-25T12:50'],
+  ])(
+    'distinguishes a window without an hour ending from missing data at %s',
+    async (start, end) => {
+      const error = await refusal({ ...FREIBURG, detail: 'hourly', start, end });
+      expect(error.reason).toBe('window_outside_forecast');
+      expect(error.message).toContain('no hour ending');
+      expect(error.message).not.toContain('left out');
+    },
+  );
+
+  it('names an internal gap without rounding a partial hour into the request', async () => {
+    const steps = STEPS.filter(({ at }) => at !== '2026-12-25T11');
+    const { data } = await ask(
+      { ...FREIBURG, detail: 'hourly', start: '2026-12-25T10:30', end: '2026-12-25T13:30' },
+      { forecasts: { '10803': forecastAnswer({ steps }) } },
+    );
+    expect(data.forecast.hourly.map(({ time }: { time: string }) => time)).toEqual([
+      '2026-12-25T11:00:00+01:00',
+      '2026-12-25T13:00:00+01:00',
+    ]);
+    expect(data.notice).toContain('No forecast for the hours ending at 2026-12-25T12:00:00+01:00.');
+  });
 
   it('that end before now are refused with the reason, without a window that runs backwards', async () => {
     const window = { detail: 'hourly', end: '2026-12-24T09:00' } as const;

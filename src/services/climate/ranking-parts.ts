@@ -123,6 +123,7 @@ const LIFETIME = {
   },
   keepOldForMs: WEEK_MS,
   load: (key, deadline) => loadPart(readKey(key), deadline),
+  reportRefreshFailure: true,
   source: 'measurements',
 } as const satisfies Partial<SharedLoadOptions<PartRows>>;
 

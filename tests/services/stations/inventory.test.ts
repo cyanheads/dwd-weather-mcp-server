@@ -4,6 +4,7 @@
  * @module tests/services/stations/inventory.test
  */
 
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   firstDay,
@@ -26,7 +27,7 @@ import {
   stationDescriptionFile,
 } from '../../helpers/climate-files.js';
 import { htmlPage } from '../../helpers/dwd-answers.js';
-import { useFakeDwd } from '../../helpers/fake-dwd.js';
+import { never, useFakeDwd } from '../../helpers/fake-dwd.js';
 import {
   CLIMATE,
   climateAnswer,
@@ -288,6 +289,21 @@ describe('the archive inventories for hourly gusts and vapour pressure', () => {
     });
   });
 
+  it('propagates cancellation while optional archive listings are pending', async () => {
+    dwd.answer(CLIMATE, climateAnswer());
+    for (const group of ['FX', 'TF'] as const) {
+      dwd.answer(stationDescriptionFile(group), never);
+      dwd.answer(pastFolder(group), never);
+      dwd.answer(recentFolder(group), never);
+    }
+    const call = startCall();
+    const pending = inventory.fetchStationInventories(['cdc:757'], call.deadline);
+    await pass(0);
+    expect(dwd.sent.some(({ url }) => url.pathname.includes('/hourly/'))).toBe(true);
+    call.cancel();
+    await expect(pending).rejects.toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+  });
+
   it('merges archive inventories into fetchStationInventories in element-table order and degrades gracefully when opendata fails', async () => {
     dwd.answer(CLIMATE, climateAnswer());
     serveArchive(
@@ -298,7 +314,10 @@ describe('the archive inventories for hourly gusts and vapour pressure', () => {
     );
     serveArchive('TF', TF_ROWS, ['00003', '00757'], ['00757', '15987']);
     const own = await inventory.fetchStationInventories(['cdc:757'], startCall().deadline);
-    expect(own.get('cdc:757')?.map(({ element, interval }) => `${element} ${interval}`)).toEqual([
+    expect(own.unavailable).toEqual([]);
+    expect(
+      own.stations.get('cdc:757')?.map(({ element, interval }) => `${element} ${interval}`),
+    ).toEqual([
       'temperature day',
       'temperature month',
       'temperature year',
@@ -320,8 +339,9 @@ describe('the archive inventories for hourly gusts and vapour pressure', () => {
       dwd.answer(recentFolder(group), htmlPage(504));
     }
     const degraded = await fresh.fetchStationInventories(['cdc:757'], startCall().deadline);
+    expect(degraded.unavailable).toEqual(['wind_gust_max', 'vapor_pressure']);
     expect(
-      degraded.get('cdc:757')?.map(({ element, interval }) => `${element} ${interval}`),
+      degraded.stations.get('cdc:757')?.map(({ element, interval }) => `${element} ${interval}`),
     ).toEqual([
       'temperature day',
       'temperature month',
@@ -341,7 +361,8 @@ describe('the series of single stations', () => {
   it('are those of the element table, in its order', async () => {
     dwd.answer(CLIMATE, climateAnswer());
     const own = await readOwn('cdc:757');
-    expect([...own]).toEqual([
+    expect(own.unavailable).toEqual([]);
+    expect([...own.stations]).toEqual([
       [
         'cdc:757',
         [
@@ -368,11 +389,13 @@ describe('the series of single stations', () => {
     expect(dwd.sent[0]?.url.searchParams.get('CQL_FILTER')).toBe(
       "(LANGUAGE='en') AND (OBSERVING_FACILITY_CODE IN ('10510','10803'))",
     );
-    expect(own.get('cdc:10510')?.map(({ element, interval }) => [element, interval])).toEqual([
+    expect(
+      own.stations.get('cdc:10510')?.map(({ element, interval }) => [element, interval]),
+    ).toEqual([
       ['wind_speed', 'hour'],
       ['wind_speed', 'day'],
     ]);
-    expect(own.get('cdc:10803')).toEqual([]);
+    expect(own.stations.get('cdc:10803')).toEqual([]);
   });
 });
 

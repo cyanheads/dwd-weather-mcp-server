@@ -3,7 +3,7 @@
  * @module services/climate/join-records
  */
 
-import type { StagedColumn } from '@/services/canvas/staged-tables.js';
+import type { StagedColumn, StagedValue } from '@/services/canvas/staged-tables.js';
 import {
   type ClimateInterval,
   type ElementName,
@@ -80,7 +80,12 @@ export function toSqlTable(
   { interval, stationId }: { interval: ClimateInterval; stationId: string },
 ) {
   return {
-    columns: [timeColumn(interval), STATION_COLUMN, ...records.flatMap(elementColumns(interval))],
+    columns: [
+      timeColumn(interval),
+      STATION_COLUMN,
+      ...records.flatMap(elementColumns(interval)),
+      ...(interval === '10min' ? [PRELIMINARY_COLUMN] : []),
+    ],
     rowCount: steps.length,
     rows: toSqlRows(records, steps, { interval, stationId }),
   };
@@ -90,6 +95,12 @@ const STATION_COLUMN: StagedColumn = {
   name: 'station_id',
   type: 'VARCHAR',
   description: 'Station id with its prefix.',
+};
+
+const PRELIMINARY_COLUMN: StagedColumn = {
+  name: 'preliminary',
+  type: 'BOOLEAN',
+  description: 'True when DWD has not checked at least one value in this row.',
 };
 
 function timeColumn(interval: ClimateInterval): StagedColumn {
@@ -113,6 +124,11 @@ function elementColumns(interval: ClimateInterval) {
       type: 'INTEGER',
       description: `DWD quality flag of ${element}. 5 and 7 mark doubtful values. NULL when DWD gave none.`,
     },
+    {
+      name: `${element}_level`,
+      type: 'INTEGER',
+      description: `DWD control level of ${element}, from 1 (formal check only) to 10 (finished). NULL when DWD gave none.`,
+    },
   ];
 }
 
@@ -120,17 +136,19 @@ function* toSqlRows(
   records: readonly NamedRecord[],
   steps: Int32Array,
   { interval, stationId }: { interval: ClimateInterval; stationId: string },
-): Generator<Record<string, Date | number | string>> {
-  for (const { step, values } of joinRecords(records, steps)) {
-    const row: Record<string, Date | number | string> = {
+): Generator<Record<string, StagedValue>> {
+  for (const { isPreliminary, step, values } of joinRecords(records, steps)) {
+    const row: Record<string, StagedValue> = {
       time: isClockTime(interval)
         ? stepInstant(step, interval)
         : datesOfSteps({ from: step, to: step }, interval).first,
       station_id: stationId,
     };
-    for (const [element, { flag, value }] of values) {
+    if (interval === '10min') row.preliminary = isPreliminary;
+    for (const [element, { flag, level, value }] of values) {
       row[element] = value;
       if (flag !== undefined) row[`${element}_flag`] = flag;
+      if (level !== undefined) row[`${element}_level`] = level;
     }
     yield row;
   }

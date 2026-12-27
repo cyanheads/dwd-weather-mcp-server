@@ -130,7 +130,7 @@ function readNowFile(
 export async function getNewestTenMinutes(
   { element, stationId }: { element: ElementName; stationId: string },
   deadline: Deadline,
-): Promise<SeriesRecord> {
+): Promise<SeriesRecord & { readonly fallbackReadAt?: Date }> {
   const group = GROUPS.find(({ columns }) => columns.has(element));
   if (!group) {
     throw elementNotInInterval(`DWD has no 10-minute values of ${element}.`, {
@@ -140,6 +140,7 @@ export async function getNewestTenMinutes(
   }
   const { code, folder } = group;
   const path = `${ROOT}/${folder}/now/10minutenwerte_${code}_${fileNumber(stationId)}_now.zip`;
-  const { value } = await nowFiles.get(path, deadline);
-  return value?.get(element) ?? emptyRecord('10min');
+  const { loadedAt, refreshFailed, value } = await nowFiles.get(path, deadline);
+  const record = value?.get(element) ?? emptyRecord('10min');
+  return refreshFailed ? { ...record, fallbackReadAt: loadedAt } : record;
 }

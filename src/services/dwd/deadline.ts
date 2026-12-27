@@ -6,6 +6,7 @@
 
 import type { Context } from '@cyanheads/mcp-ts-core';
 import type { RequestContext } from '@cyanheads/mcp-ts-core/utils';
+import type { DwdSource } from './source-status.js';
 
 export interface DeadlineLimits {
   /** Longest wait for one request, or for one shared load. */
@@ -35,6 +36,8 @@ export type DeadlineTool = keyof typeof TOOL_LIMITS;
 export interface Deadline {
   /** Log bindings of the call. */
   readonly context: RequestContext;
+  /** Oldest copy used after a failed refresh, by source, for this call alone. */
+  readonly fallbacks: Map<DwdSource, Date>;
   readonly limits: DeadlineLimits;
   /** Milliseconds left of `limits.totalMs`, never below 0. */
   remainingMs(): number;
@@ -56,8 +59,15 @@ export function createDeadline(
   const endsAt = performance.now() + limits.totalMs;
   return {
     context,
+    fallbacks: new Map(),
     limits,
     remainingMs: () => Math.max(0, endsAt - performance.now()),
     signal,
   };
+}
+
+/** Multiple files of one source warrant a single notice naming the earliest read. */
+export function noteFallback({ fallbacks }: Deadline, source: DwdSource, readAt: Date): void {
+  const oldest = fallbacks.get(source);
+  if (!oldest || readAt < oldest) fallbacks.set(source, readAt);
 }

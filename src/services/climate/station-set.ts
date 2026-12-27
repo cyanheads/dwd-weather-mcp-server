@@ -58,11 +58,54 @@ export interface SelectedStation {
   readonly closure?: Closure;
   /** From the centre of a circle, not rounded. */
   readonly distanceKm?: number;
-  /** The last site it had in the period. */
+  /** Disjoint date ranges, with every location DWD lists for the same dates. */
+  readonly locations: readonly SitePeriod[];
+  /** Dates in the period at sites outside the requested area. */
+  readonly outside?: readonly { from: string; to: string }[];
+  /** The last site within the selection in the period. */
   readonly site: Pick<StationSite, 'elevationM' | 'point'>;
   /** Absent for a listed station that never measured the element. */
   readonly span?: RecordSpan;
   readonly station: ClimateStation;
+}
+
+interface SitePeriod {
+  from: string;
+  sites: readonly StationSite[];
+  to: string;
+}
+
+/** Temporary sites can lie wholly inside a longer record. Split only at boundaries, even over 150 years. */
+function sitePeriods(
+  { sites }: ClimateStation,
+  { first, last }: { first: string; last: string },
+): SitePeriod[] {
+  const active = sites.filter(({ from, to }) => from <= last && to >= first);
+  if (!active.length) return [];
+  const only = active[0];
+  if (only && active.length === 1) {
+    return [
+      {
+        from: only.from.localeCompare(first) < 0 ? first : only.from,
+        to: only.to.localeCompare(last) > 0 ? last : only.to,
+        sites: active,
+      },
+    ];
+  }
+  const starts = new Set([first]);
+  for (const { from, to } of active) {
+    if (from > first) starts.add(from);
+    if (to < last) starts.add(addDays(to, 1));
+  }
+  const dates = [...starts].sort();
+  const periods: SitePeriod[] = [];
+  for (const [index, from] of dates.entries()) {
+    const here = active.filter((site) => site.from <= from && from <= site.to);
+    if (!here.length) continue;
+    const next = dates[index + 1];
+    periods.push({ from, to: next ? addDays(next, -1) : last, sites: here });
+  }
+  return periods;
 }
 
 /** One that belongs in the period. */
@@ -87,15 +130,31 @@ export function selectStations(
   interval: SetInterval,
 ): StationsOfPeriod {
   const dates = datesOfSteps(period, interval);
-  const place = (station: ClimateStation): SelectedStation => {
-    const { sites } = station;
-    const site = sites.findLast(({ from, to }) => from <= dates.last && to >= dates.first);
+  type Placement = SelectedStation & { inArea: boolean };
+  const matches = (site: SelectedStation['site']) => {
+    if (selection.by === 'list') return true;
+    if (selection.by === 'state') return selection.stateOf(site) === selection.state;
+    return distanceKm(selection.point, site.point) <= selection.radiusKm;
+  };
+  const place = (station: ClimateStation): Placement => {
+    const locations = sitePeriods(station, dates);
+    const outside: { from: string; to: string }[] = [];
+    let inside: StationSite | undefined;
+    for (const { from, to, sites } of locations) {
+      const match = sites.findLast(matches);
+      if (match) inside = match;
+      else if (locations.length > 1) outside.push({ from, to });
+    }
+    const at = inside ?? locations.at(-1)?.sites.at(-1) ?? station;
     const span = inventory.get(station.id);
-    const at = site ?? station;
     const closure = findClosure(station, dates.first);
     const wasClosed =
       closure && closure.to >= dates.last && addDays(closure.from, SILENT_DAYS) <= dates.first;
     return {
+      // Some records predate DWD's first site. Use the latest site for selection only.
+      inArea: locations.length === 0 ? matches(station) : inside !== undefined,
+      locations,
+      ...(outside.length > 0 && { outside }),
       site: at,
       station,
       ...(span && { span }),
@@ -103,7 +162,7 @@ export function selectStations(
       ...(selection.by === 'circle' && { distanceKm: distanceKm(selection.point, at.point) }),
     };
   };
-  const isListed = (one: SelectedStation): one is ListedStation =>
+  const isListed = (one: Placement): one is Placement & ListedStation =>
     one.span !== undefined &&
     one.closure === undefined &&
     belongsInPeriod(one.span, period, interval);
@@ -118,10 +177,7 @@ export function selectStations(
   const all = Array.from(inventory.keys(), (id) => stations.get(id))
     .filter((station) => station !== undefined)
     .map(place);
-  const inArea =
-    selection.by === 'circle'
-      ? all.filter(({ distanceKm: km = Infinity }) => km <= selection.radiusKm)
-      : all.filter(({ site }) => selection.stateOf(site) === selection.state);
+  const inArea = all.filter((one) => one.inArea);
   const byDistance = (a: SelectedStation, b: SelectedStation) =>
     (a.distanceKm ?? 0) - (b.distanceKm ?? 0) || compareNames(a.station.name, b.station.name);
   const listed = inArea.filter(isListed).sort(byDistance);

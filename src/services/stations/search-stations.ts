@@ -50,7 +50,7 @@ export interface StationSearch {
   /** Words of the name, in any order. */
   readonly query?: string | undefined;
   readonly state?: GermanState | undefined;
-  /** Stations with none of the elements fit too. */
+  /** A station with no series may be shown unless a date or reporting filter requires one. */
   readonly withoutElements?: boolean;
 }
 
@@ -71,6 +71,11 @@ export function searchStations(
 ): StationHit[] {
   const now = new Date();
   const { near, query, state } = search;
+  const allowEmpty =
+    search.withoutElements &&
+    !search.activeOnly &&
+    search.dataAfter === undefined &&
+    search.dataBefore === undefined;
   const hits: StationHit[] = [];
   for (const station of query === undefined ? stations : havingWords(stations, query)) {
     const km = near && distanceKm(near.point, station.point);
@@ -81,7 +86,7 @@ export function searchStations(
       return span ? [{ element, interval: search.interval, ...span }] : [];
     });
     const fits = coverage.some((span) => meetsDates(span, search, now));
-    if (!fits && !(search.withoutElements && coverage.length === 0)) continue;
+    if (!fits && !(allowEmpty && coverage.length === 0)) continue;
     // Last, because it is the slowest check.
     if (state && stateOf?.(station) !== state) continue;
 

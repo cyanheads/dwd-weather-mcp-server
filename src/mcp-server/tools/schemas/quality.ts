@@ -5,7 +5,7 @@
 
 import type { z } from '@cyanheads/mcp-ts-core';
 import { isDoubtful, qualityFlagText, qualityLevelText } from '@/services/climate/quality.js';
-import type { qualityOutput } from './climate-output.js';
+import type { qualityLegendOutput, qualityOutput } from './climate-output.js';
 
 export const QUALITY_CHOICES = ['doubtful', 'all'] as const;
 
@@ -19,7 +19,24 @@ export function shownQuality(
 ): z.infer<typeof qualityOutput> | undefined {
   if (shown === 'doubtful' ? !isDoubtful(flag) : (flag ?? level) === undefined) return;
   return {
-    ...(flag !== undefined && { flag, flag_text: qualityFlagText(flag) }),
-    ...(level !== undefined && { level, level_text: qualityLevelText(level) }),
+    ...(flag !== undefined && { flag }),
+    ...(level !== undefined && { level }),
+  };
+}
+
+/** Explain only the ratings shown on this page, once per code and kind in order of appearance. */
+export function qualityLegend(
+  ratings: Iterable<z.infer<typeof qualityOutput>>,
+): z.infer<typeof qualityLegendOutput> {
+  const flags = new Set<number>();
+  const levels = new Set<number>();
+  for (const { flag, level } of ratings) {
+    if (flag !== undefined) flags.add(flag);
+    if (level !== undefined) levels.add(level);
+  }
+  if (flags.size === 0 && levels.size === 0) return;
+  return {
+    flags: Array.from(flags, (code) => ({ code, text: qualityFlagText(code) })),
+    levels: Array.from(levels, (code) => ({ code, text: qualityLevelText(code) })),
   };
 }

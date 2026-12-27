@@ -29,7 +29,7 @@ import {
   NOT_AVAILABLE,
   renderTable,
 } from '../render/markdown.js';
-import { addNotice, noticeTrailer } from '../render/notice.js';
+import { addNotice, noticeTrailer, refreshNotices } from '../render/notice.js';
 import { renderAttribution, renderResolved } from '../render/result-blocks.js';
 import { attributionOutput, dataAttribution } from '../schemas/attribution.js';
 import { locationInput, readLocation } from '../schemas/location-input.js';
@@ -227,7 +227,6 @@ export const getHealthForecast = tool(NAME, {
           .preprocess(enumText(PRODUCTS), z.enum(PRODUCTS))
           .describe('One forecast. bioweather is long.'),
       )
-      .max(4)
       .default([...DEFAULT_PRODUCTS])
       .describe('Forecasts to return. Default: pollen and uv.'),
   }),
@@ -362,6 +361,7 @@ export const getHealthForecast = tool(NAME, {
 
     const now = new Date();
     addNotice(ctx, [
+      ...refreshNotices(deadline, lacking),
       ...location.notices,
       ...issueNotices({ pollen, uv, thermal_stress: stress, bioweather }, now),
       pollen?.plants.every(({ days }) => days.every(({ level }) => level === '0'))

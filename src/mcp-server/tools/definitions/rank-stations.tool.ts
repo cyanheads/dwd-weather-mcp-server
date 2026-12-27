@@ -11,8 +11,9 @@ import {
   convertValue,
   type ElementName,
   getClimateElement,
-  getClimateLayer,
+  getWfsClimateLayer,
   meanOfExtremesNotice,
+  wfsChoices,
 } from '@/services/climate/elements.js';
 import { findMissingRecords } from '@/services/climate/missing-records.js';
 import {
@@ -43,7 +44,7 @@ import { addDays, daysBetween } from '@/services/time/calendar-date.js';
 import { datesCovered, parseDateInput, parseDateRange } from '@/services/time/date-input.js';
 import { renderDoubtful } from '../render/climate-blocks.js';
 import { type Column, fact, factList, joinBlocks, renderTable } from '../render/markdown.js';
-import { addNotice, noticeTrailer } from '../render/notice.js';
+import { addNotice, noticeTrailer, refreshNotices } from '../render/notice.js';
 import { renderAttribution, renderNextOffset } from '../render/result-blocks.js';
 import { attributionOutput, dataAttribution } from '../schemas/attribution.js';
 import {
@@ -60,6 +61,7 @@ const NAME = 'dwd_rank_stations';
 const MOST_ROWS = 100;
 const MOST_DAYS = 366;
 const MOST_DOUBTFUL = 20;
+const DATE_INPUT = { intervals: RANKING_LAYERS, field: 'date' } as const;
 
 /** A period that ends within this many days of today may reach past the newest values. */
 const DAYS_UNTIL_PUBLISHED = 3;
@@ -251,9 +253,8 @@ export const rankStations = tool(NAME, {
     {
       reason: 'element_not_in_interval',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'DWD has no daily, monthly or yearly values of the element.',
-      recovery:
-        'Choose an interval or period that DWD has for this element. dwd_get_observations serves all of them, and dwd_list_reference with topic elements lists them.',
+      when: 'There is no ranking of the element at the requested date precision.',
+      recovery: 'Send date at a listed precision. If none is listed, use dwd_get_observations.',
       thrownBy: 'service',
     },
     {
@@ -333,11 +334,16 @@ export const rankStations = tool(NAME, {
     if (month !== undefined && !all_time) {
       throw ctx.fail('period_conflict', 'month was sent without all_time.');
     }
+    const climate = getClimateElement(element);
     if (all_time && !hasRecordRanking(element, order)) {
       throw ctx.fail(
         'all_time_not_available',
         `There is no ranking of the ${order} ${element} in the whole record.`,
-        { element, order },
+        {
+          element,
+          order,
+          ...(!climate.layers.day && { recovery: { hint: wfsChoices(climate, DATE_INPUT).hint } }),
+        },
       );
     }
 
@@ -346,8 +352,8 @@ export const rankStations = tool(NAME, {
     const range = readRange(input, now);
     const layer: RankingLayer =
       date?.precision === 'month' || date?.precision === 'year' ? date.precision : 'day';
-    const { unit } = getClimateElement(element);
-    const series = getClimateLayer(element, layer);
+    const { unit } = climate;
+    const series = getWfsClimateLayer(element, layer, DATE_INPUT);
 
     let period: RankingPeriod;
     if (all_time) {
@@ -440,6 +446,7 @@ export const rankStations = tool(NAME, {
       span !== undefined &&
       span.last > latest;
     addNotice(ctx, [
+      ...refreshNotices(deadline),
       limit.notice?.(rows.length),
       isUnpublished
         ? `Values for ${span.last} are not published yet; the latest ${layer} is ${latest}.`
@@ -549,7 +556,7 @@ function readRange(
 
 /** Says where the list ends and what fills it. */
 function listNotices(
-  { end, hasMore, isCutShort, page, total }: NationalRanking,
+  { doubtful, end, hasMore, isCutShort, page, total }: NationalRanking,
   {
     offset,
     order,
@@ -574,7 +581,7 @@ function listNotices(
   }
   if (end) {
     const value = `${convertValue(end.value, series)} ${unit}`;
-    if (page.length === 0 && offset === 0) {
+    if (page.length === 0 && offset === 0 && doubtful.length === 0) {
       const better = order === 'highest' ? 'higher' : 'lower';
       const ending = isCutShort ? '' : ', and the list ends there';
       notices.push(`No station has a value of ${value} or ${better}${ending}.`);

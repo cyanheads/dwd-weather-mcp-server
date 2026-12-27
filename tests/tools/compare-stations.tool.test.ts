@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { htmlPage } from '../helpers/dwd-answers.js';
 import { type Answer, never, useFakeDwd } from '../helpers/fake-dwd.js';
 import { cellsAnswer, MAPS } from '../helpers/fake-map.js';
+import { keepPlaceIndex } from '../helpers/keep-place-index.js';
 import {
   type MeasuredRow,
   type Measurements,
@@ -42,6 +43,7 @@ import { pass, track, useFakeClock } from '../helpers/tracked-call.js';
 /** 10:00 in Germany. */
 useFakeClock('2026-12-24T09:00:00Z');
 const dwd = useFakeDwd();
+await keepPlaceIndex();
 
 type CompareStations =
   typeof import('@/mcp-server/tools/definitions/compare-stations.tool.js')['compareStations'];
@@ -380,6 +382,97 @@ describe('the rain of the flood on the Ahr', () => {
   });
 });
 
+describe('a change of site during the comparison', () => {
+  it.each([{ ...AROUND }, { ...FLOOD, state: 'RP' }, { ...FLOOD, station_ids: ['cdc:105'] }])(
+    'keeps both conflicting reports without asserting a move for %o',
+    async (input) => {
+      serve({
+        sites: [
+          ['105', 'Ahrbrück', '2011-06-01', '2026-12-31', '7.1', '51', '270'],
+          ['105', 'Ahrbrück', '2021-07-13', '2021-07-15', '6.9711', '50.4844', '195'],
+        ],
+        series: AHR_SERIES.filter(([code]) => code === '105'),
+        values: { P1D_RR: rowsOf('105', FLOOD_DAYS, [1, 2, 3, 4, 5, 6]) },
+      });
+      const listed = 'station_ids' in input;
+      const { data, text, trailer } = await get(input);
+      expect(data.stations).toMatchObject([
+        { id: 'cdc:105', elevation_m: listed ? 270 : 195, values: [1, 2, 3, 4, 5, 6] },
+      ]);
+      expect(text).toContain('50.4844');
+      expect(text).toContain('270');
+      for (const surface of [data.notice, trailer]) {
+        expect(surface).toContain('overlap');
+        expect(surface).not.toContain('moved');
+        if (listed) expect(surface).not.toContain('outside');
+        else expect(surface).toContain('2021-07-12 and 2021-07-16 to 2021-07-17');
+      }
+      const day = await get({ ...input, start: '2021-07-14', end: '2021-07-14' });
+      expect(day.data.stations).toMatchObject([{ values: [3] }]);
+      for (const surface of [day.data.notice, day.trailer]) {
+        expect(surface).toContain('overlap');
+        expect(surface).not.toMatch(/moved|outside/);
+      }
+    },
+  );
+
+  it.each([{ ...AROUND }, { ...FLOOD, state: 'RP' }, { ...FLOOD, station_ids: ['cdc:105'] }])(
+    'keeps every reading and identifies both locations for %o',
+    async (input) => {
+      serve({
+        sites: [
+          ['105', 'Ahrbrück', '2011-06-01', '2021-07-14', '6.9711', '50.4844', '195'],
+          ['105', 'Ahrbrück', '2021-07-15', '2026-12-31', '7.1', '51', '270'],
+        ],
+        series: AHR_SERIES.filter(([code]) => code === '105'),
+        values: { P1D_RR: rowsOf('105', FLOOD_DAYS, [1, 2, 3, 4, 5, 6]) },
+      });
+      const { data, text, trailer } = await get(input);
+      const first = { latitude: 50.4844, longitude: 6.9711, elevation_m: 195 };
+      const last = { latitude: 51, longitude: 7.1, elevation_m: 270 };
+      const listed = 'station_ids' in input;
+      expect(data.stations).toMatchObject([
+        {
+          ...(listed ? last : first),
+          state: listed ? 'Nordrhein-Westfalen' : 'Rheinland-Pfalz',
+          relocations: [
+            { ...first, from: '2011-06-01', to: '2021-07-14' },
+            { ...last, from: '2021-07-15', to: '2026-12-31' },
+          ],
+          values: [1, 2, 3, 4, 5, 6],
+        },
+      ]);
+      if ('place' in input) expect(data.stations[0]?.distance_km).toBe(1);
+      for (const surface of [data.notice, trailer]) {
+        expect(surface).toContain('Ahrbrück');
+        expect(surface).toContain('moved');
+        if (listed) expect(surface).not.toContain('outside');
+        else expect(surface).toContain('2021-07-15 to 2021-07-17');
+      }
+      expect(text).toContain('2011-06-01');
+      expect(text).toContain('2026-12-31');
+      expect(text).toContain('50.4844');
+      expect(text).toContain('270');
+    },
+  );
+
+  it('ignores a new description of the same site', async () => {
+    serve({
+      sites: [
+        ['105', 'Ahrbrück', '2011-06-01', '2021-07-14', '6.9711', '50.4844', '195'],
+        ['105', 'Ahrbrück', '2021-07-15', '2026-12-31', '6.9711', '50.4844', '195'],
+      ],
+      series: AHR_SERIES.filter(([code]) => code === '105'),
+      values: { P1D_RR: rowsOf('105', FLOOD_DAYS, 1) },
+    });
+    const { data, text } = await get(AROUND);
+    expect(data.stations).toMatchObject([{ id: 'cdc:105', elevation_m: 195, total: 6 }]);
+    expect(data.stations[0]).not.toHaveProperty('relocations');
+    expect(data.notice ?? '').not.toContain('moved');
+    expect(text).not.toContain('### Locations of');
+  });
+});
+
 /** A series of some stations from one time to another. */
 const recordsOf = (
   property: string,
@@ -642,6 +735,40 @@ describe('a page of the stations', () => {
     };
   };
   const ONE_DAY = { ...AROUND, end: '2021-07-14', start: '2021-07-14' };
+
+  it('pages only the first 100 distinct stations and leaves later ids unchecked', async () => {
+    vi.stubEnv('DWD_CLAMP_LIMITS', 'false');
+    serve(crowd(101));
+    const ids = Array.from({ length: 100 }, (_, i) => `cdc:${20_000 + i}`);
+    const input = {
+      ...FLOOD,
+      start: '2021-07-14',
+      end: '2021-07-14',
+      station_ids: [' CDC:20000 ', '', ...ids, ' ', 'cdc:20100', 'bad!', '10510'],
+      limit: 2,
+    };
+    const { data, trailer } = await get({ ...input, offset: 98 });
+    expect(idsOf(data)).toEqual(['cdc:20098', 'cdc:20099']);
+    expect(data.stations_total).toBe(100);
+    expect(data).not.toHaveProperty('next_offset');
+    for (const word of ['unchecked', 'cdc:20100', 'bad', '10510']) {
+      expect(data.notice).toContain(word);
+      expect(trailer).toContain(word);
+    }
+    expect(await read({ ...input, offset: 100 })).toMatchObject({
+      stations: [],
+      stations_total: 100,
+    });
+    expect((await read({ ...input, station_ids: [...ids, ' '] })).notice).toBeUndefined();
+  });
+
+  it('counts padded aliases once across 1,000 inputs', async () => {
+    serve();
+    const station_ids = [...Array(997).fill('cdc:105'), 'CDC:00105', ' ', 'cdc:3490'];
+    const result = await read({ ...FLOOD, station_ids });
+    expect(idsOf(result)).toEqual(['cdc:105', 'cdc:3490']);
+    expect(result.notice).not.toContain('unchecked');
+  });
 
   it('has 25 rows when no limit is sent', async () => {
     serve(crowd(26));
@@ -968,6 +1095,7 @@ describe('the quality of the values', () => {
     values: {
       P1D_RR: [
         { code: '105', flag: 1, level: 9, stamp: '2021-07-12', value: 9.6 },
+        { code: '161', flag: 5, level: 7, stamp: '2021-07-13', value: 4.4 },
         { code: '105', flag: 5, level: 7, stamp: '2021-07-13', value: 13.9 },
         { code: '105', flag: '-999', level: 3, stamp: '2021-07-14', value: 0 },
         { code: '105', flag: '', level: '', stamp: '2021-07-15', value: 0 },
@@ -976,14 +1104,53 @@ describe('the quality of the values', () => {
       ],
     },
   };
-  const OBJECTED = {
-    flag: 5,
-    flag_text: 'objected to',
-    level: 7,
-    level_text: 'second check done, before correction',
-    time: '2021-07-13',
-  };
-  const FORMALLY = { flag: 7, flag_text: 'formally objected to', time: '2021-07-16' };
+  const OBJECTED = { flag: 5, level: 7, time: '2021-07-13' };
+  const FORMALLY = { flag: 7, time: '2021-07-16' };
+
+  it('keeps repeated flag zero once and leaves the off-page station’s levels out', async () => {
+    serve({
+      values: {
+        P1D_RR: [
+          ...rowsOf('105', FLOOD_DAYS, 0).map((row) => ({ ...row, flag: 0, level: '' })),
+          ...rowsOf('161', FLOOD_DAYS, 1),
+        ],
+      },
+    });
+    const input = { ...FLOOD, ...listOf('105', '161'), limit: 1, quality: 'all' as const };
+    const first = await get(input);
+    expect(first.data).toMatchObject({
+      quality_legend: { flags: [{ code: 0, text: 'not flagged' }], levels: [] },
+    });
+    expect(first.text.match(/not flagged/g)).toHaveLength(1);
+    const second = await get({ ...input, offset: 1 });
+    expect(second.data).toMatchObject({
+      quality_legend: {
+        flags: [{ code: 3, text: 'confirmed, objection rejected' }],
+        levels: [{ code: 10, text: 'check finished, all corrections finished' }],
+      },
+    });
+    expect(second.text).not.toContain('not flagged');
+  });
+
+  it('explains each kind of code once across the stations on the page', async () => {
+    serve(DOUBTFUL);
+    const input = { ...FLOOD, ...listOf('105', '161') };
+    const { data, text } = await get(input);
+    expect(data.stations.map(({ quality }) => quality)).toEqual([[OBJECTED, FORMALLY], [OBJECTED]]);
+    expect(data).toMatchObject({
+      quality_legend: {
+        flags: [
+          { code: 5, text: 'objected to' },
+          { code: 7, text: 'formally objected to' },
+        ],
+        levels: [{ code: 7, text: 'second check done, before correction' }],
+      },
+    });
+    expect(text.match(/second check done, before correction/g)).toHaveLength(1);
+    const beyond = await get({ ...input, offset: 2 });
+    expect(beyond.data).not.toHaveProperty('quality_legend');
+    expect(beyond.text).not.toContain('Quality legend');
+  });
 
   it('is told for the doubtful ones, whose values stay in the list', async () => {
     serve(DOUBTFUL);
@@ -994,26 +1161,33 @@ describe('the quality of the values', () => {
 
   it('is told for all that have any on request', async () => {
     serve(DOUBTFUL);
-    const { stations } = await read({ ...FLOOD, ...listOf('105'), quality: 'all' });
-    expect(stations[0]?.quality).toEqual([
-      {
-        flag: 1,
-        flag_text: 'no objections; whether the value was checked can only be told from the level',
-        level: 9,
-        level_text: 'not all parameters corrected',
-        time: '2021-07-12',
-      },
+    const data = await read({ ...FLOOD, ...listOf('105'), quality: 'all' });
+    expect(data.stations[0]?.quality).toEqual([
+      { flag: 1, level: 9, time: '2021-07-12' },
       OBJECTED,
-      { level: 3, level_text: 'automatic check and correction', time: '2021-07-14' },
+      { level: 3, time: '2021-07-14' },
       FORMALLY,
-      {
-        flag: 9,
-        flag_text: 'not explained by DWD',
-        level: 4,
-        level_text: 'not explained by DWD',
-        time: '2021-07-17',
-      },
+      { flag: 9, level: 4, time: '2021-07-17' },
     ]);
+    expect(data).toMatchObject({
+      quality_legend: {
+        flags: [
+          {
+            code: 1,
+            text: 'no objections; whether the value was checked can only be told from the level',
+          },
+          { code: 5, text: 'objected to' },
+          { code: 7, text: 'formally objected to' },
+          { code: 9, text: 'not explained by DWD' },
+        ],
+        levels: [
+          { code: 9, text: 'not all parameters corrected' },
+          { code: 7, text: 'second check done, before correction' },
+          { code: 3, text: 'automatic check and correction' },
+          { code: 4, text: 'not explained by DWD' },
+        ],
+      },
+    });
   });
 });
 
@@ -1597,7 +1771,7 @@ describe('a call that cannot be answered', () => {
     ['limit', { limit: 0 }],
     ['limit', { limit: 2.5 }],
     ['offset', { offset: -1 }],
-    ['station_ids', { station_ids: Array(101).fill('cdc:105') }],
+    ['station_ids', { station_ids: Array(1001).fill('cdc:105') }],
     ['station_ids', { station_ids: [`cdc:${'1'.repeat(200)}`] }],
     ['state', { state: 'x'.repeat(201) }],
     ['start', { start: '2'.repeat(201) }],
@@ -1836,11 +2010,16 @@ function readBack(blocks: readonly ReadBlock[], quote: ReadBlock | undefined, tr
   const QUALITY = {
     Flag: 'flag',
     Level: 'level',
-    'Meaning of the flag': 'flag_text',
-    'Meaning of the level': 'level_text',
     Time: 'time',
   };
   const GAP = { From: 'from', Open: 'open', To: 'to', 'Values missing': 'missing' };
+  const meanings = table('Quality legend', { Code: 'code', Meaning: 'text' });
+  if (meanings.length) {
+    result.quality_legend = {
+      flags: meanings.filter(({ Kind }) => Kind === 'Flag').map(({ Kind, ...entry }) => entry),
+      levels: meanings.filter(({ Kind }) => Kind === 'Level').map(({ Kind, ...entry }) => entry),
+    };
+  }
   const ofStation = (heading: string, names: Readonly<Record<string, string>>, title: string) =>
     table(heading, names)
       .filter(({ Station }) => Station === title)

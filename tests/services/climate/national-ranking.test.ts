@@ -334,6 +334,16 @@ describe('a range', () => {
     expect(await measurementQueries(dwd.sent)).toHaveLength(4);
   });
 
+  const repeated = { element: 'precipitation', period: YEAR, repeatStations: true } as const;
+
+  it('reads just the first block for a small page with repeated stations', async () => {
+    serve({ P1D_RR: steps(6) });
+    const result = await rank(repeated);
+    expect(result.page).toHaveLength(10);
+    expect(result.hasMore).toBe(true);
+    expect(await measurementQueries(dwd.sent)).toMatchObject([{ count: '400' }]);
+  });
+
   it('is asked once when stations may repeat, and one summit fills the list', async () => {
     serve({ P1D_RR: steps(6) });
     const result = await rank({
@@ -346,12 +356,57 @@ describe('a range', () => {
     expect(result.page.slice(0, 66).every(({ stationId }) => stationId === 'cdc:1')).toBe(true);
     expect(linesOf(result).slice(65, 68)).toEqual(['366. 1 563.5', '367. 2 500', '368. 2 499.9']);
     expect(result).toMatchObject({
-      end: { tiesMissing: false, value: 496.8 },
-      hasMore: false,
-      total: 399,
+      end: { tiesMissing: false, value: 393.4 },
+      hasMore: true,
     });
-    expect(result.page).toHaveLength(99);
-    expect(await measurementQueries(dwd.sent)).toHaveLength(1);
+    expect(result.page).toHaveLength(100);
+    expect(result).not.toHaveProperty('total');
+    expect(await measurementQueries(dwd.sent)).toMatchObject([{ count: '800' }]);
+  });
+
+  it('keeps the state and sort order when doubtful values force a wider read', async () => {
+    const codes = ['1443', '1346', '1550'];
+    const rows = steps(3).map((value, i) => ({
+      ...value,
+      code: String(codes[Math.floor(i / 366)]),
+      flag: i >= 366 && i < 666 ? 5 : 3,
+    }));
+    serve({ P1D_RR: rows });
+    const result = await rank({
+      ...repeated,
+      order: 'lowest',
+      state: regions.findState('BW'),
+      limit: 100,
+    });
+    expect(result).toMatchObject({ total: 432, hasMore: true });
+    expect(result.page).toHaveLength(100);
+    expect(result.doubtful).toHaveLength(300);
+    expect(linesOf(result).slice(65, 67)).toEqual(['66. 1346 170', '67. 1443 263.5']);
+    const queries = await measurementQueries(dwd.sent);
+    expect(queries.map(({ count }) => count)).toEqual(['400', '5000']);
+    expect(queries[1]?.filter).toBe(queries[0]?.filter);
+  });
+
+  it('uses the same deadline when a tie fills the first read', async () => {
+    const values = measurementAnswer({ P1D_RR: steps(2).map((item) => ({ ...item, value: 0 })) });
+    dwd.answer(CLIMATE, slowly(30_000, values), slowly(30_000, values));
+    const call = track(rank(repeated));
+    await pass(52_000);
+    expect(call).toMatchObject({
+      error: { code: JsonRpcErrorCode.Timeout, data: { reason: 'upstream_timeout' } },
+      settledAtMs: 52_000,
+    });
+    await pass(8_000);
+    expect((await rank(repeated)).total).toBe(732);
+    expect(await measurementQueries(dwd.sent)).toMatchObject([{ count: '400' }, { count: '5000' }]);
+  });
+
+  it('propagates failure of the wider read', async () => {
+    const values = measurementAnswer({ P1D_RR: steps(2).map((item) => ({ ...item, value: 0 })) });
+    dwd.answer(CLIMATE, values, htmlPage(504));
+    await expect(rank(repeated)).rejects.toMatchObject({
+      data: { reason: 'upstream_unavailable' },
+    });
   });
 
   it('says that equal values may be missing when nothing but them was sent', async () => {

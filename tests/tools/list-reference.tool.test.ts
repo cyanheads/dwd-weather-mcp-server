@@ -111,14 +111,14 @@ function expectedText({ data_status_as_of, entries, notice, summary, title, topi
 }
 
 describe('the published tool', () => {
-  it('takes a topic and an optional filter, and declares no error', () => {
+  it('takes a topic and an optional filter, and declares the wordless filter error', () => {
     const { properties, required } = publishedInput(listReference.input);
     expect(Object.keys(properties)).toEqual(['topic', 'filter']);
     expect(required).toEqual(['topic']);
     const topics = (properties.topic?.enum ?? []) as string[];
     expect([...topics].sort()).toEqual(Object.keys(TOPICS));
     expect(properties.filter).toMatchObject({ maxLength: 200, type: 'string' });
-    expect(listReference).not.toHaveProperty('errors');
+    expect(listReference.errors).toMatchObject([{ reason: 'filter_without_words' }]);
     expect(listReference.annotations).toEqual({
       idempotentHint: true,
       openWorldHint: false,
@@ -190,6 +190,20 @@ describe('a topic', () => {
 });
 
 describe('a filter', () => {
+  it.each(['---', '...', '???', '-', '\u0301'])('rejects a wordless filter %j', async (filter) => {
+    const result = await run({ filter, topic: 'regions' });
+    expect(result.isError).toBe(true);
+    expect(result.data).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.ValidationError,
+        data: {
+          reason: 'filter_without_words',
+          recovery: { hint: expect.stringContaining('Bayern') },
+        },
+      },
+    });
+    expect(result.text).toContain('filter_without_words');
+  });
   it('keeps what matches, in the order of the list, without a notice', async () => {
     const { data, trailer } = await look({ filter: 'level 4 hail', topic: 'warning_events' });
     expect(data.entries.map(({ code }) => code)).toEqual(['49', '95', '96']);
@@ -201,7 +215,7 @@ describe('a filter', () => {
     expect((await look({ filter, topic: 'regions' })).data.entries).toHaveLength(TOPICS.regions);
   });
 
-  it.each(['tornado', '???', '-'])(
+  it.each(['tornado', 'notarealword', '999999'])(
     'that keeps nothing says so on both surfaces, with title and summary: %j',
     async (filter) => {
       const { data, text, trailer } = await look({ filter, topic: 'warning_events' });
@@ -227,6 +241,18 @@ describe('a filter', () => {
 });
 
 describe('data_status after real calls', () => {
+  it('distinguishes the packaged lists from later map reads', async () => {
+    recordRead('places');
+    const { data, text } = await look({ topic: 'data_status' });
+    const places = data.entries.find(({ code }) => code === 'places');
+    expect(places?.details).toMatchObject({
+      last_read: '2026-12-24T09:00:00Z',
+      lists_extracted_on: '2026-12-23',
+    });
+    expect(places?.description).toContain('Packaged place lists extracted on 2026-12-23');
+    expect(text).toContain('Packaged place lists extracted on 2026-12-23');
+    expect(data.entries.filter((entry) => entry.details?.lists_extracted_on)).toHaveLength(1);
+  });
   const PATH = '/weather/weather_reports/poi/10803-BEOB.csv';
   const request = (parse: DwdRequest<unknown>['parse']): DwdRequest<unknown> => ({
     limit: 'text_file',

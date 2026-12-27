@@ -193,6 +193,7 @@ describe('the rows of a SQL table', () => {
         station_id: 'cdc:1443',
         temperature_max: 30.1,
         temperature_max_flag: 5,
+        temperature_max_level: 3,
         time: '1970-01-01',
       },
       {
@@ -200,6 +201,7 @@ describe('the rows of a SQL table', () => {
         station_id: 'cdc:1443',
         temperature_max: 28,
         temperature_max_flag: 3,
+        temperature_max_level: 10,
         time: '1970-01-02',
       },
       {
@@ -214,9 +216,35 @@ describe('the rows of a SQL table', () => {
         station_id: 'cdc:1443',
         temperature_max: 0,
         temperature_max_flag: 3,
+        temperature_max_level: 10,
         time: '1970-01-05',
       },
     ]);
+  });
+
+  it('marks a ten-minute row only when a value present in it is preliminary', () => {
+    const records: NamedRecord[] = [
+      {
+        element: 'temperature',
+        preliminaryFrom: 1,
+        record: recordOf([{ step: 1, value: 1 }], '10min'),
+      },
+      {
+        element: 'precipitation',
+        record: recordOf(
+          [
+            { step: 1, value: 2 },
+            { step: 2, value: 0 },
+          ],
+          '10min',
+        ),
+      },
+    ];
+    const table = toSqlTable(records, unionOfSteps(records), {
+      interval: '10min',
+      stationId: 'cdc:1443',
+    });
+    expect([...table.rows].map(({ preliminary }) => preliminary)).toEqual([true, false]);
   });
 
   it.each([
@@ -235,6 +263,7 @@ describe('the rows of a SQL table', () => {
       ['station_id', 'VARCHAR'],
       ['temperature', 'DOUBLE'],
       ['temperature_flag', 'INTEGER'],
+      ['temperature_level', 'INTEGER'],
     ]);
     expect(columns[2]).toMatchObject({ unit: '°C' });
     expect([...rows]).toEqual([{ station_id: 'cdc:1443', temperature: 7.5, time: expected }]);

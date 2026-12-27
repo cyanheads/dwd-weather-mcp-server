@@ -1,6 +1,6 @@
 # dwd-weather-mcp-server - Directory Structure
 
-Generated on: 2026-12-24 19:21:48
+Generated on: 2026-12-27 15:44:36
 
 ```text
 dwd-weather-mcp-server/
@@ -28,6 +28,7 @@ dwd-weather-mcp-server/
 │   └── template.md
 ├── data/
 │   ├── centres.csv
+│   ├── extracted-on.txt
 │   ├── municipalities.csv
 │   ├── README.md
 │   └── warning-cells.csv
@@ -137,7 +138,6 @@ dwd-weather-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   ├── tree.ts
 │   └── update-places.ts
@@ -322,6 +322,7 @@ dwd-weather-mcp-server/
 │   │   ├── fake-map.ts
 │   │   ├── forecast-file.ts
 │   │   ├── health-server.ts
+│   │   ├── keep-place-index.ts
 │   │   ├── measurement-server.ts
 │   │   ├── normals-files.ts
 │   │   ├── outlook-files.ts
@@ -491,8 +492,10 @@ dwd-weather-mcp-server/
 │   │   ├── get-station-climate.tool.test.ts
 │   │   ├── get-warnings.tool.test.ts
 │   │   ├── get-weather.tool.test.ts
+│   │   ├── interval-recovery.test.ts
 │   │   ├── list-reference.tool.test.ts
-│   │   └── rank-stations.tool.test.ts
+│   │   ├── rank-stations.tool.test.ts
+│   │   └── refresh-notices.test.ts
 │   └── server-instructions.test.ts
 ├── .dockerignore
 ├── .env.example

@@ -116,6 +116,7 @@ const inventories = new SharedLoad<Inventory>({
     );
   },
   maxEntries: SERIES_BY_PROPERTY.size,
+  reportRefreshFailure: true,
   source: 'inventory',
 });
 
@@ -202,6 +203,7 @@ const archiveInventories = new SharedLoad<Inventory>({
     return parseArchiveStationList(text, zipStations, path);
   },
   maxEntries: Math.max(1, ARCHIVE_ONLY_SERIES.length),
+  reportRefreshFailure: true,
   source: 'hourly_archive',
 });
 
@@ -232,7 +234,10 @@ export async function fetchStationInventories(
   ids: readonly string[],
   deadline: Deadline,
   { includeArchive = true }: { readonly includeArchive?: boolean } = {},
-): Promise<ReadonlyMap<string, readonly SeriesSpan[]>> {
+): Promise<{
+  stations: ReadonlyMap<string, readonly SeriesSpan[]>;
+  unavailable: readonly ElementName[];
+}> {
   const [wfsSpans, archiveMaps] = await Promise.all([
     fetchRows(
       {
@@ -256,17 +261,17 @@ export async function fetchStationInventories(
     includeArchive
       ? Promise.all(
           ARCHIVE_ONLY_SERIES.map(
-            async (series): Promise<[string, Inventory | undefined]> => [
-              `${series.element}:${series.interval}`,
+            async (series): Promise<[ElementName, Inventory | undefined]> => [
+              series.element,
               await ifReadable(getInventory(series.element, series.interval, deadline)),
             ],
           ),
         )
-      : Promise.resolve<[string, Inventory | undefined][]>([]),
+      : [],
   ]);
 
-  const archiveByKey = new Map(archiveMaps);
-  return new Map(
+  const archiveByElement = new Map(archiveMaps);
+  const stations = new Map(
     [...wfsSpans].map(([id, ofStation]) => [
       id,
       CLIMATE_ELEMENTS.flatMap(({ layers, name }) =>
@@ -275,12 +280,14 @@ export async function fetchStationInventories(
           if (!layer) return [];
           const span = layer.property
             ? ofStation.get(layer.property)
-            : archiveByKey.get(`${name}:${interval}`)?.get(id);
+            : archiveByElement.get(name)?.get(id);
           return span ? [{ element: name, interval, ...span }] : [];
         }),
       ),
     ]),
   );
+  const unavailable = archiveMaps.flatMap(([name, map]) => (map ? [] : [name]));
+  return { stations, unavailable };
 }
 
 /** The first day of a span, `YYYY-MM-DD`, whatever its interval. */

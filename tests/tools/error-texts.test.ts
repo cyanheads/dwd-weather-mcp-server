@@ -1,6 +1,7 @@
 /**
  * @fileoverview The error rows that tools repeat for failures of the service layer, against the errors that layer
- * throws. A client reads the rows before a call and the error after it, so both have to say the same.
+ * throws. A client reads the rows before a call and the error after it. Interval errors expand the
+ * declared advice with the actual choices for the requested element.
  * @module tests/tools/error-texts.test
  */
 
@@ -60,6 +61,22 @@ const SPECIAL_TEXTS: Readonly<Record<string, readonly string[]>> = {
   location_missing: ['dwd_get_observations', 'dwd_get_station_climate', 'dwd_get_weather'],
 };
 
+/** The concrete choices are checked in the comparison, climate and ranking contract tests. */
+const intervalAdvice = new Map([
+  [
+    'dwd_compare_stations',
+    'Choose an interval listed for comparison. For hourly wind_gust_max and vapor_pressure use dwd_get_observations per station.',
+  ],
+  [
+    'dwd_get_station_climate',
+    'Choose a listed period and match target to it. If none is listed, use dwd_get_observations.',
+  ],
+  [
+    'dwd_rank_stations',
+    'Send date at a listed precision. If none is listed, use dwd_get_observations.',
+  ],
+]);
+
 const rows = allToolDefinitions.flatMap(({ errors: declared = [], name }) =>
   declared
     .filter(({ thrownBy }) => thrownBy === 'service')
@@ -86,7 +103,11 @@ describe('error rows for the service layer', () => {
     ({ name, reason, row }) => {
       const { code, recovery, retryable } = row;
       const which = SPECIAL_TEXTS[reason]?.includes(name) ? 1 : 0;
-      expect({ code, reason, recovery, retryable }).toEqual(thrownByReason.get(reason)?.[which]);
+      const expected = thrownByReason.get(reason)?.[which];
+      const advice = reason === 'element_not_in_interval' && intervalAdvice.get(name);
+      expect({ code, reason, recovery, retryable }).toEqual(
+        advice ? { ...expected, recovery: advice } : expected,
+      );
     },
   );
 });

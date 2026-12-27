@@ -7,7 +7,7 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { htmlPage } from '../helpers/dwd-answers.js';
 import { type Answer, delayed, never, useFakeDwd } from '../helpers/fake-dwd.js';
 import { BACKUP_MAPS, MAPS } from '../helpers/fake-map.js';
@@ -26,6 +26,7 @@ import {
   UV_TOWNS,
   uvFile,
 } from '../helpers/health-server.js';
+import { keepPlaceIndex } from '../helpers/keep-place-index.js';
 import { northOf } from '../helpers/points-around.js';
 import { type ReadBlock, readMarkdown } from '../helpers/read-markdown.js';
 import { STATION_LIST, stationListAnswer } from '../helpers/station-list.js';
@@ -41,16 +42,7 @@ type GetHealth =
   typeof import('@/mcp-server/tools/definitions/get-health-forecast.tool.js')['getHealthForecast'];
 type Input = Parameters<typeof runToolContract<GetHealth>>[1];
 
-beforeAll(async () => {
-  const [index, regions] = await Promise.all([
-    import('@/services/places/place-index.js'),
-    import('@/services/places/regions.js'),
-  ]);
-  await index.getPlaceIndex();
-  // The real modules, kept for every start of the tool: reading the lists of places takes longer than a test.
-  vi.doMock('@/services/places/place-index.js', () => ({ ...index }));
-  vi.doMock('@/services/places/regions.js', () => ({ ...regions }));
-});
+await keepPlaceIndex();
 
 /** The tool of a process that has just started and has read nothing from DWD yet. */
 let tool: GetHealth;
@@ -814,13 +806,16 @@ describe('several calls', () => {
 
 describe('the input', () => {
   it('takes products as people write them', async () => {
-    const data = await ask({ ...FREIBURG, products: ['Thermal Stress', 'UV', 'BioWeather'] });
+    const data = await ask({
+      ...FREIBURG,
+      products: ['Thermal Stress', 'UV', 'BioWeather', ' uv ', 'thermal_stress'],
+    });
     expect(PRODUCTS.filter((name) => name in data)).toEqual(['uv', 'thermal_stress', 'bioweather']);
   });
 
   it.each<[string, Input]>([
     ['a product that there is not', { ...FREIBURG, products: ['ozone'] }],
-    ['a fifth product', { ...FREIBURG, products: [...ALL, 'uv'] }],
+    ['an unknown fifth product', { ...FREIBURG, products: [...ALL, 'ozone'] }],
     ['a latitude beyond the pole', { latitude: 90.1, longitude: 8 }],
   ])('refuses %s without asking DWD', async (_what, input) => {
     const { isError } = await run(input);
