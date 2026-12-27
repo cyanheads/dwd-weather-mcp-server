@@ -294,14 +294,8 @@ function retryDelayMs(error: unknown): number | undefined {
       ? error.code === JsonRpcErrorCode.ServiceUnavailable
       : RETRIED_STATUSES.has(status);
   if (!retried) return;
-  return Math.max(RETRY_DELAY_MS, retryAfterMs(error.data?.retryAfter));
-}
-
-/** The wait a `Retry-After` header asks for, which gives seconds or a date. 0 without one. */
-function retryAfterMs(header: unknown): number {
-  const seconds = Number(header ?? 0);
-  const ms = Number.isNaN(seconds) ? Date.parse(String(header)) - Date.now() : seconds * 1000;
-  return Number.isNaN(ms) ? 0 : ms;
+  const seconds = error.data?.retryAfter;
+  return typeof seconds === 'number' ? Math.max(RETRY_DELAY_MS, seconds * 1000) : RETRY_DELAY_MS;
 }
 
 interface RawAnswer extends FileFacts {

@@ -50,7 +50,7 @@ describe('dwd_list_reference', () => {
       fc.string({ maxLength: 200, unit: 'grapheme' }),
       fc.string({ maxLength: 3, unit: 'grapheme-ascii' }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(fc.constantFrom(...whole), texts, ({ topic, written }, filter) => {
         const kept = new Set(keptBy(topic, filter));
         expect([...kept]).toEqual(written.filter((entry) => kept.has(entry)));
@@ -77,7 +77,7 @@ describe('dwd_list_reference', () => {
         topic: fc.constant(topic),
       }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(asked, ({ entry, filter, topic }) => {
         expect(keptBy(topic, filter.join(' '))).toContain(entry);
       }),
@@ -137,7 +137,7 @@ describe('the dataframe tools, over a real table', () => {
       .map((rest) => `SELECT * FROM ${table} ${rest.join(' ')}`);
     const reasons = new Set<unknown>();
     await fc.assert(
-      fc.asyncProperty(statements, async (sql) => {
+      fc.property(statements, async (sql) => {
         const { result } = await server.call(tools.query, { sql });
         const { error } = result.structuredContent as {
           error?: { data?: { reason?: string } };

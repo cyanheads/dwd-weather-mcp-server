@@ -83,7 +83,7 @@ export function toSqlError(error: unknown, sql: string): unknown {
   if (cause === 'missing_table' || cause === 'canvas_not_found') return tableNotFound();
   // One of the errors above. It is already in the words for the caller.
   if (cause === 'table_not_found' || cause === 'result_too_large') return error;
-  if (error.message.startsWith('Out of Memory Error')) {
+  if (cause === DUCKDB_ERROR_REASONS.queryOutOfMemory) {
     return resultTooLarge('The query needs more memory than one query may use.');
   }
 

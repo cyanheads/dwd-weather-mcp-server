@@ -81,7 +81,7 @@ const MULTI_LINE = [
 ];
 
 /** 400 short texts made mostly of characters that mean something in Markdown. The seed keeps them the same. */
-const RANDOM = sample(
+const RANDOM = await sample(
   string({ maxLength: 12, unit: constantFrom(...'\\\\`*_[]()#+-.!|<>&~=:; \n\tab1é') }),
   { numRuns: 400, seed: 20261223 },
 );

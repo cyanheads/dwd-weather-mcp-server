@@ -431,6 +431,15 @@ describe('the length of the SQL', () => {
 });
 
 describe('an error of the engine', () => {
+  it('reports an exhausted query memory budget as a result too large', () => {
+    const failure = databaseError('Query memory exhausted', { reason: 'query_out_of_memory' });
+    expect(toSqlError(failure, 'SELECT 1')).toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      data: { reason: 'result_too_large' },
+      message: 'The query needs more memory than one query may use.',
+    });
+  });
+
   it('names the column that is missing, and those there are', async () => {
     const { cause, code, message, reason } = await failure(
       'SELECT temperature_min FROM {days} WHERE time IS NOT NULL',
