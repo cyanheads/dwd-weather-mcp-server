@@ -1,6 +1,6 @@
 # dwd-weather-mcp-server - Directory Structure
 
-Generated on: 2026-12-27 15:44:36
+Generated on: 2026-12-27 16:28:39
 
 ```text
 dwd-weather-mcp-server/
@@ -25,6 +25,7 @@ dwd-weather-mcp-server/
 │   └── settings.json
 ├── changelog/
 │   ├── 0.1.x/
+│   ├── 0.2.x/
 │   └── template.md
 ├── data/
 │   ├── centres.csv
