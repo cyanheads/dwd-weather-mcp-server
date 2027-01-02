@@ -14,10 +14,13 @@ export interface DayForecast {
   cloud_cover_mean_pct?: number | undefined;
   conditions?: Conditions | undefined;
   date: string;
+  global_radiation_wh_m2?: number | undefined;
+  ground_temperature_min_c?: number | undefined;
   hours_covered: number;
   hours_in_day: number;
   precipitation_mm?: number | undefined;
   precipitation_probability_pct?: number | undefined;
+  snow_mm?: number | undefined;
   sunshine_hours?: number | undefined;
   temperature_max_c?: number | undefined;
   temperature_min_c?: number | undefined;
@@ -66,14 +69,15 @@ export function summarizeDays(
       hours_covered: day.length,
       hours_in_day: calendar.hoursInDay(date),
       temperature_max_c: toTenths(hasExtremes ? highOf(date) : largest(temperatures)),
-      temperature_min_c: toTenths(
-        hasExtremes ? lowOf(date) : temperatures && Math.min(...temperatures),
-      ),
+      temperature_min_c: toTenths(hasExtremes ? lowOf(date) : smallest(temperatures)),
+      ground_temperature_min_c: toTenths(smallest(allValues(day, 'groundTemperatureC'))),
       precipitation_mm: toTenths(sum(allValues(day, 'precipitationMm'))),
+      snow_mm: toTenths(sum(allValues(day, 'snowMm'))),
       precipitation_probability_pct: toWhole(stepAt(addDays(date, 1), '06')?.rainChanceDayPct),
       wind_speed_max_kmh: toTenths(largest(allValues(day, 'windSpeedKmh'))),
       wind_gust_max_kmh: toTenths(largest(allValues(day, 'windGustKmh'))),
       sunshine_hours: toTenths(sunshineMin === undefined ? undefined : sunshineMin / 60),
+      global_radiation_wh_m2: toWhole(sum(allValues(day, 'globalRadiationWhM2'))),
       cloud_cover_mean_pct: cloudCover,
       conditions: code === undefined ? undefined : forecastConditions(code, cloudCover),
     });
@@ -89,6 +93,7 @@ function allValues(day: readonly ForecastStep[], field: NumberField): number[] |
 }
 
 const largest = (values: readonly number[] | undefined) => values && Math.max(...values);
+const smallest = (values: readonly number[] | undefined) => values && Math.min(...values);
 
 const sum = (values: readonly number[] | undefined) =>
   values?.reduce((total, value) => total + value, 0);

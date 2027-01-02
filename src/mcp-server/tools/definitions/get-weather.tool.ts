@@ -16,6 +16,7 @@ import {
 import { findCurrentReport } from '@/services/forecast/current-report.js';
 import { RAIN_CHANCE_WINDOW, summarizeDays } from '@/services/forecast/daily-summary.js';
 import { calendarAt } from '@/services/forecast/day-calendar.js';
+import { type FireDangerResult, findFireDanger } from '@/services/forecast/fire-danger.js';
 import { missingHours, readWindow, selectHours } from '@/services/forecast/hourly-window.js';
 import {
   type ChosenForecast,
@@ -33,10 +34,11 @@ import { type ChoicePlace, roundKm } from '@/services/stations/choose-station.js
 import { type ForecastPlace, findForecastPlace } from '@/services/stations/find-station.js';
 import type { ForecastPoint } from '@/services/stations/forecast-points.js';
 import type { ClimateStation } from '@/services/stations/station-index.js';
+import { toBerlinIso } from '@/services/time/berlin-time.js';
 import { parseDateRange } from '@/services/time/date-input.js';
 import { getWarningSummary, type WarningSummary } from '@/services/warnings/warning-summary.js';
 import { fact, factList, inline, joinBlocks, renderTable } from '../render/markdown.js';
-import { addNotice, noticeTrailer, refreshNotice } from '../render/notice.js';
+import { addNotice, noticeTrailer, refreshNotice, refreshNotices } from '../render/notice.js';
 import { renderAttribution, renderResolved } from '../render/result-blocks.js';
 import { attributionOutput, dataAttribution } from '../schemas/attribution.js';
 import { elevation } from '../schemas/climate-output.js';
@@ -51,9 +53,12 @@ const MOST_DAYS = 10;
 const NOTABLE_METRES = 300;
 
 const DETAILS = ['daily', 'hourly'] as const;
+const INCLUDES = ['fire_danger'] as const;
 
 /** A value DWD does not always give. */
 const value = (description: string) => z.number().optional().describe(description);
+const fireDangerLevel = (description: string) =>
+  z.literal([1, 2, 3, 4, 5]).optional().describe(description);
 
 const forecastConditions = z
   .object({
@@ -145,13 +150,20 @@ const dayOutput = z
     temperature_min_c: value(
       'Lowest temperature in °C, for 18:00 UTC the day before to 06:00 UTC. Far from Germany, the lowest hourly value of the day.',
     ),
+    ground_temperature_min_c: value(
+      'Lowest hourly temperature 5 cm above the ground across the hours covered of the calendar day, in °C; unlike temperature_min_c, this covers the calendar day rather than 18:00 to 06:00 UTC.',
+    ),
     precipitation_mm: value('Rain and melted snow of the hours covered, in mm.'),
+    snow_mm: value(
+      'Share of precipitation_mm falling as snow, as water equivalent in mm (not snow depth in cm).',
+    ),
     precipitation_probability_pct: value(
       'Chance of rain or snow in %, for the hours and amount in precipitation_probability_window.',
     ),
     wind_speed_max_kmh: value('Strongest hourly wind in km/h.'),
     wind_gust_max_kmh: value('Strongest gust in km/h.'),
     sunshine_hours: value('Hours of sunshine.'),
+    global_radiation_wh_m2: value('Global solar radiation of the hours covered, in Wh/m².'),
     cloud_cover_mean_pct: value('Mean cloud cover in %.'),
     conditions: forecastConditions.describe('The most important weather of the day.'),
   })
@@ -163,19 +175,60 @@ const hourOutput = z
       .string()
       .describe('ISO 8601. Sums, gusts, sunshine and chances cover the hour that ends here.'),
     temperature_c: value('Air temperature in °C.'),
+    ground_temperature_c: value('Temperature 5 cm above the ground in °C.'),
     dew_point_c: value('Dew point in °C.'),
     precipitation_mm: value('Rain and melted snow in mm.'),
+    snow_mm: value(
+      'Share of precipitation_mm falling as snow, as water equivalent in mm (not snow depth in cm).',
+    ),
     precipitation_probability_pct: value('Chance of more than 0.1 mm, in %.'),
     wind_speed_kmh: value('Wind in km/h.'),
     wind_gust_kmh: value('Strongest gust in km/h.'),
     wind_direction_deg: value('Direction the wind comes from, in degrees: 90 is east.'),
     cloud_cover_pct: value('Cloud cover in %.'),
     sunshine_min: value('Sunshine in minutes.'),
+    global_radiation_wh_m2: value('Global solar radiation in Wh/m².'),
     pressure_msl_hpa: value('Air pressure reduced to sea level, in hPa.'),
     visibility_km: value('Visibility in km.'),
     conditions: forecastConditions.describe('Weather at this time.'),
   })
   .describe('One hour. A field is absent when DWD has no value.');
+
+const fireDangerOutput = z
+  .object({
+    station: z
+      .object({
+        id: z.string().describe('Climate station id, such as cdc:3015.'),
+        name: z.string().describe('Station name as DWD writes it.'),
+        distance_km: z.number().describe('Distance from the place in kilometres.'),
+        elevation_m: elevation,
+      })
+      .describe('The DWD fire-danger station the forecast is for.'),
+    issued_at: z
+      .string()
+      .describe(
+        'When DWD issued the forecast, ISO 8601 in Europe/Berlin time (the earlier time when woodland and grassland differ).',
+      ),
+    days: z
+      .array(
+        z
+          .object({
+            date: z.string().describe('Calendar day in Europe/Berlin, YYYY-MM-DD.'),
+            woodland: fireDangerLevel(
+              'Forest fire danger level (WBI): 1 very low, 2 low, 3 moderate, 4 high, 5 very high. Meteorological danger potential, not a forest-entry ban. Absent when DWD gives no value or woodland could not be read.',
+            ),
+            grassland: fireDangerLevel(
+              'Grassland fire danger level (GLFI): 1 very low, 2 low, 3 moderate, 4 high, 5 very high. Meteorological danger potential for dry open grassland, not a fire ban. Absent when DWD gives no value or grassland could not be read.',
+            ),
+          })
+          .describe('One day of fire danger levels.'),
+      )
+      .describe('One row per calendar day from today, up to 7 days from issue and sliced to days.'),
+  })
+  .optional()
+  .describe(
+    'Forest and grassland fire danger forecast in Germany (levels 1 very low to 5 very high; meteorological potential, not a forest-entry ban). Only with include fire_danger; absent outside Germany or when unavailable.',
+  );
 
 const outputSchema = z.object({
   resolved: resolvedOutput,
@@ -201,6 +254,7 @@ const outputSchema = z.object({
       hourly: z.array(hourOutput).describe('One row per hour. Empty with detail daily.'),
     })
     .describe("DWD's forecast (MOSMIX)."),
+  fire_danger: fireDangerOutput,
   warnings: z
     .object({
       count: z
@@ -227,7 +281,7 @@ type Output = z.infer<typeof outputSchema>;
 
 export const getWeather = tool(NAME, {
   description:
-    "Get current measured conditions and DWD's forecast for up to 10 days for a place in Germany, or for coordinates anywhere DWD has a forecast point. Returns the latest station report, one row per calendar day, with detail hourly also one per hour, and how many official warnings are in force; dwd_get_warnings has their text. Station and forecast point are named with distance and elevation. For rain in the next two hours use dwd_get_rain_radar, for the weather of past days dwd_get_observations.",
+    "Get current measured conditions and DWD's forecast for up to 10 days for a place in Germany, or for coordinates anywhere DWD has a forecast point. Returns the latest station report, one row per calendar day (with snow share, 5 cm ground temperature and global radiation where DWD provides them), with detail hourly also one per hour, how many official warnings are in force (dwd_get_warnings has their text), and optionally 7-day forest and grassland fire danger levels in Germany with include fire_danger. Station and forecast point are named with distance and elevation. For rain in the next two hours use dwd_get_rain_radar, for the weather of past days dwd_get_observations.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -245,6 +299,16 @@ export const getWeather = tool(NAME, {
       .describe(
         'hourly adds one row per available hour ending in the next 24 hours or from start to end. The notice lists missing hours.',
       ),
+    include: z
+      .array(
+        z
+          .preprocess(enumText(INCLUDES), z.enum(INCLUDES))
+          .describe(
+            'fire_danger: 7-day forest (woodland) and grassland fire danger levels (1 very low to 5 very high) from the nearest active DWD fire-danger station in Germany.',
+          ),
+      )
+      .default([])
+      .describe('Extra forecasts to include. Default: none.'),
     start: optionalText.describe(
       'First hour wanted, only with detail hourly: today, tomorrow, a date, or a date and time such as 2026-07-01T15:00. A date is a day at the forecast point, a time without an offset German time. Default: now.',
     ),
@@ -398,12 +462,22 @@ export const getWeather = tool(NAME, {
       parseDateRange({ end: input.end }, now);
     }
 
+    const include = new Set(input.include);
     const target = await findTarget(query, input.station_id, deadline);
-    const [chosen, current, location, warnings] = await Promise.all([
-      findForecast(target, deadline),
+    // Chain optional fire-danger reads after MOSMIX resolves so they never compete ahead of the
+    // required forecast on opendata.dwd.de's 2-slot pacer, and send nothing if the forecast fails.
+    const forecastPromise = findForecast(target, deadline);
+    const fireDangerPromise = include.has('fire_danger')
+      ? forecastPromise.then((chosen) =>
+          chosen ? findFireDangerForTarget(target, limit.value, now, deadline) : undefined,
+        )
+      : undefined;
+    const [chosen, current, location, warnings, fireDanger] = await Promise.all([
+      forecastPromise,
       findCurrentReport(target.place, deadline),
       target.location,
       findWarnings(target.location, deadline),
+      fireDangerPromise,
     ]);
     if (!chosen) {
       const { latitude, longitude } = target.place.point;
@@ -441,17 +515,30 @@ export const getWeather = tool(NAME, {
       );
     }
 
+    const fireDangerBlock =
+      fireDanger && 'forecast' in fireDanger ? fireDanger.forecast : undefined;
+    const missingFireDangerSources = fireDanger
+      ? 'forecast' in fireDanger
+        ? fireDanger.forecast.unavailableSources
+        : fireDanger.unavailableSources
+      : [];
     const { lowestGroundM, resolved } = location;
     const metresAbove =
       lowestGroundM === undefined ? 0 : Math.round(point.elevationM - lowestGroundM);
     addNotice(ctx, [
       refreshNotice('forecasts', forecast.fallbackReadAt),
       refreshNotice('reports', 'missing' in current ? undefined : current.fallbackReadAt),
+      ...refreshNotices(deadline, missingFireDangerSources),
       limit.notice?.(daily.length),
       isHourly ? missingHours(steps, window, calendar) : undefined,
       ...daily
         .filter((day) => day.hours_covered !== day.hours_in_day)
         .map((day) => `${day.date} covers ${day.hours_covered} of ${day.hours_in_day} hours.`),
+      ...(fireDanger
+        ? 'forecast' in fireDanger
+          ? fireDanger.forecast.notices
+          : [fireDanger.notice]
+        : []),
       'isOld' in warnings && warnings.isOld
         ? `The warnings are those in DWD's file from ${calendar.toIso(warnings.snapshotTime)}. One issued after that is not counted.`
         : undefined,
@@ -508,6 +595,18 @@ export const getWeather = tool(NAME, {
         daily,
         hourly,
       },
+      ...(fireDangerBlock && {
+        fire_danger: {
+          station: {
+            id: fireDangerBlock.station.id,
+            name: fireDangerBlock.station.name,
+            distance_km: roundKm(fireDangerBlock.station.distanceKm),
+            elevation_m: fireDangerBlock.station.elevationM,
+          },
+          issued_at: toBerlinIso(fireDangerBlock.issuedAt),
+          days: [...fireDangerBlock.days],
+        },
+      }),
       ...('missing' in warnings
         ? { warnings: null, warnings_unavailable_reason: warnings.missing }
         : {
@@ -528,6 +627,7 @@ export const getWeather = tool(NAME, {
       renderResolved(resolved),
       renderCurrent(result),
       ...renderForecast(result.forecast),
+      result.fire_danger && renderFireDanger(result.fire_danger),
       renderWarnings(result),
       renderAttribution(attribution),
     ]);
@@ -637,6 +737,30 @@ async function findForecastNear(
   };
 }
 
+/** Gates optional fire-danger reads on Germany (`location.cells`) before making any upstream request. */
+async function findFireDangerForTarget(
+  target: Target,
+  requestedDays: number,
+  now: Date,
+  deadline: Deadline,
+): Promise<FireDangerResult> {
+  const { cells } = await target.location;
+  if (!cells) {
+    return {
+      notice:
+        "Without DWD's map server it is not known whether this point is in Germany, so fire danger forecasts were not read.",
+      unavailableSources: [],
+    };
+  }
+  if (cells.length === 0) {
+    return {
+      notice: 'Fire danger forecasts cover Germany only, and this point is outside Germany.',
+      unavailableSources: [],
+    };
+  }
+  return findFireDanger(target.place, requestedDays, now, deadline);
+}
+
 /** The warnings of the municipality, or a sentence on why they are not known. */
 async function findWarnings(
   location: Promise<PointAnywhere>,
@@ -737,11 +861,14 @@ function renderForecast(forecast: Output['forecast']): (string | undefined)[] {
           { heading: 'Code', show: ({ conditions }) => conditions?.code },
           { heading: 'Max (°C)', show: (day) => day.temperature_max_c },
           { heading: 'Min (°C)', show: (day) => day.temperature_min_c },
+          { heading: 'Ground min (°C)', show: (day) => day.ground_temperature_min_c },
           { heading: 'Precipitation (mm)', show: (day) => day.precipitation_mm },
+          { heading: 'Snow (mm)', show: (day) => day.snow_mm },
           { heading: 'Chance of rain (%)', show: (day) => day.precipitation_probability_pct },
           { heading: 'Wind (km/h)', show: (day) => day.wind_speed_max_kmh },
           { heading: 'Gusts (km/h)', show: (day) => day.wind_gust_max_kmh },
           { heading: 'Sunshine (h)', show: (day) => day.sunshine_hours },
+          { heading: 'Global radiation (Wh/m²)', show: (day) => day.global_radiation_wh_m2 },
           { heading: 'Cloud cover (%)', show: (day) => day.cloud_cover_mean_pct },
           { heading: 'Hours covered', show: (day) => day.hours_covered },
           { heading: 'Hours in day', show: (day) => day.hours_in_day },
@@ -754,18 +881,42 @@ function renderForecast(forecast: Output['forecast']): (string | undefined)[] {
           { heading: 'Conditions', show: ({ conditions }) => conditions?.text },
           { heading: 'Code', show: ({ conditions }) => conditions?.code },
           { heading: 'Temperature (°C)', show: (hour) => hour.temperature_c },
+          { heading: 'Ground (°C)', show: (hour) => hour.ground_temperature_c },
           { heading: 'Dew point (°C)', show: (hour) => hour.dew_point_c },
           { heading: 'Precipitation (mm)', show: (hour) => hour.precipitation_mm },
+          { heading: 'Snow (mm)', show: (hour) => hour.snow_mm },
           { heading: 'Chance of rain (%)', show: (hour) => hour.precipitation_probability_pct },
           { heading: 'Wind (km/h)', show: (hour) => hour.wind_speed_kmh },
           { heading: 'Gusts (km/h)', show: (hour) => hour.wind_gust_kmh },
           { heading: 'Wind from (°)', show: (hour) => hour.wind_direction_deg },
           { heading: 'Cloud cover (%)', show: (hour) => hour.cloud_cover_pct },
           { heading: 'Sunshine (min)', show: (hour) => hour.sunshine_min },
+          { heading: 'Global radiation (Wh/m²)', show: (hour) => hour.global_radiation_wh_m2 },
           { heading: 'Pressure (hPa)', show: (hour) => hour.pressure_msl_hpa },
           { heading: 'Visibility (km)', show: (hour) => hour.visibility_km },
         ]),
   ];
+}
+
+function renderFireDanger(fireDanger: NonNullable<Output['fire_danger']>): string {
+  const { days, issued_at, station } = fireDanger;
+  return joinBlocks([
+    '### Fire danger',
+    factList([
+      fact('Station', station.name),
+      fact('Station id', station.id),
+      fact('Station distance', station.distance_km, 'km'),
+      fact('Station elevation', station.elevation_m, 'm'),
+      fact('Issued at', issued_at),
+    ]),
+    days.length === 0
+      ? 'No fire danger days.'
+      : renderTable(days, [
+          { heading: 'Date', show: ({ date }) => date },
+          { heading: 'Woodland (1-5)', show: ({ woodland }) => woodland },
+          { heading: 'Grassland (1-5)', show: ({ grassland }) => grassland },
+        ]),
+  ]);
 }
 
 function renderWarnings({ warnings, warnings_unavailable_reason: reason }: Output): string {

@@ -21,6 +21,10 @@ export interface ForecastStep {
   readonly at: Date;
   readonly cloudCoverPct: number | undefined;
   readonly dewPointC: number | undefined;
+  /** Global solar radiation of the hour that ends here, in Wh/m². */
+  readonly globalRadiationWhM2: number | undefined;
+  /** Temperature 5 cm above the ground. */
+  readonly groundTemperatureC: number | undefined;
   /** Highest temperature of the 12 hours that end here, at two steps of a day only. */
   readonly highC: number | undefined;
   /** Lowest temperature of the 12 hours that end here, at two steps of a day only. */
@@ -31,6 +35,8 @@ export interface ForecastStep {
   readonly rainChanceDayPct: number | undefined;
   /** Chance of more than 0.1 mm. */
   readonly rainChanceHourPct: number | undefined;
+  /** Snow share of precipitation, as mm of water equivalent. */
+  readonly snowMm: number | undefined;
   readonly sunshineMin: number | undefined;
   readonly temperatureC: number | undefined;
   readonly visibilityKm: number | undefined;
@@ -62,8 +68,11 @@ const ELEMENTS = [
   'PPPP',
   'R101',
   'RR1c',
+  'RRS1c',
+  'Rad1h',
   'Rd02',
   'SunD1',
+  'T5cm',
   'TN',
   'TTT',
   'TX',
@@ -159,6 +168,7 @@ function readValues(element: Element, { times, values }: ForecastTexts): (number
 }
 
 const kelvinToCelsius = (kelvin: number) => kelvin - 273.15;
+const kilojoulesPerSqmToWhPerSqm = (kjPerM2: number) => kjPerM2 / 3.6;
 const metresPerSecondToKmh = (speed: number) => speed * 3.6;
 
 function parseForecast(id: string, archive: Uint8Array): PointForecast {
@@ -184,12 +194,15 @@ function parseForecast(id: string, archive: Uint8Array): PointForecast {
       at,
       cloudCoverPct: read('Neff') ?? read('N'),
       dewPointC: read('Td', kelvinToCelsius),
+      globalRadiationWhM2: read('Rad1h', kilojoulesPerSqmToWhPerSqm),
+      groundTemperatureC: read('T5cm', kelvinToCelsius),
       highC: read('TX', kelvinToCelsius),
       lowC: read('TN', kelvinToCelsius),
       precipitationMm: read('RR1c'),
       pressureMslHpa: read('PPPP', (pascal) => pascal / 100),
       rainChanceDayPct: read('Rd02'),
       rainChanceHourPct: read('R101'),
+      snowMm: read('RRS1c'),
       sunshineMin: read('SunD1', (seconds) => seconds / 60),
       temperatureC: read('TTT', kelvinToCelsius),
       visibilityKm: read('VV', (metres) => metres / 1000),

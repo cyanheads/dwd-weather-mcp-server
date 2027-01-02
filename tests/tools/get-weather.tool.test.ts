@@ -7,8 +7,9 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { gzipSync } from 'fflate';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { htmlPage } from '../helpers/dwd-answers.js';
+import { crlf, directoryListing, htmlPage } from '../helpers/dwd-answers.js';
 import { type Answer, delayed, never, useFakeDwd } from '../helpers/fake-dwd.js';
 import {
   BACKUP_MAPS,
@@ -85,7 +86,9 @@ const steady = (at: string): StepValues => ({
   PPPP: 101_300,
   R101: 20,
   RR1c: 0.1,
+  RRS1c: 0,
   SunD1: 600,
+  T5cm: 278.65,
   TTT: 280.15,
   Td: 278.15,
   VV: 20_000,
@@ -121,10 +124,59 @@ const IN_FORCE: readonly WarningInput[] = [
   { cells: ['809162000'], expires: '2026-12-24T18:00:00+01:00', severity: 'Extreme' },
 ];
 
+const WOODLAND_DIR =
+  '/climate_environment/CDC/derived_germany/fire_danger_index/woodland/forecast/recent/';
+const GRASSLAND_DIR =
+  '/climate_environment/CDC/derived_germany/fire_danger_index/grassland/forecast/recent/';
+const WOODLAND_FOLDER = `opendata.dwd.de${WOODLAND_DIR}`;
+const GRASSLAND_FOLDER = `opendata.dwd.de${GRASSLAND_DIR}`;
+const W_LIST =
+  'derived_germany_fire_danger_index_woodland_forecast_recent_v2-3--0_stations_list.txt';
+const G_LIST =
+  'derived_germany_fire_danger_index_grassland_forecast_recent_v2-0--0_stations_list.txt';
+const wFile = (id: string) =>
+  `derived_germany_fire_danger_index_woodland_forecast_recent_${id}_v2-3--0.csv.gz`;
+const gFile = (id: string) =>
+  `derived_germany_fire_danger_index_grassland_forecast_recent_${id}_v2-0--0.csv.gz`;
+
+function fireDangerGzip(
+  lines: readonly string[],
+  headers: Readonly<Record<string, string>> = {},
+): Response {
+  const packed = gzipSync(new TextEncoder().encode(`${lines.join('\n')}\n`));
+  return new Response(Uint8Array.from(packed), {
+    headers: { 'Content-Type': 'application/octet-stream', ...headers },
+  });
+}
+
+const fireDangerStationList = (): Response =>
+  new Response(
+    Uint8Array.from(
+      Buffer.from(
+        crlf(
+          'Stationsindex; Höhe in m;Breite   ;Länge    ;Name;Bundesland',
+          '1443;236;48.02;7.83;Freiburg;Baden-Württemberg',
+          '3015;98;52.21;14.12;Lindenberg;Brandenburg',
+        ),
+        'latin1',
+      ),
+    ),
+  );
+
+interface FireDangerServed {
+  readonly grasslandCsv?: Readonly<Record<string, Answers>>;
+  readonly grasslandDir?: Answers;
+  readonly grasslandList?: Answers;
+  readonly woodlandCsv?: Readonly<Record<string, Answers>>;
+  readonly woodlandDir?: Answers;
+  readonly woodlandList?: Answers;
+}
+
 type Answers = Answer | readonly Answer[];
 interface Served {
   readonly catalogue?: Answers;
   readonly cells?: Answers;
+  readonly fireDanger?: FireDangerServed;
   /** By code. Freiburg has the steady forecast unless this says something else. */
   readonly forecasts?: Readonly<Record<string, Answers>>;
   readonly reportFolder?: Answers;
@@ -138,6 +190,7 @@ interface Served {
 function serve({
   catalogue = catalogueAnswer(),
   cells = cellsAnswer(IN_THE_WEST),
+  fireDanger,
   forecasts,
   reportFolder = reportsAnswer(),
   reports,
@@ -161,6 +214,38 @@ function serve({
     ...reports,
   };
   for (const [code, file] of Object.entries(reportFiles)) answer(reportAddress(code), file);
+  if (fireDanger) {
+    answer(
+      WOODLAND_FOLDER,
+      fireDanger.woodlandDir ??
+        new Response(directoryListing(WOODLAND_DIR, [wFile('1443'), wFile('3015'), W_LIST])),
+    );
+    answer(
+      GRASSLAND_FOLDER,
+      fireDanger.grasslandDir ??
+        new Response(directoryListing(GRASSLAND_DIR, [gFile('1443'), gFile('3015'), G_LIST])),
+    );
+    answer(`${WOODLAND_FOLDER}${W_LIST}`, fireDanger.woodlandList ?? fireDangerStationList());
+    if (fireDanger.grasslandList) answer(`${GRASSLAND_FOLDER}${G_LIST}`, fireDanger.grasslandList);
+    const defaultW = {
+      '1443': fireDangerGzip([
+        'StationsID;Termin;wbi_0;wbi_1;wbi_2;wbi_3;wbi_4;wbi_5;wbi_6',
+        '1443;20261224 04:15;1;1;2;2;3;2;1',
+      ]),
+      ...fireDanger.woodlandCsv,
+    };
+    const defaultG = {
+      '1443': fireDangerGzip([
+        'StationsID;Termin;glfi_0;glfi_1;glfi_2;glfi_3;glfi_4;glfi_5;glfi_6',
+        '1443;20261224 04:16;2;2;3;3;4;3;2',
+      ]),
+      ...fireDanger.grasslandCsv,
+    };
+    for (const [id, file] of Object.entries(defaultW))
+      answer(`${WOODLAND_FOLDER}${wFile(id)}`, file);
+    for (const [id, file] of Object.entries(defaultG))
+      answer(`${GRASSLAND_FOLDER}${gFile(id)}`, file);
+  }
 }
 
 async function call(tool: GetWeather, input: Input, signal?: AbortSignal) {
@@ -203,10 +288,12 @@ describe('a named place', () => {
   const DAY = {
     cloud_cover_mean_pct: 75,
     conditions: { code: 61, text: 'light rain' },
+    ground_temperature_min_c: 5.5,
     hours_covered: 24,
     hours_in_day: 24,
     precipitation_mm: 2.4,
     precipitation_probability_pct: 40,
+    snow_mm: 0,
     sunshine_hours: 4,
     temperature_max_c: 10,
     temperature_min_c: 2,
@@ -351,6 +438,7 @@ describe('the text of a result', () => {
     const place = facts('Place');
     const now = facts('Now');
     const forecast = facts('Forecast');
+    const fireDanger = facts('Fire danger');
     const warnings = facts('Official warnings');
     const [notice] = trailer;
     return JSON.parse(
@@ -382,15 +470,34 @@ describe('the text of a result', () => {
             }
           : null,
         current_unavailable_reason: now.Reason,
+        fire_danger: sections.has('Fire danger')
+          ? {
+              days: table('Fire danger').map((row) => ({
+                date: row.Date,
+                grassland: number(row['Grassland (1-5)']),
+                woodland: number(row['Woodland (1-5)']),
+              })),
+              issued_at: fireDanger['Issued at'],
+              station: {
+                distance_km: number(fireDanger['Station distance']),
+                elevation_m: number(fireDanger['Station elevation']),
+                id: fireDanger['Station id'],
+                name: fireDanger.Station,
+              },
+            }
+          : undefined,
         forecast: {
           daily: table('By day').map((row) => ({
             cloud_cover_mean_pct: number(row['Cloud cover (%)']),
             conditions: conditions(row.Conditions, row.Code),
             date: row.Date,
+            global_radiation_wh_m2: number(row['Global radiation (Wh/m²)']),
+            ground_temperature_min_c: number(row['Ground min (°C)']),
             hours_covered: number(row['Hours covered']),
             hours_in_day: number(row['Hours in day']),
             precipitation_mm: number(row['Precipitation (mm)']),
             precipitation_probability_pct: number(row['Chance of rain (%)']),
+            snow_mm: number(row['Snow (mm)']),
             sunshine_hours: number(row['Sunshine (h)']),
             temperature_max_c: number(row['Max (°C)']),
             temperature_min_c: number(row['Min (°C)']),
@@ -401,9 +508,12 @@ describe('the text of a result', () => {
             cloud_cover_pct: number(row['Cloud cover (%)']),
             conditions: conditions(row.Conditions, row.Code),
             dew_point_c: number(row['Dew point (°C)']),
+            global_radiation_wh_m2: number(row['Global radiation (Wh/m²)']),
+            ground_temperature_c: number(row['Ground (°C)']),
             precipitation_mm: number(row['Precipitation (mm)']),
             precipitation_probability_pct: number(row['Chance of rain (%)']),
             pressure_msl_hpa: number(row['Pressure (hPa)']),
+            snow_mm: number(row['Snow (mm)']),
             sunshine_min: number(row['Sunshine (min)']),
             temperature_c: number(row['Temperature (°C)']),
             time: row.Time,
@@ -489,6 +599,50 @@ describe('the text of a result', () => {
       'no other point and no distance',
       { station_id: 'mosmix:10803' },
       { catalogue: catalogueAnswer([CATALOGUE_ROWS[6]]) },
+    ],
+    [
+      'global radiation on daily and hourly rows',
+      { ...FREIBURG, detail: 'hourly' },
+      {
+        forecasts: {
+          '10803': forecastAnswer({
+            steps: hourly('2026-12-24T04', '2026-12-25T23', (at) => ({
+              ...steady(at),
+              Rad1h: 360,
+            })),
+          }),
+        },
+      },
+    ],
+    [
+      'fire danger with both indices',
+      { ...FREIBURG, days: 4, include: ['fire_danger'] },
+      { fireDanger: {} },
+    ],
+    [
+      'fire danger with one index unavailable',
+      { ...FREIBURG, days: 4, include: ['fire_danger'] },
+      { fireDanger: { woodlandCsv: { '1443': [htmlPage(504), htmlPage(504)] } } },
+    ],
+    [
+      'fire danger with no days from today onward',
+      { ...FREIBURG, days: 4, include: ['fire_danger'] },
+      {
+        fireDanger: {
+          grasslandCsv: {
+            '1443': fireDangerGzip([
+              'StationsID;Termin;glfi_0;glfi_1;glfi_2;glfi_3;glfi_4;glfi_5;glfi_6',
+              '1443;20261201 04:16;1;1;1;1;1;1;1',
+            ]),
+          },
+          woodlandCsv: {
+            '1443': fireDangerGzip([
+              'StationsID;Termin;wbi_0;wbi_1;wbi_2;wbi_3;wbi_4;wbi_5;wbi_6',
+              '1443;20261201 04:15;1;1;1;1;1;1;1',
+            ]),
+          },
+        },
+      },
     ],
   ])('with %s says all that the structured content has', async (_, input, served) => {
     const { data, text, trailer } = await ask(input, served);
@@ -844,9 +998,11 @@ describe('the hours of a result', () => {
     cloud_cover_pct: 75,
     conditions: { code: 61, text: 'light rain' },
     dew_point_c: 5,
+    ground_temperature_c: 5.5,
     precipitation_mm: 0.1,
     precipitation_probability_pct: 20,
     pressure_msl_hpa: 1013,
+    snow_mm: 0,
     sunshine_min: 10,
     temperature_c: 7,
     visibility_km: 20,
@@ -1353,9 +1509,336 @@ describe('an input that cannot be served', () => {
     [{ latitude: 90.1, longitude: 7.8 }],
     [{ latitude: 48, longitude: -180.1 }],
     [{ ...FREIBURG, detail: 'weekly' as 'daily' }],
+    [{ ...FREIBURG, include: ['pollen' as 'fire_danger'] }],
+    [{ ...FREIBURG, include: ['  ' as 'fire_danger'] }],
   ])('%j is refused before anything is read', async (input) => {
     const { code } = await refusal(input);
     expect(code).toBe(JsonRpcErrorCode.InvalidParams);
     expect(dwd.sent).toEqual([]);
+  });
+});
+
+describe('snow part and 5 cm ground temperature', () => {
+  it('returns mixed rain/snow and sub-zero ground minimum beside positive 2 m air temperatures', async () => {
+    const mixed = hourly('2026-12-24T04', '2026-12-25T23', (at) => ({
+      ...steady(at),
+      RR1c: 0.5,
+      RRS1c: 0.2,
+      T5cm: at === '2026-12-25T22' ? 271.35 : 274.15,
+      TTT: 275.65,
+      ...(at.endsWith('T06') && { TN: 273.95 }),
+    }));
+    const { data, text, trailer } = await ask(
+      { ...FREIBURG, detail: 'hourly' },
+      { forecasts: { '10803': forecastAnswer({ steps: mixed }) } },
+    );
+    expect(data.forecast.daily[1]).toMatchObject({
+      date: '2026-12-25',
+      ground_temperature_min_c: -1.8,
+      precipitation_mm: 12,
+      snow_mm: 4.8,
+      temperature_min_c: 0.8,
+    });
+    expect(data.forecast.hourly[0]).toMatchObject({
+      ground_temperature_c: 1,
+      precipitation_mm: 0.5,
+      snow_mm: 0.2,
+      temperature_c: 2.5,
+    });
+    expect(text).toContain('Ground min (°C)');
+    expect(text).toContain('Snow (mm)');
+    expect(readMarkdown([text, trailer])[0]?.length).toBeGreaterThan(0);
+  });
+
+  it('omits ground temperature when T5cm is absent (e.g. mountain summit) without affecting snow_mm', async () => {
+    const summit = hourly('2026-12-24T04', '2026-12-25T23', (at) => {
+      const { T5cm: _, ...rest } = steady(at);
+      return { ...rest, RR1c: 0.3, RRS1c: 0.3 };
+    });
+    const { data } = await ask(
+      { ...FREIBURG, detail: 'hourly' },
+      { forecasts: { '10803': forecastAnswer({ steps: summit }) } },
+    );
+    expect(data.forecast.daily[1]).toMatchObject({ precipitation_mm: 7.2, snow_mm: 7.2 });
+    expect('ground_temperature_min_c' in data.forecast.daily[1]).toBe(false);
+    expect('ground_temperature_c' in data.forecast.hourly[0]).toBe(false);
+  });
+});
+
+describe('global radiation (Rad1h)', () => {
+  it('returns rounded Wh/m² on daily and hourly rows with format parity and zero extra requests', async () => {
+    const sunny = hourly('2026-12-24T04', '2026-12-25T23', (at) => ({
+      ...steady(at),
+      // 2026-12-25 has 24 hours: 180 kJ/m² each -> 4320 / 3.6 = 1200 Wh/m² daily, 50 Wh/m² hourly.
+      Rad1h: at.startsWith('2026-12-25') ? 180 : 10,
+    }));
+    const { data, text, trailer } = await ask(
+      { ...FREIBURG, detail: 'hourly', end: '2026-12-25T12:00', start: '2026-12-25T10:00' },
+      { forecasts: { '10803': forecastAnswer({ steps: sunny }) } },
+    );
+    expect(data.forecast.daily[0]).toMatchObject({
+      date: '2026-12-24',
+      // 20 covered hours * 10 kJ/m² / 3.6 = 55.555... -> 56 Wh/m²
+      global_radiation_wh_m2: 56,
+    });
+    expect(data.forecast.daily[1]).toMatchObject({
+      date: '2026-12-25',
+      global_radiation_wh_m2: 1200,
+    });
+    expect(data.forecast.hourly[0]).toMatchObject({ global_radiation_wh_m2: 50 });
+    expect(text).toContain('Global radiation (Wh/m²)');
+    const [blocks = [], ...rest] = readMarkdown([text, trailer]);
+    expect(
+      blocks.some(
+        (block) => block.kind === 'table' && block.header.includes('Global radiation (Wh/m²)'),
+      ),
+    ).toBe(true);
+    expect(rest.length).toBeGreaterThanOrEqual(0);
+    // Only the single MOSMIX KMZ request — zero extra requests for radiation.
+    expect(dwd.sent.filter(({ url }) => url.pathname.includes('MOSMIX_L_LATEST'))).toHaveLength(1);
+  });
+
+  it('omits global_radiation_wh_m2 when Rad1h is absent or missing in any covered hour of a day', async () => {
+    const partialDay = hourly('2026-12-24T04', '2026-12-25T23', (at) => ({
+      ...steady(at),
+      ...(at !== '2026-12-25T12' && { Rad1h: 360 }),
+    }));
+    const { data } = await ask(
+      { ...FREIBURG, detail: 'hourly', end: '2026-12-25T14:00', start: '2026-12-25T12:00' },
+      { forecasts: { '10803': forecastAnswer({ steps: partialDay }) } },
+    );
+    // 2026-12-24 has all 20 covered hours -> 2000 Wh/m².
+    expect(data.forecast.daily[0]).toMatchObject({ global_radiation_wh_m2: 2000 });
+    // 2026-12-25 lacks Rad1h at 12:00 UTC -> daily field omitted.
+    expect('global_radiation_wh_m2' in data.forecast.daily[1]).toBe(false);
+    // Hourly keeps present hours and omits the missing hour.
+    expect(data.forecast.hourly[0]).toMatchObject({ global_radiation_wh_m2: 100 });
+    expect('global_radiation_wh_m2' in data.forecast.hourly[1]).toBe(false);
+    expect(data.forecast.hourly[2]).toMatchObject({ global_radiation_wh_m2: 100 });
+  });
+});
+
+describe('fire danger (include)', () => {
+  const fireDangerRequests = () =>
+    dwd.sent.filter(({ url }) => url.pathname.includes('/fire_danger_index/'));
+
+  it('makes zero fire-danger requests and leaves fire_danger absent when include is omitted or empty', async () => {
+    const withoutInclude = await ask(FREIBURG, {});
+    expect(fireDangerRequests()).toEqual([]);
+    expect('fire_danger' in withoutInclude.data).toBe(false);
+    expect(withoutInclude.text).not.toContain('### Fire danger');
+
+    const emptyInclude = await ask({ ...FREIBURG, include: [] }, {});
+    expect(fireDangerRequests()).toEqual([]);
+    expect(emptyInclude.data).toEqual(withoutInclude.data);
+  });
+
+  it('preserves blank detail defaulting to daily alongside include', async () => {
+    const { data } = await ask(
+      { ...FREIBURG, detail: '  ' as 'daily', include: ['fire_danger'] },
+      { fireDanger: {} },
+    );
+    expect(data.forecast.hourly).toEqual([]);
+    expect(data.fire_danger.station.id).toBe('cdc:1443');
+  });
+
+  it('normalizes and deduplicates include values via enumText and returns 7-day data sliced to days', async () => {
+    const tool = await startTool();
+    serve({ fireDanger: {} });
+    const { data } = await call(tool, {
+      ...FREIBURG,
+      days: 4,
+      include: ['Fire-Danger' as 'fire_danger', 'FIRE DANGER' as 'fire_danger', 'fire_danger'],
+    });
+    expect(fireDangerRequests()).toHaveLength(5);
+    expect(data.fire_danger).toEqual({
+      days: [
+        { date: '2026-12-24', grassland: 2, woodland: 1 },
+        { date: '2026-12-25', grassland: 2, woodland: 1 },
+        { date: '2026-12-26', grassland: 3, woodland: 2 },
+        { date: '2026-12-27', grassland: 3, woodland: 2 },
+      ],
+      issued_at: '2026-12-24T05:15:00+01:00',
+      station: { distance_km: 3.2, elevation_m: 236, id: 'cdc:1443', name: 'Freiburg' },
+    });
+
+    // Warm repeat makes zero additional fire-danger requests.
+    const countAfterCold = fireDangerRequests().length;
+    await call(tool, { ...FREIBURG, days: 4, include: ['fire_danger'] });
+    expect(fireDangerRequests()).toHaveLength(countAfterCold);
+  });
+
+  it('works combined with detail hourly and days > 7, emitting the 7-day horizon notice', async () => {
+    const { data } = await ask(
+      { ...FREIBURG, days: 10, detail: 'hourly', include: ['fire_danger'] },
+      {
+        fireDanger: {},
+        forecasts: {
+          '10803': forecastAnswer({ steps: hourly('2026-12-24T04', '2027-01-03T10', steady) }),
+        },
+      },
+    );
+    expect(data.forecast.daily).toHaveLength(10);
+    expect(data.forecast.hourly).toHaveLength(24);
+    expect(data.fire_danger.days).toHaveLength(7);
+    expect(data.notice).toContain(
+      'Fire danger forecasts cover up to 7 days from issue (through 2026-12-30); 7 of the 10 requested days are shown.',
+    );
+  });
+
+  it('chains fire-danger requests strictly after MOSMIX finishes', async () => {
+    const tool = await startTool();
+    serve({
+      fireDanger: {},
+      forecasts: { '10803': delayed(500, forecastAnswer({ steps: STEPS })) },
+    });
+    const pending = track(call(tool, { ...FREIBURG, include: ['fire_danger'] }));
+    await pass(499);
+    expect(pending.status).toBe('pending');
+    expect(wasSent(forecastAddress('10803'))).toBe(true);
+    expect(fireDangerRequests()).toEqual([]);
+
+    await pass(1);
+    expect(pending.status).toBe('resolved');
+    expect(pending.value?.data.fire_danger.station.id).toBe('cdc:1443');
+    expect(fireDangerRequests()).toHaveLength(5);
+  });
+
+  it('sends zero fire-danger requests when MOSMIX fails', async () => {
+    const failed = await refusal(
+      { ...FREIBURG, include: ['fire_danger'] },
+      { fireDanger: {}, forecasts: { '10803': htmlPage(504) } },
+    );
+    expect(failed.reason).toBe('upstream_unavailable');
+    expect(fireDangerRequests()).toEqual([]);
+  });
+
+  it('gates on location.cells: sends zero fire-danger requests outside Germany or when map server fails', async () => {
+    const abroad = await ask(
+      { ...COORDINATES, include: ['fire_danger'] },
+      { cells: cellsAnswer({}), fireDanger: {} },
+    );
+    expect(fireDangerRequests()).toEqual([]);
+    expect('fire_danger' in abroad.data).toBe(false);
+    expect(abroad.data.notice).toContain(
+      'Fire danger forecasts cover Germany only, and this point is outside Germany.',
+    );
+
+    const mapDown = await ask(
+      { ...COORDINATES, include: ['fire_danger'] },
+      { cells: mapFailure(), fireDanger: {} },
+    );
+    expect(fireDangerRequests()).toEqual([]);
+    expect('fire_danger' in mapDown.data).toBe(false);
+    expect(mapDown.data.notice).toContain(
+      "Without DWD's map server it is not known whether this point is in Germany, so fire danger forecasts were not read.",
+    );
+  });
+
+  it('degrades cleanly on single-index failure while keeping the surviving index', async () => {
+    const single = await ask(
+      { ...FREIBURG, days: 3, include: ['fire_danger'] },
+      { fireDanger: { woodlandCsv: { '1443': htmlPage(504) } } },
+    );
+    expect(single.data.fire_danger.days).toEqual([
+      { date: '2026-12-24', grassland: 2 },
+      { date: '2026-12-25', grassland: 2 },
+      { date: '2026-12-26', grassland: 3 },
+    ]);
+    expect(single.data.notice).toContain("DWD's woodland fire danger forecast could not be read.");
+  });
+
+  it('degrades cleanly on double failure while keeping the forecast', async () => {
+    const both = await ask(
+      { ...FREIBURG, days: 3, include: ['fire_danger'] },
+      {
+        fireDanger: {
+          grasslandDir: htmlPage(504),
+          woodlandDir: htmlPage(504),
+        },
+      },
+    );
+    expect('fire_danger' in both.data).toBe(false);
+    expect(both.data.forecast.daily).toHaveLength(3);
+    expect(both.data.notice).toContain("DWD's fire danger forecasts could not be read.");
+  });
+
+  it('degrades cleanly when fire-danger files hang until request timeout', async () => {
+    const tool = await startTool();
+    serve({
+      fireDanger: {
+        grasslandCsv: { '1443': [never, never] },
+        woodlandCsv: { '1443': [never, never] },
+      },
+    });
+    const hanging = track(call(tool, { ...FREIBURG, include: ['fire_danger'] }));
+    await pass(16_000);
+    expect(hanging.status).toBe('resolved');
+    expect('fire_danger' in (hanging.value?.data ?? {})).toBe(false);
+    expect(hanging.value?.data.forecast.daily).toHaveLength(4);
+    expect(hanging.value?.data.notice).toContain('did not arrive in time');
+  });
+
+  it('reports stale fire-danger refresh failure in notice while serving cached data', async () => {
+    const tool = await startTool();
+    serve({
+      fireDanger: {
+        grasslandCsv: {
+          '1443': [
+            fireDangerGzip([
+              'StationsID;Termin;glfi_0;glfi_1;glfi_2;glfi_3;glfi_4;glfi_5;glfi_6',
+              '1443;20261224 04:16;2;2;3;3;4;3;2',
+            ]),
+            htmlPage(504),
+            htmlPage(504),
+          ],
+        },
+        woodlandCsv: {
+          '1443': [
+            fireDangerGzip([
+              'StationsID;Termin;wbi_0;wbi_1;wbi_2;wbi_3;wbi_4;wbi_5;wbi_6',
+              '1443;20261224 04:15;1;1;2;2;3;2;1',
+            ]),
+            htmlPage(504),
+            htmlPage(504),
+          ],
+        },
+      },
+    });
+
+    const first = await call(tool, { ...FREIBURG, days: 3, include: ['fire_danger'] });
+    expect(first.result.isError).toBeFalsy();
+    expect(first.data.notice).not.toContain('refresh failed');
+
+    await pass(31 * 60_000);
+    dwd.answer(forecastAddress('10803'), forecastAnswer({ steps: STEPS }));
+    dwd.answer(
+      reportAddress('10803'),
+      reportAnswer('10803', { ...FREIBURG_REPORT, at: '2026-12-24T09:00' }),
+    );
+    dwd.answer(WARNINGS, warningsAnswer('2026-12-24T09:26:00Z', IN_FORCE));
+
+    const second = await call(tool, { ...FREIBURG, days: 3, include: ['fire_danger'] });
+    expect(second.result.isError).toBeFalsy();
+    expect(second.data.fire_danger.days).toHaveLength(3);
+    expect(second.data.notice).toContain('Grassland fire danger forecast — refresh failed.');
+    expect(second.data.notice).toContain('Woodland fire danger forecast — refresh failed.');
+  });
+
+  it('propagates caller cancellation during fire-danger loads instead of degrading', async () => {
+    const tool = await startTool();
+    serve({
+      fireDanger: {
+        grasslandCsv: { '1443': never },
+        woodlandCsv: { '1443': never },
+      },
+    });
+    const controller = new AbortController();
+    const pending = track(call(tool, { ...FREIBURG, include: ['fire_danger'] }, controller.signal));
+    await pass(100);
+    expect(fireDangerRequests().length).toBeGreaterThan(0);
+    controller.abort();
+    await pass(0);
+    expect(pending.value?.data.error.code).toBe(JsonRpcErrorCode.RequestCancelled);
   });
 });

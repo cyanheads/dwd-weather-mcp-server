@@ -261,9 +261,12 @@ describe('one hour', () => {
         PPPP: 100714,
         R101: 74.6,
         RR1c: 0.7,
+        RRS1c: 0.34,
+        Rad1h: 850,
         // For 24 and 12 hours, so not values of this one.
         Rd02: 99,
         SunD1: 860,
+        T5cm: 271.68,
         TN: 270.15,
         TTT: 281.68,
         TX: 290.15,
@@ -275,9 +278,12 @@ describe('one hour', () => {
       cloud_cover_pct: 40,
       conditions: { code: 2, text: 'partly cloudy' },
       dew_point_c: -0.7,
+      global_radiation_wh_m2: 236,
+      ground_temperature_c: -1.5,
       precipitation_mm: 0.7,
       precipitation_probability_pct: 75,
       pressure_msl_hpa: 1007.1,
+      snow_mm: 0.3,
       sunshine_min: 14,
       temperature_c: 8.5,
       time: '2026-12-24T11:00:00+01:00',
@@ -286,6 +292,13 @@ describe('one hour', () => {
       wind_gust_kmh: 46.3,
       wind_speed_kmh: 22.2,
     });
+  });
+
+  it('rounds near-zero ground_temperature_c without -0 and preserves snow_mm and global_radiation_wh_m2 of 0', async () => {
+    const row = await rowOf({ RRS1c: 0, Rad1h: 0, T5cm: 273.12 });
+    expect(Object.is(row?.ground_temperature_c, 0)).toBe(true);
+    expect(Object.is(row?.snow_mm, 0)).toBe(true);
+    expect(Object.is(row?.global_radiation_wh_m2, 0)).toBe(true);
   });
 
   it('has only its time when DWD gives nothing else', async () => {

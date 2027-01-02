@@ -69,10 +69,13 @@ describe('the real file for Hamburg', () => {
         cloud_cover_mean_pct: 90,
         conditions: { code: 61, text: 'light rain' },
         date: '2026-12-24',
+        global_radiation_wh_m2: 275,
+        ground_temperature_min_c: 6.6,
         hours_covered: 20,
         hours_in_day: 24,
         precipitation_mm: 3,
         precipitation_probability_pct: 99,
+        snow_mm: 0,
         sunshine_hours: 1.1,
         temperature_max_c: 9.5,
         temperature_min_c: 6.8,
@@ -83,9 +86,12 @@ describe('the real file for Hamburg', () => {
         cloud_cover_mean_pct: 100,
         conditions: { code: 61, text: 'light rain' },
         date: '2026-12-25',
+        global_radiation_wh_m2: 0,
+        ground_temperature_min_c: 7.4,
         hours_covered: 7,
         hours_in_day: 24,
         precipitation_mm: 1.5,
+        snow_mm: 0,
         sunshine_hours: 0,
         temperature_min_c: 7.6,
         wind_gust_max_kmh: 9.3,
@@ -258,19 +264,42 @@ describe('the chance of rain of a day', () => {
 
 describe('a day', () => {
   /** Dry, calm and grey, but for one hour. */
-  const OTHERS = { FF: 1, FX1: 2, Neff: 60, RR1c: 0.1, SunD1: 600, ww: 3 } satisfies StepValues;
-  const PEAK = { FF: 5, FX1: 10, Neff: 84, RR1c: 2.4, SunD1: 3600, ww: 61 } satisfies StepValues;
+  const OTHERS = {
+    FF: 1,
+    FX1: 2,
+    Neff: 60,
+    RR1c: 0.1,
+    RRS1c: 0.05,
+    Rad1h: 10,
+    SunD1: 600,
+    T5cm: kelvin(1.5),
+    ww: 3,
+  } satisfies StepValues;
+  const PEAK = {
+    FF: 5,
+    FX1: 10,
+    Neff: 84,
+    RR1c: 2.4,
+    RRS1c: 1.25,
+    Rad1h: 850,
+    SunD1: 3600,
+    T5cm: kelvin(-1.8),
+    ww: 61,
+  } satisfies StepValues;
   const day = (few: Readonly<Record<string, StepValues>>) =>
     daysOf(hourly('2026-12-24T00', '2026-12-24T23', at(few, OTHERS))).then(([first]) => first);
 
-  it('sums up rain and sunshine, takes the strongest wind and the mean cloud cover', async () => {
+  it('sums up rain, snow, sunshine and radiation, takes ground min, strongest wind and mean cloud cover', async () => {
     expect(await day({ '2026-12-24T12': PEAK })).toEqual({
       cloud_cover_mean_pct: 61, // (23 × 60 + 84) / 24
       conditions: { code: 61, text: 'light rain' },
       date: '2026-12-24',
+      global_radiation_wh_m2: 300, // (23 × 10 + 850) / 3.6 = 1080 / 3.6 = 300
+      ground_temperature_min_c: -1.8,
       hours_covered: 24,
       hours_in_day: 24,
       precipitation_mm: 4.7, // 23 × 0.1 + 2.4
+      snow_mm: 2.4, // 23 × 0.05 + 1.25
       sunshine_hours: 4.8, // 23 × 10 min + 60 min
       wind_gust_max_kmh: 36,
       wind_speed_max_kmh: 18,
@@ -279,6 +308,9 @@ describe('a day', () => {
 
   it.each<[ElementName, keyof DayForecast]>([
     ['RR1c', 'precipitation_mm'],
+    ['RRS1c', 'snow_mm'],
+    ['Rad1h', 'global_radiation_wh_m2'],
+    ['T5cm', 'ground_temperature_min_c'],
     ['SunD1', 'sunshine_hours'],
     ['FF', 'wind_speed_max_kmh'],
     ['FX1', 'wind_gust_max_kmh'],
@@ -307,6 +339,46 @@ describe('a day', () => {
   it('without any has no weather, and no field at all without a value', async () => {
     const [only] = await daysOf(hourly('2026-12-24T00', '2026-12-24T23'));
     expect(Object.keys(only ?? {}).sort()).toEqual(['date', 'hours_covered', 'hours_in_day']);
+  });
+
+  it('takes ground_temperature_min_c over the whole calendar day, distinct from 06 UTC TN, without -0', async () => {
+    const steps = hourly(
+      '2026-12-24T00',
+      '2026-12-24T23',
+      at(
+        {
+          '2026-12-24T06': { TN: kelvin(0.8), T5cm: kelvin(0.5) },
+          '2026-12-24T18': { TX: kelvin(6.2) },
+          // Late-evening radiative frost after the 06 UTC TN window.
+          '2026-12-24T22': { T5cm: kelvin(-1.8) },
+        },
+        { RRS1c: 0, T5cm: kelvin(2.1), TTT: kelvin(2.5) },
+      ),
+    );
+    const [frostDay] = await daysOf(steps);
+    expect(frostDay).toMatchObject({
+      ground_temperature_min_c: -1.8,
+      snow_mm: 0,
+      temperature_max_c: 6.2,
+      temperature_min_c: 0.8,
+    });
+
+    vi.resetModules();
+    services = { ...services, ...(await import('@/services/forecast/mosmix.js')) };
+    const [nearZero] = await daysOf(
+      hourly('2026-12-24T00', '2026-12-24T23', () => ({ RRS1c: 0, T5cm: 273.12 })),
+    );
+    expect(Object.is(nearZero?.ground_temperature_min_c, 0)).toBe(true);
+    expect(Object.is(nearZero?.snow_mm, 0)).toBe(true);
+  });
+
+  it('omits ground_temperature_min_c when T5cm is absent (mountain/abroad) while keeping snow_mm', async () => {
+    const [summit] = await daysOf(
+      hourly('2026-12-24T00', '2026-12-24T23', () => ({ RR1c: 0.2, RRS1c: 0.2 })),
+    );
+    expect(summit?.precipitation_mm).toBe(4.8);
+    expect(summit?.snow_mm).toBe(4.8);
+    expect('ground_temperature_min_c' in (summit ?? {})).toBe(false);
   });
 });
 

@@ -67,6 +67,9 @@
                 <dwd:Forecast dwd:elementName="TG">
                     <dwd:value>            -          -     279.75          -          -          -          -          -          -          -          -          -          -          -          -          -          -          -          -          -          -          -          -          -          -          -     280.55</dwd:value>
                 </dwd:Forecast>
+                <dwd:Forecast dwd:elementName="T5cm">
+                    <dwd:value>     280.85     280.45     279.75     280.25     280.35     280.45     280.85     281.15     281.35     281.35     281.05     280.75     280.45     280.35     280.15     280.05     280.05     280.25     280.15     280.25     280.65     280.65     280.65     280.55     280.85     280.95     281.05</dwd:value>
+                </dwd:Forecast>
                 <dwd:Forecast dwd:elementName="DD">
                     <dwd:value>       271.00     276.00     279.00     280.00     282.00     282.00     283.00     284.00     284.00     284.00     282.00     282.00     277.00     276.00     271.00     256.00     252.00     238.00     238.00     243.00     234.00     219.00     228.00     200.00     199.00     188.00     185.00</dwd:value>
                 </dwd:Forecast>
@@ -94,6 +97,9 @@
                 <dwd:Forecast dwd:elementName="RR1c">
                     <dwd:value>       0.70       0.60       0.40       0.20       0.10       0.10       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.20       0.20       0.20       0.30       0.30       0.30       0.30       0.10       0.30       0.10       0.10</dwd:value>
                 </dwd:Forecast>
+                <dwd:Forecast dwd:elementName="RRS1c">
+                    <dwd:value>      0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00</dwd:value>
+                </dwd:Forecast>
                 <dwd:Forecast dwd:elementName="RR3c">
                     <dwd:value>          -          -       1.70          -          -       0.40          -          -       0.00          -          -       0.00          -          -       0.20          -          -       0.40          -          -       0.70          -          -       0.60          -          -       0.60</dwd:value>
                 </dwd:Forecast>
@@ -105,6 +111,9 @@
                 </dwd:Forecast>
                 <dwd:Forecast dwd:elementName="SunD1">
                     <dwd:value>      0.00       0.00       0.00       0.00     120.00     300.00     600.00     840.00     720.00     600.00     480.00     180.00      60.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00</dwd:value>
+                </dwd:Forecast>
+                <dwd:Forecast dwd:elementName="Rad1h">
+                    <dwd:value>      0.00       0.00       0.00       0.00      20.00      80.00     150.00     220.00     200.00     160.00     110.00      40.00      10.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00       0.00</dwd:value>
                 </dwd:Forecast>
             </kml:ExtendedData>
             <kml:Point>

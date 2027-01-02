@@ -79,9 +79,12 @@ describe('a file as DWD writes it', () => {
       at: new Date('2026-12-24T04:00:00Z'),
       cloudCoverPct: 98,
       dewPointC: 7.1,
+      globalRadiationWhM2: 0,
+      groundTemperatureC: 7.7,
       precipitationMm: 0.7,
       pressureMslHpa: 1007.1,
       rainChanceHourPct: 75,
+      snowMm: 0,
       sunshineMin: 0,
       temperatureC: 8.5,
       visibilityKm: 27.4,
@@ -90,8 +93,12 @@ describe('a file as DWD writes it', () => {
       windGustKmh: 46.296,
       windSpeedKmh: 22.212,
     });
-    // At 11 UTC 840 seconds of sunshine, and more clouds by `N` than by `Neff`.
-    expect(plain(steps?.[7])).toMatchObject({ cloudCoverPct: 83, sunshineMin: 14 });
+    // At 11 UTC 840 seconds of sunshine, 220 kJ/m² radiation, and more clouds by `N` than by `Neff`.
+    expect(plain(steps?.[7])).toMatchObject({
+      cloudCoverPct: 83,
+      globalRadiationWhM2: 61.111,
+      sunshineMin: 14,
+    });
   });
 
   it('has highs, lows and the chance of rain for 24 hours at a few steps only', async () => {
@@ -133,18 +140,46 @@ describe('a value', () => {
   });
 
   it('of 0 stays 0', async () => {
-    const zeros = { DD: 0, FF: 0, FX1: 0, R101: 0, RR1c: 0, Rd02: 0, SunD1: 0, ww: 0 };
+    const zeros = {
+      DD: 0,
+      FF: 0,
+      FX1: 0,
+      R101: 0,
+      RR1c: 0,
+      RRS1c: 0,
+      Rad1h: 0,
+      Rd02: 0,
+      SunD1: 0,
+      T5cm: 273.15,
+      ww: 0,
+    };
     const [step] = await readSteps({ steps: [{ at, ...zeros }] });
     expect(plain(step)).toEqual({
       at: new Date('2026-12-24T10:00:00Z'),
+      globalRadiationWhM2: 0,
+      groundTemperatureC: 0,
       precipitationMm: 0,
       rainChanceDayPct: 0,
       rainChanceHourPct: 0,
+      snowMm: 0,
       sunshineMin: 0,
       weatherCode: 0,
       windDirectionDeg: 0,
       windGustKmh: 0,
       windSpeedKmh: 0,
+    });
+  });
+
+  it('converts RRS1c as mm water equivalent, T5cm from kelvin to Celsius, and Rad1h from kJ/m² to Wh/m²', async () => {
+    const [step] = await readSteps({
+      steps: [{ at, RR1c: 2.3, RRS1c: 1.4, Rad1h: 850, T5cm: 268.55, TTT: 274.25 }],
+    });
+    expect(plain(step)).toMatchObject({
+      globalRadiationWhM2: 236.111,
+      groundTemperatureC: -4.6,
+      precipitationMm: 2.3,
+      snowMm: 1.4,
+      temperatureC: 1.1,
     });
   });
 
@@ -203,9 +238,40 @@ describe('a damaged file', () => {
       'the element Rd02 is missing.',
     ],
     [
+      'RRS1c missing',
+      replaced('dwd:elementName="RRS1c"', 'dwd:elementName="RRS3c"'),
+      'the element RRS1c is missing.',
+    ],
+    [
+      'T5cm missing',
+      replaced('dwd:elementName="T5cm"', 'dwd:elementName="T10cm"'),
+      'the element T5cm is missing.',
+    ],
+    [
+      'Rad1h missing',
+      replaced('dwd:elementName="Rad1h"', 'dwd:elementName="Rad3h"'),
+      'the element Rad1h is missing.',
+    ],
+    [
       'an element in another letter case',
       replaced('dwd:elementName="Td"', 'dwd:elementName="TD"'),
       'the element Td is missing.',
+    ],
+    [
+      'RRS1c with wrong value count',
+      replaced(
+        '<dwd:Forecast dwd:elementName="RRS1c">\n                    <dwd:value>          -          -          -          -</dwd:value>',
+        '<dwd:Forecast dwd:elementName="RRS1c">\n                    <dwd:value>          -          -          -</dwd:value>',
+      ),
+      'RRS1c has 3 values for 4 steps.',
+    ],
+    [
+      'T5cm with a non-number value',
+      replaced(
+        '<dwd:Forecast dwd:elementName="T5cm">\n                    <dwd:value>          -          -          -          -</dwd:value>',
+        '<dwd:Forecast dwd:elementName="T5cm">\n                    <dwd:value>          -      abc          -          -</dwd:value>',
+      ),
+      'a value of T5cm is not a number.',
     ],
     [
       'a word for a value',

@@ -18,9 +18,12 @@ export interface HourForecast {
   cloud_cover_pct?: number | undefined;
   conditions?: Conditions | undefined;
   dew_point_c?: number | undefined;
+  global_radiation_wh_m2?: number | undefined;
+  ground_temperature_c?: number | undefined;
   precipitation_mm?: number | undefined;
   precipitation_probability_pct?: number | undefined;
   pressure_msl_hpa?: number | undefined;
+  snow_mm?: number | undefined;
   sunshine_min?: number | undefined;
   temperature_c?: number | undefined;
   time: string;
@@ -100,14 +103,17 @@ export function selectHours(
       leaveOutAbsent<HourForecast>({
         time: calendar.toIso(step.at),
         temperature_c: toTenths(step.temperatureC),
+        ground_temperature_c: toTenths(step.groundTemperatureC),
         dew_point_c: toTenths(step.dewPointC),
         precipitation_mm: toTenths(step.precipitationMm),
+        snow_mm: toTenths(step.snowMm),
         precipitation_probability_pct: toWhole(step.rainChanceHourPct),
         wind_speed_kmh: toTenths(step.windSpeedKmh),
         wind_gust_kmh: toTenths(step.windGustKmh),
         wind_direction_deg: toWhole(step.windDirectionDeg),
         cloud_cover_pct: toWhole(step.cloudCoverPct),
         sunshine_min: toWhole(step.sunshineMin),
+        global_radiation_wh_m2: toWhole(step.globalRadiationWhM2),
         pressure_msl_hpa: toTenths(step.pressureMslHpa),
         visibility_km: toTenths(step.visibilityKm),
         conditions:
