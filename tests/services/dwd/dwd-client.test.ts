@@ -302,6 +302,8 @@ describe('the size of an answer', () => {
   it.each([
     ['text_file', 5],
     ['forecast_kmz', 1],
+    ['gzip_file', 2],
+    ['kostra_zip', 2],
     ['warning_zip', 10],
     ['hourly_zip', 20],
     ['map_answer', 10],
@@ -326,6 +328,8 @@ describe('the size of an answer', () => {
   it.each([
     ['text_file', 5],
     ['forecast_kmz', 1],
+    ['gzip_file', 2],
+    ['kostra_zip', 2],
     ['warning_zip', 10],
     ['hourly_zip', 20],
     ['map_answer', 40],

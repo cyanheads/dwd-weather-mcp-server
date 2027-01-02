@@ -28,12 +28,14 @@ const MB = 1_000_000;
 /** The largest answer of each kind. An archive is measured as sent, everything else as decoded. */
 export const BODY_LIMITS = {
   forecast_kmz: { archive: true, compressedBytes: MB, expandedBytes: 5 * MB, maxEntries: 1 },
+  gzip_file: { archive: true, compressedBytes: 2 * MB, expandedBytes: 10 * MB, maxEntries: 1 },
   hourly_zip: {
     archive: true,
     compressedBytes: 20 * MB,
     expandedBytes: 120 * MB,
     maxEntries: Number.POSITIVE_INFINITY,
   },
+  kostra_zip: { archive: true, compressedBytes: 2 * MB, expandedBytes: 15 * MB, maxEntries: 30 },
   map_answer: { archive: false, compressedBytes: 10 * MB, expandedBytes: 40 * MB },
   text_file: { archive: false, compressedBytes: 5 * MB, expandedBytes: 5 * MB },
   warning_zip: {

@@ -14,6 +14,7 @@ useFakeClock();
 const LIMITS = [
   ['dwd_get_weather', 40, 15],
   ['dwd_get_rain_radar', 45, 40],
+  ['dwd_get_rain_return_periods', 45, 20],
   ['dwd_get_warnings', 30, 20],
   ['dwd_get_outlook', 30, 20],
   ['dwd_get_health_forecast', 30, 20],

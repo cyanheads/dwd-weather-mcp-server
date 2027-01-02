@@ -3,12 +3,16 @@
  * @module services/dwd/zip
  */
 
-import { createInflateRaw } from 'node:zlib';
+import { createInflateRaw, gunzipSync } from 'node:zlib';
 import { Inflate } from 'fflate';
 import { BODY_LIMITS, type BodyLimit } from './dwd-client.js';
 import { upstreamChanged } from './dwd-errors.js';
 
-export type ArchiveLimit = Extract<BodyLimit, 'forecast_kmz' | 'hourly_zip' | 'warning_zip'>;
+export type ArchiveLimit = Extract<
+  BodyLimit,
+  'forecast_kmz' | 'hourly_zip' | 'kostra_zip' | 'warning_zip'
+>;
+export type GzipLimit = Extract<BodyLimit, 'gzip_file'>;
 
 export interface ZipEntry {
   readonly bytes: Uint8Array;
@@ -73,6 +77,33 @@ export function openZip(
     name: entry.name,
     pieces: () => expandInPieces(archive, entry),
   }));
+}
+
+/**
+ * Expands a raw `.gz` file while checking its size and gzip trailer. Throws `upstream_changed`
+ * when the bytes are not gzip, cut off, damaged, or expand past the limit.
+ */
+export function readGzip(archive: Uint8Array, limit: GzipLimit): Uint8Array {
+  if (archive.byteLength < 18 || archive[0] !== 0x1f || archive[1] !== 0x8b) throw damaged();
+  const { expandedBytes } = BODY_LIMITS[limit];
+  try {
+    const buffer = gunzipSync(archive, { maxOutputLength: expandedBytes });
+    return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+  } catch (error) {
+    if (
+      error &&
+      typeof error === 'object' &&
+      'code' in error &&
+      error.code === 'ERR_BUFFER_TOO_LARGE'
+    ) {
+      throw upstreamChanged(
+        `the archive expands to more than the ${expandedBytes} bytes allowed.`,
+        undefined,
+        { cause: error },
+      );
+    }
+    throw damaged(error);
+  }
 }
 
 function chooseEntries(

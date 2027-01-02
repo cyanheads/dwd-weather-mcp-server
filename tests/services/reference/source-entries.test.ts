@@ -182,10 +182,10 @@ describe('an age', () => {
 });
 
 describe('the list', () => {
-  it('has each of the 27 sources once, in the order of the alphabet, and asks DWD nothing', () => {
+  it('has each of the 32 sources once, in the order of the alphabet, and asks DWD nothing', () => {
     const sources = listSourceEntries(new Date()).map(({ code }) => code);
-    expect(sources).toHaveLength(27);
-    expect(new Set(sources).size).toBe(27);
+    expect(sources).toHaveLength(32);
+    expect(new Set(sources).size).toBe(32);
     expect(sources).toEqual([...sources].sort());
     expect(dwd.sent).toEqual([]);
   });

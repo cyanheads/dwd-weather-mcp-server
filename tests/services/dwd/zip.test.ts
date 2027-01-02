@@ -5,8 +5,9 @@
  */
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { gzipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
-import { type ArchiveLimit, openZip, readZip } from '@/services/dwd/zip.js';
+import { type ArchiveLimit, openZip, readGzip, readZip } from '@/services/dwd/zip.js';
 import { type ZipInput, zipFile } from '../../helpers/zip-file.js';
 
 const MB = 1_000_000;
@@ -98,6 +99,7 @@ describe('the files of an archive', () => {
 describe('the limits of an archive', () => {
   it.each([
     ['forecast_kmz', 1],
+    ['kostra_zip', 30],
     ['warning_zip', 2000],
   ] as const)('let %s have %i files and no more', (limit, most) => {
     const files = Array.from({ length: most + 1 }, (_, index) => ({
@@ -130,6 +132,7 @@ describe('the limits of an archive', () => {
 
   it.each([
     ['forecast_kmz', 5],
+    ['kostra_zip', 15],
     ['warning_zip', 80],
     ['hourly_zip', 120],
   ] as const)('refuse %s above %i MB by the sizes in its directory', (limit, mb) => {
@@ -277,5 +280,44 @@ describe('an archive opened to be read in pieces', () => {
     const start = 30 + KML.length + 28;
     wrong.fill(0xff, start, start + 10);
     await expect(inPieces(wrong)).rejects.toMatchObject(DAMAGED);
+  });
+});
+
+describe('readGzip', () => {
+  const sample = 'StationsID;Termin;wbi_0\n3015;20270102 04:15;1\n'.repeat(200);
+  const packed = gzipSync(new TextEncoder().encode(sample));
+
+  it('expands a valid gzip file and handles slices of a larger buffer', () => {
+    expect(text(readGzip(packed, 'gzip_file'))).toBe(sample);
+    const buffer = new Uint8Array(packed.byteLength + 32).fill(0xaa);
+    buffer.set(packed, 16);
+    expect(text(readGzip(buffer.subarray(16, 16 + packed.byteLength), 'gzip_file'))).toBe(sample);
+  });
+
+  it('expands an empty gzip payload', () => {
+    expect(readGzip(gzipSync(new Uint8Array()), 'gzip_file')).toEqual(new Uint8Array());
+  });
+
+  it('refuses non-gzip bytes, truncated streams, and corrupt CRC/payloads', () => {
+    expect(
+      failureOf(() => readGzip(new TextEncoder().encode('plain text'), 'gzip_file')),
+    ).toMatchObject(DAMAGED);
+    expect(failureOf(() => readGzip(packed.subarray(0, 9), 'gzip_file'))).toMatchObject(DAMAGED);
+    expect(
+      failureOf(() => readGzip(packed.subarray(0, packed.byteLength - 1), 'gzip_file')),
+    ).toMatchObject(DAMAGED);
+    expect(
+      failureOf(() => readGzip(packed.subarray(0, Math.floor(packed.byteLength / 2)), 'gzip_file')),
+    ).toMatchObject(DAMAGED);
+    const badCrc = new Uint8Array(packed);
+    badCrc[badCrc.byteLength - 5] = (badCrc[badCrc.byteLength - 5] ?? 0) ^ 0xff;
+    expect(failureOf(() => readGzip(badCrc, 'gzip_file'))).toMatchObject(DAMAGED);
+  });
+
+  it('refuses a gzip stream whose expanded size exceeds gzip_file limit without unpacking the rest', () => {
+    const bomb = gzipSync(new Uint8Array(10 * MB + 1));
+    expect(failureOf(() => readGzip(bomb, 'gzip_file'))).toMatchObject(
+      changed('the archive expands to more than the 10000000 bytes allowed.'),
+    );
   });
 });
