@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.3.0](changelog/0.3.x/0.3.0.md) — 2027-01-02
+
+Add KOSTRA-DWD-2020 heavy rain return periods, opt-in fire danger forecasts, global radiation, modelled daily soil elements, 10-minute station comparisons, and provisional daily rankings.
+
 ## [0.2.0](changelog/0.2.x/0.2.0.md) — 2026-12-27 · ⚠️ Breaking
 
 Station comparisons follow location changes, observation and comparison pages explain quality codes once, and hourly forecasts identify missing hours.
