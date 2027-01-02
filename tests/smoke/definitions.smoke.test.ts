@@ -24,12 +24,13 @@ const TOOLS = [
   'dwd_get_station_climate',
   'dwd_rank_stations',
   'dwd_get_regional_climate',
+  'dwd_get_rain_return_periods',
   'dwd_list_reference',
   'dwd_dataframe_describe',
   'dwd_dataframe_query',
   'dwd_dataframe_drop',
 ];
-const SQL_TOOLS = TOOLS.slice(12);
+const SQL_TOOLS = TOOLS.slice(13);
 
 /** On one line, from a capital letter to a full stop. */
 const SENTENCES = /^[A-Z].*\.$/;
@@ -97,12 +98,12 @@ afterAll(() => {
 });
 
 describe('the tools', () => {
-  it('are the fifteen of the design, in its order', () => {
+  it('are the sixteen of the design, in its order', () => {
     for (const { tools } of [standard, withDrop, withoutSql]) expect(namesOf(tools)).toEqual(TOOLS);
   });
 
   it('leave out dwd_dataframe_drop unless it is switched on, and say how to', () => {
-    expect(namesOf(callable(standard))).toEqual(TOOLS.slice(0, 14));
+    expect(namesOf(callable(standard))).toEqual(TOOLS.slice(0, 15));
     expect(standard.tools.at(-1)?.__mcpDisabled).toEqual({
       hint: 'DWD_DATAFRAME_DROP_ENABLED=true',
       reason: 'Dropping SQL tables is turned off on this server.',
@@ -111,8 +112,8 @@ describe('the tools', () => {
   });
 
   it('leave out all three SQL tools when the canvas is off, whatever else is switched on', () => {
-    expect(namesOf(callable(withoutSql))).toEqual(TOOLS.slice(0, 12));
-    for (const definition of withoutSql.tools.slice(12)) {
+    expect(namesOf(callable(withoutSql))).toEqual(TOOLS.slice(0, 13));
+    for (const definition of withoutSql.tools.slice(13)) {
       expect(definition.__mcpDisabled).toEqual({
         hint: 'CANVAS_PROVIDER_TYPE=duckdb',
         reason: 'SQL tables are turned off on this server.',
@@ -188,6 +189,7 @@ const MEANINGS: Readonly<Record<string, string>> = {
   date: 'the day, month or year in which stations are ranked',
   days: 'how many days ahead',
   detail: 'by day or by hour',
+  duration_minutes: 'rainfall durations in minutes for heavy rain return periods',
   element: 'what was measured',
   elements: 'several things that were measured',
   end: 'the last moment of a period',
@@ -210,6 +212,7 @@ const MEANINGS: Readonly<Record<string, string>> = {
   quality: 'which quality codes to give',
   query: 'words of a station’s name',
   radius_km: 'how far around the place',
+  rain_mm: 'rainfall amount in mm to classify against return periods',
   reference_period: 'the years of the normal',
   reference_periods: 'the years of several normals',
   region: 'whose average, a state or Germany',
@@ -305,12 +308,12 @@ describe('a tool that a text names', () => {
   });
 
   it('is no SQL tool in the instructions of a server without them', () => {
-    expect(unknownIn([['instructions', withoutSql.instructions]], TOOLS.slice(0, 12))).toEqual([]);
+    expect(unknownIn([['instructions', withoutSql.instructions]], TOOLS.slice(0, 13))).toEqual([]);
   });
 
   // The parameter `stage` sends the caller to dwd_dataframe_query, which such a server does not offer.
   it('is no SQL tool in a description of a server without them', () => {
-    expect(unknownIn(textsOf(withoutSql), TOOLS.slice(0, 12))).toEqual([]);
+    expect(unknownIn(textsOf(withoutSql), TOOLS.slice(0, 13))).toEqual([]);
   });
 
   it('exists in the reference lists', async () => {
@@ -321,7 +324,7 @@ describe('a tool that a text names', () => {
       topic,
       JSON.stringify(getReferenceList(topic, { now: new Date() })),
     ]);
-    expect(unknownIn(texts, TOOLS.slice(0, 12))).toEqual([]);
+    expect(unknownIn(texts, TOOLS.slice(0, 13))).toEqual([]);
   });
 
   it('exists in the published skill', () => {
@@ -330,6 +333,6 @@ describe('a tool that a text names', () => {
       'utf8',
     );
     expect(toolsNamedIn(skill)).not.toEqual([]);
-    expect(unknownIn([['skill', skill]], TOOLS.slice(0, 14))).toEqual([]);
+    expect(unknownIn([['skill', skill]], TOOLS.slice(0, 15))).toEqual([]);
   });
 });

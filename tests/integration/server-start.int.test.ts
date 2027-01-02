@@ -25,6 +25,7 @@ const OFFERED = [
   'dwd_get_station_climate',
   'dwd_rank_stations',
   'dwd_get_regional_climate',
+  'dwd_get_rain_return_periods',
   'dwd_list_reference',
   'dwd_dataframe_describe',
   'dwd_dataframe_query',
@@ -59,7 +60,7 @@ describe('a server without any setting', () => {
     expect(server.about.instructions).toBe(buildInstructions({ hasSqlTables: true }));
   });
 
-  it('lists fourteen tools in the order of the design, each read-only and with a full schema', async () => {
+  it('lists fifteen tools in the order of the design, each read-only and with a full schema', async () => {
     const { tools } = (await server.ask('tools/list')) as { tools: PublishedTool[] };
     expect(tools.map(({ name }) => name)).toEqual(OFFERED);
     for (const { annotations, description, inputSchema, name, outputSchema } of tools) {
@@ -107,7 +108,7 @@ describe('a server without SQL tables', () => {
     const server = await startStdioServer(SCRIPT, { CANVAS_PROVIDER_TYPE: 'none' });
     try {
       expect(server.about.instructions).toBe(buildInstructions({ hasSqlTables: false }));
-      expect(await server.listTools()).toEqual(OFFERED.slice(0, 12));
+      expect(await server.listTools()).toEqual(OFFERED.slice(0, 13));
     } finally {
       await server.stop();
     }

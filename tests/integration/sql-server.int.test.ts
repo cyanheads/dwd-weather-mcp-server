@@ -32,7 +32,7 @@ describe('the tools a client is offered', () => {
     const names = await server.listTools();
     expect(names.filter((name) => name.startsWith('dwd_dataframe_'))).toEqual(expected);
     // The other tools don't depend on it.
-    expect(names).toHaveLength(12 + expected.length);
+    expect(names).toHaveLength(13 + expected.length);
   });
 });
 

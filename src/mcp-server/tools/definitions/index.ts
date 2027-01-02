@@ -13,6 +13,7 @@ import { getHealthForecast } from './get-health-forecast.tool.js';
 import { getObservations } from './get-observations.tool.js';
 import { getOutlook } from './get-outlook.tool.js';
 import { getRainRadar } from './get-rain-radar.tool.js';
+import { getRainReturnPeriods } from './get-rain-return-periods.tool.js';
 import { getRegionalClimate } from './get-regional-climate.tool.js';
 import { getStationClimate } from './get-station-climate.tool.js';
 import { getWarnings } from './get-warnings.tool.js';
@@ -32,6 +33,7 @@ export const allToolDefinitions: AnyToolDefinition[] = [
   getStationClimate,
   rankStations,
   getRegionalClimate,
+  getRainReturnPeriods,
   listReference,
   dataframeDescribe,
   dataframeQuery,

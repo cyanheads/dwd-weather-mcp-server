@@ -136,7 +136,7 @@ describe('a server with SQL tables', () => {
     const { allToolDefinitions } = await import('@/mcp-server/tools/definitions/index.js');
     const { buildInstructions } = await import('@/mcp-server/server-instructions.js');
     const others = allToolDefinitions.filter(({ name }) => name !== 'dwd_dataframe_drop');
-    expect(others).toHaveLength(14);
+    expect(others).toHaveLength(15);
     const texts = others.map(({ description, errors, input, name }) =>
       JSON.stringify([name, description, errors, publishedInput(input as never)]),
     );
