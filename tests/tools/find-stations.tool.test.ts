@@ -10,6 +10,8 @@ import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testi
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { findStations as warm } from '@/mcp-server/tools/definitions/find-stations.tool.js';
 import {
+  dailySolarStationListAnswer,
+  dailySolarStationListFile,
   pastFileName,
   pastFolder,
   pastListing,
@@ -74,6 +76,9 @@ function serve({ catalogue, pairs, reports, ...climate }: Lists = {}): void {
   dwd.answer(CATALOGUE, catalogue ?? (() => catalogueAnswer()));
   dwd.answer(STATION_LIST, ...times(2, pairs ?? (() => stationListAnswer(PAIRS))));
   dwd.answer(REPORT_FOLDER, reports ?? (() => reportsAnswer()));
+  dwd.answer(dailySolarStationListFile(), () =>
+    dailySolarStationListAnswer([['03987', '19451231', '20261130', 'Potsdam', 'Brandenburg']]),
+  );
   for (const group of ['FX', 'TF'] as const) {
     dwd.answer(stationDescriptionFile(group), () =>
       stationDescriptionAnswer([
@@ -648,6 +653,111 @@ describe('an element', () => {
     expectSameInText(vapor);
   });
 
+  it('deduplicates daily global_radiation across daily solar files and WFS RAD-G, keeps monthly-lagged stations active, and populates bare station_id and inventory', async () => {
+    const tool = await startTool();
+    const series: SeriesRow[] = [
+      ['1443', 'P1D_T2M', '1874-01-01T00:00:00', '2026-12-23T00:00:00'],
+      ['1443', 'PT10M_RAD-G', '2008-10-21T00:00:00', '2026-12-23T23:50:00'],
+      ['757', 'PT10M_RAD-G', '2015-05-01T00:00:00', '2026-12-23T23:50:00'],
+    ];
+    const sites: SiteRow[] = [
+      ['1443', 'Freiburg', '2006-11-23', '2026-12-31', '7.8343', '48.0232', '236.46'],
+      ['757', 'Buchenbach', '1990-10-01', '2026-12-31', '7.9983', '47.9625', '445'],
+      ['7365', 'Bochum', '2009-01-01', '2026-12-31', '7.85', '48.10', '130'],
+    ];
+    dwd.answer(CLIMATE, ...times(8, climateAnswer({ series, sites })));
+    dwd.answer(CATALOGUE, () => catalogueAnswer());
+    dwd.answer(STATION_LIST, ...times(2, () => stationListAnswer(PAIRS)));
+    dwd.answer(REPORT_FOLDER, () => reportsAnswer());
+    dwd.answer(dailySolarStationListFile(), () =>
+      dailySolarStationListAnswer([
+        ['01443', '19730101', '20150131', 'Freiburg', 'Baden-Württemberg'],
+        ['07365', '20090101', '20261130', 'Bochum', 'Baden-Württemberg'],
+      ]),
+    );
+    for (const group of ['FX', 'TF'] as const) {
+      dwd.answer(stationDescriptionFile(group), () =>
+        stationDescriptionAnswer([
+          ['01443', '19900701', '20261223', 'Freiburg', 'Baden-Württemberg', 'Frei'],
+        ]),
+      );
+      dwd.answer(pastFolder(group), () =>
+        pastListing(group, [pastFileName(group, '01443', '19900701')]),
+      );
+      dwd.answer(recentFolder(group), () => recentListing(group, [recentFileName(group, '01443')]));
+    }
+
+    // All three stations are deduplicated and active (including monthly-lagged daily-solar-only Bochum cdc:7365).
+    const found = await run(tool, {
+      active_only: true,
+      element: 'global_radiation',
+      interval: 'day',
+      state: 'BW',
+    });
+    expect(found.isError, found.text).toBeFalsy();
+    expect(found.data.stations.map(({ id }: { id: string }) => id)).toEqual([
+      'cdc:7365',
+      'cdc:757',
+      'cdc:1443',
+    ]);
+    expect(found.data.stations.find(({ id }: { id: string }) => id === 'cdc:1443')).toMatchObject({
+      active: true,
+      coverage: [
+        { element: 'global_radiation', first: '1973-01-01', interval: 'day', last: '2026-12-23' },
+      ],
+    });
+    // reportingDays must never leak into tool output.
+    const bochum = found.data.stations.find(({ id }: { id: string }) => id === 'cdc:7365');
+    expect(bochum.active).toBe(true);
+    expect(bochum.coverage).toEqual([
+      { element: 'global_radiation', first: '2009-01-01', interval: 'day', last: '2026-11-30' },
+    ]);
+    expectSameInText(found);
+
+    // Bare station_id (default interval: day) includes daily global_radiation cleanly.
+    const bare = await run(tool, { station_id: 'cdc:1443' });
+    expect(bare.isError, bare.text).toBeFalsy();
+    expect(bare.data.stations[0].measures).toEqual(['temperature', 'global_radiation']);
+    expect(bare.data.stations[0].coverage).toContainEqual({
+      element: 'global_radiation',
+      first: '1973-01-01',
+      interval: 'day',
+      last: '2026-12-23',
+    });
+    expectSameInText(bare);
+
+    // include: ['inventory'] includes both 10min and day global_radiation in element-table order.
+    const withInv = await run(tool, { include: ['inventory'], station_id: 'cdc:1443' });
+    expect(withInv.isError, withInv.text).toBeFalsy();
+    expect(
+      withInv.data.stations[0].inventory.map(
+        ({ element, interval }: Record<string, string>) => `${element} ${interval}`,
+      ),
+    ).toEqual([
+      'temperature day',
+      'global_radiation 10min',
+      'global_radiation day',
+      'wind_gust_max hour',
+      'vapor_pressure hour',
+    ]);
+    expectSameInText(withInv);
+  });
+
+  it('reports daily global_radiation unavailability cleanly on bare station_id when daily solar list fails', async () => {
+    const tool = await startTool();
+    dwd.answer(CLIMATE, ...times(8, climateAnswer()));
+    dwd.answer(CATALOGUE, () => catalogueAnswer());
+    dwd.answer(STATION_LIST, ...times(2, () => stationListAnswer(PAIRS)));
+    dwd.answer(REPORT_FOLDER, () => reportsAnswer());
+    dwd.answer(dailySolarStationListFile(), htmlPage(504));
+    const result = await run(tool, { station_id: 'cdc:1443' });
+    expect(result.isError, result.text).toBeFalsy();
+    expect(result.data.notice).toBe(
+      "Daily coverage is incomplete because DWD's files could not be checked for global_radiation.",
+    );
+    expectSameInText(result);
+  });
+
   it.each([
     { include: ['inventory'], state: 'BW' },
     { interval: 'hour', station_id: 'cdc:1443' },
@@ -687,6 +797,7 @@ describe('an element', () => {
     dwd.answer(CATALOGUE, () => catalogueAnswer());
     dwd.answer(STATION_LIST, ...times(2, () => stationListAnswer(PAIRS)));
     dwd.answer(REPORT_FOLDER, () => reportsAnswer());
+    dwd.answer(dailySolarStationListFile(), htmlPage(504));
     for (const group of ['FX', 'TF'] as const) {
       dwd.answer(stationDescriptionFile(group), htmlPage(504));
       dwd.answer(pastFolder(group), htmlPage(504));
@@ -694,7 +805,7 @@ describe('an element', () => {
     }
     const { data, isError } = await run(tool, { include: ['inventory'], station_id: 'cdc:1443' });
     expect(isError).toBeFalsy();
-    expect(data.notice).toContain('wind_gust_max and vapor_pressure');
+    expect(data.notice).toContain('global_radiation, wind_gust_max and vapor_pressure');
     expect(
       data.stations[0].inventory.map(
         ({ element, interval }: Record<string, string>) => `${element} ${interval}`,
@@ -1196,6 +1307,9 @@ describe('a list that does not come', () => {
     dwd.answer(CATALOGUE, catalogueAnswer());
     dwd.answer(STATION_LIST, stationListAnswer(PAIRS));
     dwd.answer(REPORT_FOLDER, reportsAnswer());
+    dwd.answer(dailySolarStationListFile(), () =>
+      dailySolarStationListAnswer([['03987', '19451231', '20261130', 'Potsdam', 'Brandenburg']]),
+    );
   };
   const isAsked = (list: ClimateList) =>
     vi.waitFor(() => expect(dwd.sent.map(({ url }) => listAsked(url))).toContain(list));
@@ -1322,6 +1436,33 @@ describe('a call that cannot be answered', () => {
   ])('ends in %s for %j', async (reason, input, code) => {
     expect(await errorOf(input)).toMatchObject({ code: JsonRpcErrorCode[code], reason });
   });
+
+  it.each([
+    'soil_moisture',
+    'soil_moisture_sand',
+    'potential_evapotranspiration',
+    'frost_depth',
+  ] as const)(
+    'refuses observations-only %s at every interval with element_not_in_interval and 0 upstream requests',
+    async (element) => {
+      const fresh = await startTool();
+      for (const interval of ['day', 'hour'] as const) {
+        const result = await run(fresh, { element, interval, state: 'BW' });
+        expect(result.isError).toBe(true);
+        expect(result.data.error).toMatchObject({
+          code: JsonRpcErrorCode.ValidationError,
+          data: {
+            available: [],
+            element,
+            interval,
+            reason: 'element_not_in_interval',
+            recovery: { hint: 'Use dwd_get_observations for one station.' },
+          },
+        });
+      }
+      expect(dwd.sent).toEqual([]);
+    },
+  );
 
   it('ends in outside_germany for a point abroad', async () => {
     dwd.answer(MAPS, cellsAnswer({}));

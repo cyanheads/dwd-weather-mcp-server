@@ -60,10 +60,14 @@ import { resolvePoint } from '@/services/places/resolve-location.js';
 import {
   type ChosenClimateStation,
   chooseClimateStation,
-  describeChoice,
+  describeObservationChoice,
 } from '@/services/stations/climate-station-choice.js';
 import { lastDay, newestSpan } from '@/services/stations/inventory.js';
-import { findRelocations, overlapNotice } from '@/services/stations/relocations.js';
+import {
+  findRelocations,
+  overlapNotice,
+  summarizeRelocations,
+} from '@/services/stations/relocations.js';
 import { type DateValue, datesCovered, parseDateRange } from '@/services/time/date-input.js';
 import {
   renderCoverage,
@@ -91,10 +95,10 @@ import { attributionOutput, dataAttribution } from '../schemas/attribution.js';
 import {
   coverageOutput,
   dayDefinitionsOutput,
+  observationStationOutput,
   qualityLegendOutput,
   qualityOutput,
   relocationsOutput,
-  stationOutput,
 } from '../schemas/climate-output.js';
 import { optionalElementInput } from '../schemas/element-input.js';
 import { applyLimit, limitInput, offsetInput } from '../schemas/limit-input.js';
@@ -149,7 +153,9 @@ const summaryOutput = z
     total: z
       .number()
       .optional()
-      .describe('Sum of the values. Only for precipitation, sunshine and fresh_snow.'),
+      .describe(
+        'Sum of the values. Only for precipitation, sunshine, fresh_snow, global_radiation and potential_evapotranspiration.',
+      ),
     mean: z.number().describe('Mean of the values.'),
     highest: extremeOutput.describe('The highest value.'),
     lowest: extremeOutput.describe('The lowest value.'),
@@ -211,8 +217,14 @@ const elementResult = z
         name: z.string().describe('Station name as DWD writes it.'),
         distance_km: z.number().describe('Distance from the station used, in kilometres.'),
         elevation_m: z.number().describe('Height above sea level in metres.'),
-        first: z.string().describe('First value of its record.'),
-        last: z.string().describe('Last value of its record.'),
+        first: z
+          .string()
+          .optional()
+          .describe('First value of its record. Absent when DWD lists stations without dates.'),
+        last: z
+          .string()
+          .optional()
+          .describe('Last value of its record. Absent when DWD lists stations without dates.'),
       })
       .optional()
       .describe('The nearest station with a record in this period. Only when never measured here.'),
@@ -250,7 +262,7 @@ type ObservationRow = z.infer<typeof observationRow>;
 
 export const getObservations = tool(NAME, {
   description:
-    'Get measured values at one DWD station: 10-minute, hourly, daily, monthly or yearly, as far back as the record goes. Give a place or a station_id; the station used is named with the reason. For each element the result sums up the whole period, with its total, mean, highest and lowest value and counts such as hot days and days with rain, so neither needs adding up. It reports gaps, station moves and doubtful values, and tells apart a gap, an element the station never measured and data not published yet. Daily data ends yesterday or the day before; interval 10min reaches today. For a long period set stage to true and analyse it with SQL. For several stations side by side use dwd_compare_stations, for records and normals of one station dwd_get_station_climate.',
+    'Get measured values and modelled daily soil values at one DWD station: 10-minute, hourly, daily, monthly or yearly, as far back as the record goes. Give a place or a station_id; the station used is named with the reason. For each element the result sums up the whole period, with its total, mean, highest and lowest value and counts such as hot days and days with rain, so neither needs adding up. It reports gaps, station moves and doubtful values, and tells apart a gap, an element the station never measured and data not published yet. Daily data ends yesterday or the day before; interval 10min reaches today. For a long period set stage to true and analyse it with SQL. For several stations side by side use dwd_compare_stations, for records and normals of one station dwd_get_station_climate.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -300,7 +312,7 @@ export const getObservations = tool(NAME, {
 
   output: z.object({
     resolved: resolvedOutput.optional().describe('What the place or coordinates were taken to be.'),
-    station: stationOutput,
+    station: observationStationOutput,
     period: z
       .object({
         interval: z.enum(CLIMATE_INTERVALS).describe('Time step of the values.'),
@@ -340,7 +352,7 @@ export const getObservations = tool(NAME, {
     {
       reason: 'period_too_long',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'More than 31 days of 10-minute values were asked for.',
+      when: 'More than 31 days of 10-minute values, or more than 31 WFS-aggregated days of daily global_radiation, were asked for.',
       recovery:
         'Ask for at most 31 days of 10-minute values per call, or use interval hour or day for a longer period.',
     },
@@ -522,7 +534,7 @@ export const getObservations = tool(NAME, {
     checkLength(period);
     const dates = datesOfSteps(period, interval);
     const [{ block: stationBlock, notices: lost }, observations, solarTimeEnd] = await Promise.all([
-      describeChoice(chosen, elements[0], deadline),
+      describeObservationChoice(chosen, elements[0], deadline),
       observeStation({ ...request, period }, deadline),
       interval === 'hour' && elements.includes('sunshine')
         ? ifReadable(findSolarTimeEnd(station.id, dates, deadline))
@@ -562,6 +574,7 @@ export const getObservations = tool(NAME, {
         })
       : undefined;
     const relocations = findRelocations(station, dates);
+    const relocationSummary = summarizeRelocations(relocations, dates);
     const nextOffset = offset + rows.length;
     const hasMore = rows.length > 0 && nextOffset < steps.length;
 
@@ -576,8 +589,8 @@ export const getObservations = tool(NAME, {
         ? `offset ${offset} is past the end: the period has ${steps.length} rows.`
         : undefined,
       ...describeMissing(observed, { interval, stationName: station.name }),
-      overlapNotice(relocations, station.name) ??
-        (relocations.length > 0 ? movedNotice(relocations.length - 1) : undefined),
+      relocationSummary.moves > 0 ? movedNotice(relocationSummary.moves) : undefined,
+      overlapNotice(relocationSummary.overlaps, station.name),
       observed.some(({ dayDefinitions }) => dayDefinitions && hasDayChanged(dayDefinitions))
         ? 'What counts as a day changed within this period; see day_definitions.'
         : undefined,
@@ -590,6 +603,7 @@ export const getObservations = tool(NAME, {
       ...records.map(({ element, record }) => describeCodes(record, { element, interval })),
       interval === '10min' ? TEN_MINUTE_FLAGS_NOTICE : undefined,
       hourlyArchiveNotice(observed, interval),
+      soilRecentOnlyNotice(observed),
       solarTimeEnd === undefined ? SOLAR_TIME_UNREAD : undefined,
       solarTimeEnd == null
         ? undefined
@@ -787,6 +801,17 @@ function hourlyArchiveNotice(
   return `Hourly values of ${names} come from archive files, which have no quality flags, so doubtful values are not marked.`;
 }
 
+function soilRecentOnlyNotice(observed: readonly ElementObservation[]): string | undefined {
+  const recentOnly = observed.filter(({ reading }) => reading.recentOnlyFirst !== undefined);
+  if (recentOnly.length === 0) return;
+  const first = recentOnly[0]?.reading.recentOnlyFirst;
+  const forElements =
+    recentOnly.length === observed.length
+      ? ''
+      : ` for ${listInWords(recentOnly.map(({ element }) => element))}`;
+  return `Only DWD's recent soil file (from ${first}) was read${forElements}; earlier historical soil data may exist. Send an earlier start to read it.`;
+}
+
 function renderElement(result: ElementResult): string {
   const { coverage, day_definitions, element, nearest_station_with_element: nearest } = result;
   return joinBlocks([
@@ -808,8 +833,8 @@ function renderElement(result: ElementResult): string {
           fact('Name', nearest.name),
           fact('Distance', nearest.distance_km, 'km'),
           fact('Elevation', nearest.elevation_m, 'm'),
-          fact('First', nearest.first),
-          fact('Last', nearest.last),
+          nearest.first === undefined ? undefined : fact('First', nearest.first),
+          nearest.last === undefined ? undefined : fact('Last', nearest.last),
         ]),
       ]),
     result.summary && renderSummary(result.summary, result),

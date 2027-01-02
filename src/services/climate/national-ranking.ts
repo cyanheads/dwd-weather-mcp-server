@@ -9,10 +9,17 @@ import { type Deadline, noteFallback } from '@/services/dwd/deadline.js';
 import { ifReadable } from '@/services/dwd/if-readable.js';
 import type { SharedValue } from '@/services/dwd/shared-load.js';
 import type { GermanState } from '@/services/places/regions.js';
-import { getInventory, type RecordSpan } from '@/services/stations/inventory.js';
+import {
+  getInventory,
+  type Inventory,
+  isReporting,
+  type RecordSpan,
+} from '@/services/stations/inventory.js';
 import { getStateLookup } from '@/services/stations/state-outlines.js';
 import { getClimateStations } from '@/services/stations/station-index.js';
 import type { ElementName } from './elements.js';
+import { isProvisionalDayOver, type ProvisionalElement, STEPS_PER_DAY } from './provisional.js';
+import { getProvisionalDay } from './provisional-ranking.js';
 import { isObjectedTo } from './quality.js';
 import {
   addRanks,
@@ -29,6 +36,7 @@ import {
   ranksAbove,
   type StationValue,
 } from './ranking-parts.js';
+import { stepText } from './time-steps.js';
 
 /** What is ranked. Days are `YYYY-MM-DD`, both included. */
 export type RankingPeriod =
@@ -55,7 +63,18 @@ export interface RankingRequest {
   readonly state?: GermanState | undefined;
 }
 
-export type RankedValue = Ranked<StationValue>;
+export type RankedValue = Ranked<StationValue> & {
+  /** Missing 10-minute values relative to `provisional.asOf` (or 144 once the day is over). Positive only. */
+  readonly missing?: number;
+};
+
+/** Metadata attached when an unpublished day is ranked from unchecked 10-minute values. */
+export interface ProvisionalMeta {
+  /** End of the newest 10-minute value included across active reporting stations, ISO 8601 in UTC. */
+  readonly asOf: string;
+  /** True once the last 10-minute step of the climate day has ended at request time. */
+  readonly isDayOver: boolean;
+}
 
 /** A value that is not ranked, because of its flag. */
 export type DoubtfulValue = StationValue & { readonly flag: number };
@@ -71,12 +90,27 @@ export interface NationalRanking {
   /** DWD failed before the page was full. The same request goes further when it is repeated. */
   readonly isCutShort?: boolean;
   readonly page: readonly RankedValue[];
+  /** Present when an unpublished day was ranked from unchecked 10-minute values. */
+  readonly provisional?: ProvisionalMeta;
   /** Stations with a value. For a date only. */
   readonly stationsReporting?: number;
   /** Rows on all pages. Absent when a later page would read further, or when ties at the end are missing. */
   readonly total?: number;
   /** Ids of stations left out of the list of a state, because DWD does not say where they are. */
   readonly unplaced?: readonly string[];
+}
+
+export interface ProvisionalRankingRequest {
+  readonly date: string;
+  readonly element: ProvisionalElement;
+  /** Daily inventory used to restrict the ranking to currently reporting daily stations. */
+  readonly inventory: Inventory;
+  readonly limit: number;
+  readonly now: Date;
+  readonly offset: number;
+  readonly order: RankOrder;
+  readonly repeatStations: boolean;
+  readonly state?: GermanState | undefined;
 }
 
 interface RecordPlan {
@@ -139,6 +173,71 @@ const RANGE_COUNT = 400;
 const MAX_RANGE_COUNT = 5000;
 /** The most times a range is asked again without the stations already found. */
 const MOST_FURTHER_QUERIES = 8;
+
+/**
+ * Ranks active daily stations on an unpublished day from unchecked 10-minute WFS values. Keeps only stations still
+ * reporting in the daily inventory, computes nationwide `as_of`, and recomputes `is_day_over` and `missing` from `now`.
+ */
+export async function rankProvisional(
+  request: ProvisionalRankingRequest,
+  deadline: Deadline,
+): Promise<NationalRanking> {
+  const { date, element, inventory, now, state } = request;
+  // Required provisional fetch goes first so optional or secondary metadata cannot claim both host slots.
+  const [loaded, stations, stateOf] = await Promise.all([
+    getProvisionalDay(element, date, deadline),
+    state && getClimateStations(deadline),
+    state && getStateLookup(deadline),
+  ]);
+  const { period, stations: aggregated } = loaded.value;
+  const active = aggregated.filter(({ stationId }) => {
+    const span = inventory.get(stationId);
+    return span !== undefined && isReporting(span, 'day', now);
+  });
+  if (active.length === 0) {
+    return {
+      computedAt: loaded.loadedAt,
+      doubtful: [],
+      hasMore: false,
+      page: [],
+      stationsReporting: 0,
+      total: 0,
+    };
+  }
+  let asOfStep = -1;
+  for (const station of active) {
+    if (station.lastStep > asOfStep) asOfStep = station.lastStep;
+  }
+  const isDayOver = isProvisionalDayOver(period, now);
+  const expected = isDayOver ? STEPS_PER_DAY : asOfStep - period.from + 1;
+  const inScope = active.filter(({ stationId }) => {
+    const station = stations?.get(stationId);
+    return !state || (station && stateOf?.(station) === state);
+  });
+  const rows: (StationValue & { readonly missing?: number })[] = inScope.map(
+    ({ stationId, stationName, usableCount, value }) => {
+      const missing = expected - usableCount;
+      return {
+        date,
+        ...(missing > 0 && { missing }),
+        stationId,
+        stationName,
+        value,
+      };
+    },
+  );
+  return {
+    ...(stations && {
+      unplaced: active
+        .filter(({ stationId }) => !stations.has(stationId))
+        .map(({ stationId }) => stationId),
+    }),
+    ...toPage(toList(rows, request), request),
+    computedAt: loaded.loadedAt,
+    provisional: { asOf: stepText(asOfStep, '10min'), isDayOver },
+    stationsReporting: rows.length,
+  };
+}
 
 /**
  * Ranks the stations and gives one page of the list.
@@ -401,21 +500,21 @@ function strictestEnd(
   }, undefined);
 }
 
-interface RankedList {
+interface RankedList<Row extends StationValue = StationValue> {
   readonly doubtful: readonly DoubtfulValue[];
   readonly end?: ListEnd;
-  readonly ranked: readonly RankedValue[];
+  readonly ranked: readonly Ranked<Row>[];
 }
 
 /**
  * Puts rows in order, cuts them off at the end of the list, and sets the doubtful ones apart. Equal values stay in the
  * order they came in, so rows read for a later page never move the ones on an earlier page.
  */
-function toList(
-  rows: readonly StationValue[],
-  { order, repeatStations }: RankingRequest,
+function toList<Row extends StationValue>(
+  rows: readonly Row[],
+  { order, repeatStations }: Pick<RankingRequest, 'order' | 'repeatStations'>,
   end?: ListEnd,
-): RankedList {
+): RankedList<Row> {
   const isAbove = ranksAbove[order];
   const sorted = rows
     .filter(({ value }) => !end || !isAbove(end.value, value))
@@ -443,11 +542,13 @@ function bestOfEach<Row extends StationValue>(sorted: readonly Row[]): Map<strin
   return best;
 }
 
-function toPage(
-  { doubtful, end, ranked }: RankedList,
-  { limit, offset, order }: RankingRequest,
+function toPage<Row extends StationValue>(
+  { doubtful, end, ranked }: RankedList<Row>,
+  { limit, offset, order }: Pick<RankingRequest, 'limit' | 'offset' | 'order'>,
   canExtend = false,
-): Pick<NationalRanking, 'doubtful' | 'end' | 'hasMore' | 'page' | 'total'> {
+): Pick<NationalRanking, 'doubtful' | 'end' | 'hasMore' | 'total'> & {
+  readonly page: readonly Ranked<Row>[];
+} {
   const isAbove = ranksAbove[order];
   const hasMore = canExtend || offset + limit < ranked.length;
   // A doubtful value belongs here when every preceding row beats it and it at least ties the last row.

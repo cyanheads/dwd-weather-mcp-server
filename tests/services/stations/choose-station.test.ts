@@ -649,19 +649,20 @@ describe('one climate station for several elements', () => {
   const SECOND_ONLY = at('SecondOnly', 1);
   const PERIOD = ['1960-01-01', '1965-12-31'] as const;
   const SINCE_1990 = ['1990-01-01', TODAY] as const;
-  const RULES = climateRules(
-    {
-      AllLong: SINCE_1990,
-      AllOverPeriod: PERIOD,
-      FirstLong: SINCE_1990,
-      FirstOverPeriod: PERIOD,
-      FirstShort: SHORT,
-    },
-    {
-      also: { AllLong: SINCE_1990, AllOverPeriod: PERIOD, FirstLong: SHORT, SecondOnly: LONG },
-      period: PERIOD,
-    },
-  );
+  const rules = () =>
+    climateRules(
+      {
+        AllLong: SINCE_1990,
+        AllOverPeriod: PERIOD,
+        FirstLong: SINCE_1990,
+        FirstOverPeriod: PERIOD,
+        FirstShort: SHORT,
+      },
+      {
+        also: { AllLong: SINCE_1990, AllOverPeriod: PERIOD, FirstLong: SHORT, SecondOnly: LONG },
+        period: PERIOD,
+      },
+    );
   const BY_RULE = [ALL_OVER_PERIOD, FIRST_OVER_PERIOD, ALL_LONG, FIRST_LONG, FIRST_SHORT];
   const WITHOUT =
     'There is no station within 30 km that has a daily temperature and precipitation record spanning 1960-01-01 to 1965-12-31, so this is the nearest that';
@@ -680,11 +681,14 @@ describe('one climate station for several elements', () => {
     [4, `${WITHOUT} still reports daily temperature, 21 km away.`],
   ])('follows rule %i when no station meets an earlier one', (rule, because) => {
     const left = BY_RULE.slice(rule);
-    expect(choose(TOWN, [...left, SECOND_ONLY], RULES)).toMatchObject({ because, id: left[0]?.id });
+    expect(choose(TOWN, [...left, SECOND_ONLY], rules())).toMatchObject({
+      because,
+      id: left[0]?.id,
+    });
   });
 
   it('never is one without the first element', () => {
-    expect(choose(TOWN, [SECOND_ONLY], RULES)).toBeUndefined();
+    expect(choose(TOWN, [SECOND_ONLY], rules())).toBeUndefined();
   });
 
   it('names three elements in a row', () => {

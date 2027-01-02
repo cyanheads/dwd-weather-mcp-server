@@ -9,14 +9,15 @@ import type {
   coverageOutput,
   dayDefinitionsOutput,
   doubtfulValueOutput,
+  observationStationOutput,
   qualityLegendOutput,
   relocationsOutput,
-  stationOutput,
 } from '../schemas/climate-output.js';
 import { type Column, fact, factList, joinBlocks, renderTable } from './markdown.js';
 
 type DayDefinition = z.infer<typeof dayDefinitionsOutput>[number];
 type DoubtfulValue = z.infer<typeof doubtfulValueOutput>;
+type AlternativeStation = z.infer<typeof observationStationOutput>['alternatives'][number];
 
 /** One table distinguishes a flag from a level with the same number. */
 export function renderQualityLegend(
@@ -37,8 +38,11 @@ export function renderQualityLegend(
   ]);
 }
 
-export function renderStation(station: z.infer<typeof stationOutput>): string {
+export function renderStation(station: z.infer<typeof observationStationOutput>): string {
   const { alternatives, distance_km } = station;
+  const hasDates = alternatives.some(
+    ({ first, last }) => first !== undefined || last !== undefined,
+  );
   return joinBlocks([
     '### Station',
     factList([
@@ -61,8 +65,12 @@ export function renderStation(station: z.infer<typeof stationOutput>): string {
             { heading: 'Name', show: ({ name }) => name },
             { heading: 'Distance (km)', show: (other) => other.distance_km },
             { heading: 'Elevation (m)', show: ({ elevation_m }) => elevation_m },
-            { heading: 'First', show: ({ first }) => first },
-            { heading: 'Last', show: ({ last }) => last },
+            ...(hasDates
+              ? [
+                  { heading: 'First', show: ({ first }: AlternativeStation) => first },
+                  { heading: 'Last', show: ({ last }: AlternativeStation) => last },
+                ]
+              : []),
           ]),
         ]),
   ]);

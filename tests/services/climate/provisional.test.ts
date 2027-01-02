@@ -7,7 +7,14 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CLIMATE_ELEMENTS } from '@/services/climate/elements.js';
-import { dayUnderWay, hasProvisional } from '@/services/climate/provisional.js';
+import {
+  dayUnderWay,
+  hasProvisional,
+  isProvisionalDayOver,
+  provisionalDayPeriod,
+  STEPS_PER_DAY,
+  summarizeProvisional,
+} from '@/services/climate/provisional.js';
 import { stepText } from '@/services/climate/time-steps.js';
 import { notFound, nowFile } from '../../helpers/climate-files.js';
 import { htmlPage } from '../../helpers/dwd-answers.js';
@@ -85,6 +92,33 @@ describe('the day under way', () => {
       'temperature_min',
       'wind_gust_max',
     ]);
+  });
+
+  it('computes the 144-step day window and end boundary for every provisional element', () => {
+    const temp = provisionalDayPeriod('temperature_max', '2026-12-30');
+    expect(temp.to - temp.from + 1).toBe(STEPS_PER_DAY);
+    expect(stepText(temp.from, '10min')).toBe('2026-12-30T00:00:00Z');
+    expect(stepText(temp.to, '10min')).toBe('2026-12-30T23:50:00Z');
+    expect(isProvisionalDayOver(temp, new Date('2026-12-30T23:49:59Z'))).toBe(false);
+    expect(isProvisionalDayOver(temp, new Date('2026-12-30T23:50:00Z'))).toBe(true);
+
+    const rain = provisionalDayPeriod('precipitation', '2026-12-30');
+    expect(rain.to - rain.from + 1).toBe(STEPS_PER_DAY);
+    expect(stepText(rain.from, '10min')).toBe('2026-12-30T06:00:00Z');
+    expect(stepText(rain.to, '10min')).toBe('2026-12-31T05:50:00Z');
+    expect(isProvisionalDayOver(rain, new Date('2026-12-31T05:49:59Z'))).toBe(false);
+    expect(isProvisionalDayOver(rain, new Date('2026-12-31T05:50:00Z'))).toBe(true);
+  });
+
+  it('summarizes provisional values consistently and rejects empty input for extremes', () => {
+    expect(summarizeProvisional('temperature_max', [-5, -0, -2])).toBe(0);
+    expect(Object.is(summarizeProvisional('temperature_max', [-0]), 0)).toBe(true);
+    expect(summarizeProvisional('temperature_min', [4.1, -3.2, 0])).toBe(-3.2);
+    expect(summarizeProvisional('wind_gust_max', [10.1, 21.3, 18.4])).toBe(21.3);
+    expect(summarizeProvisional('precipitation', [0.07, 0.08, 1])).toBe(1.2);
+    expect(summarizeProvisional('precipitation', [0.02, 0.02])).toBe(0);
+    expect(() => summarizeProvisional('temperature_max', [])).toThrow();
+    expect(() => summarizeProvisional('temperature_min', [])).toThrow();
   });
 });
 

@@ -127,6 +127,23 @@ describe('a station belongs in a period', () => {
     const day = range('2021-07-13T23:00:00Z', '2021-07-14T22:00:00Z', 'hour');
     expect(listed([first, last], day, 'hour')).toBe(expected);
   });
+
+  it.each<[string, string, string, boolean]>([
+    ['ended the 10-minute step before', '2001-11-01T00:00:00Z', '2026-12-30T22:50:00Z', true],
+    [
+      'ended 2 days before (lagging inventory)',
+      '2001-11-01T00:00:00Z',
+      '2026-12-28T23:50:00Z',
+      true,
+    ],
+    ['ended 10 days before', '2001-11-01T00:00:00Z', '2026-12-20T23:50:00Z', true],
+    ['ended 11 days before', '2001-11-01T00:00:00Z', '2026-12-19T23:50:00Z', false],
+    ['begins with its last 10-minute step', '2026-12-31T00:00:00Z', '2026-12-31T23:50:00Z', true],
+    ['begins the 10-minute step after', '2026-12-31T00:10:00Z', '2026-12-31T23:50:00Z', false],
+  ])('of 10-minute values when its record %s', (_, first, last, expected) => {
+    const window = range('2026-12-30T23:00:00Z', '2026-12-31T00:00:00Z', '10min');
+    expect(listed([first, last], window, '10min')).toBe(expected);
+  });
 });
 
 const OPEN = ['1941-01-01', '2026-12-23'] as const;
@@ -440,6 +457,7 @@ async function read(
 }
 
 const RAIN = { element: 'precipitation', interval: 'day' } as const;
+const RAIN_TEN_MIN = { element: 'precipitation', interval: '10min' } as const;
 const RAIN_HOURS = { element: 'precipitation', interval: 'hour' } as const;
 const RAIN_MONTHS = { element: 'precipitation', interval: 'month' } as const;
 const RAIN_YEARS = { element: 'precipitation', interval: 'year' } as const;
@@ -533,6 +551,39 @@ describe('the values of a set', () => {
     // 12.3 m/s times 3.6 is 44.28 km/h.
     expect(await read(gusts, ['cdc:105'], FLOOD)).toEqual({ 'cdc:105': ['2021-07-14 44.3'] });
   });
+
+  it('are those of 10-minute steps across UTC midnight, both ends included', async () => {
+    const stamps = [
+      '2026-12-23T23:30:00',
+      '2026-12-23T23:40:00',
+      '2026-12-23T23:50:00',
+      '2026-12-24T00:00:00',
+      '2026-12-24T00:10:00',
+    ];
+    serve(
+      {
+        PT10M_RR: stamps.map((stamp, index) => row('105', stamp, index / 10)),
+        PT10M_D: [row('105', '2026-12-24T00:00:00', 270)],
+        PT10M_F: [row('105', '2026-12-24T00:00:00', 5)],
+      },
+      3,
+    );
+    const period = range('2026-12-23T23:40:00Z', '2026-12-24T00:00:00Z', '10min');
+    expect(await read(RAIN_TEN_MIN, ['cdc:105'], period)).toEqual({
+      'cdc:105': [
+        '2026-12-23T23:40:00Z 0.1',
+        '2026-12-23T23:50:00Z 0.2',
+        '2026-12-24T00:00:00Z 0.3',
+      ],
+    });
+    const atMidnight = range('2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z', '10min');
+    expect(
+      await read({ element: 'wind_direction', interval: '10min' }, ['cdc:105'], atMidnight),
+    ).toEqual({ 'cdc:105': ['2026-12-24T00:00:00Z 270'] });
+    expect(
+      await read({ element: 'wind_speed', interval: '10min' }, ['cdc:105'], atMidnight),
+    ).toEqual({ 'cdc:105': ['2026-12-24T00:00:00Z 18'] });
+  });
 });
 
 describe('the request for a set', () => {
@@ -589,6 +640,83 @@ describe('the request for a set', () => {
     expect(byDay?.filter).toContain(
       'ZEITSTEMPEL BETWEEN 2021-07-12T00:00:00Z AND 2021-07-17T23:59:59Z',
     );
+  });
+
+  it('asks for exact instant endpoints for 10-minute steps, including UTC midnight', () => {
+    const window = {
+      from: toStep('2026-12-30T23:00:00Z', '10min'),
+      to: toStep('2026-12-31T00:00:00Z', '10min'),
+    };
+    const filter = set.timesIn(window, '10min');
+    expect(filter.cql).toBe('ZEITSTEMPEL BETWEEN 2026-12-30T23:00:00Z AND 2026-12-31T00:00:00Z');
+    const fits = readCondition(filter.cql);
+    expect(fits({ SDO_CODE: '105', WERT: '0', ZEITSTEMPEL: '2026-12-30T22:50:00' })).toBe(false);
+    expect(fits({ SDO_CODE: '105', WERT: '0', ZEITSTEMPEL: '2026-12-30T23:00:00' })).toBe(true);
+    expect(fits({ SDO_CODE: '105', WERT: '0', ZEITSTEMPEL: '2026-12-31T00:00:00' })).toBe(true);
+    expect(fits({ SDO_CODE: '105', WERT: '0', ZEITSTEMPEL: '2026-12-31T00:10:00' })).toBe(false);
+  });
+
+  it('keeps daily sets cached until the next climate update at 10:15 UTC', async () => {
+    serve({ P1D_RR: [{ code: '105', stamp: '2021-07-12', value: 1 }] }, 2);
+    await read(RAIN, ['cdc:105'], FLOOD);
+    vi.advanceTimersByTime(60 * 60 * 1000); // 10:00 UTC — still before 10:15 UTC
+    await read(RAIN, ['cdc:105'], FLOOD);
+    expect(dwd.sent).toHaveLength(1);
+    vi.advanceTimersByTime(16 * 60 * 1000); // 10:16 UTC — past 10:15 UTC update
+    await read(RAIN, ['cdc:105'], FLOOD);
+    expect(dwd.sent).toHaveLength(2);
+  });
+
+  it('uses a 10-minute cache TTL for recent 10-minute sets (within 48h, lagged or future)', async () => {
+    // Fake clock starts at 2026-12-24T09:00:00Z.
+    serve({ PT10M_RR: [{ code: '105', stamp: '2026-12-24T07:00:00', value: 0.4 }] }, 6);
+    const laggedStorm = range('2026-12-24T05:00:00Z', '2026-12-24T07:00:00Z', '10min');
+    const boundary48h = range('2026-12-22T08:00:00Z', '2026-12-22T09:00:00Z', '10min');
+    const futureWindow = range('2026-12-24T06:00:00Z', '2026-12-24T12:00:00Z', '10min');
+
+    await read(RAIN_TEN_MIN, ['cdc:105'], laggedStorm);
+    await read(RAIN_TEN_MIN, ['cdc:105'], boundary48h);
+    await read(RAIN_TEN_MIN, ['cdc:105'], futureWindow);
+    expect(dwd.sent).toHaveLength(3);
+
+    // Verify exact BETWEEN filter over the wire for 10min.
+    const [firstQuery] = await measurementQueries(dwd.sent);
+    expect(firstQuery?.filter).toContain(
+      'ZEITSTEMPEL BETWEEN 2026-12-24T05:00:00Z AND 2026-12-24T07:00:00Z',
+    );
+
+    vi.advanceTimersByTime(9 * 60 * 1000); // 09:09 UTC — still fresh (<10 min)
+    await read(RAIN_TEN_MIN, ['cdc:105'], laggedStorm);
+    await read(RAIN_TEN_MIN, ['cdc:105'], boundary48h);
+    await read(RAIN_TEN_MIN, ['cdc:105'], futureWindow);
+    expect(dwd.sent).toHaveLength(3);
+
+    vi.advanceTimersByTime(2 * 60 * 1000); // 09:11 UTC — past 10-minute TTL
+    await read(RAIN_TEN_MIN, ['cdc:105'], laggedStorm);
+    await read(RAIN_TEN_MIN, ['cdc:105'], boundary48h);
+    await read(RAIN_TEN_MIN, ['cdc:105'], futureWindow);
+    expect(dwd.sent).toHaveLength(6);
+  });
+
+  it('keeps older historical 10-minute sets (>48h old) cached until the next climate update', async () => {
+    // Fake clock starts at 2026-12-24T09:00:00Z; 48h 10min earlier is 2026-12-22T08:50:00Z.
+    serve({ PT10M_RR: [] }, 4);
+    const justPast48h = range('2026-12-22T07:00:00Z', '2026-12-22T08:50:00Z', '10min');
+    const historical = range('2021-07-14T12:00:00Z', '2021-07-14T18:00:00Z', '10min');
+
+    await read(RAIN_TEN_MIN, ['cdc:105'], justPast48h);
+    await read(RAIN_TEN_MIN, ['cdc:105'], historical);
+    expect(dwd.sent).toHaveLength(2);
+
+    vi.advanceTimersByTime(60 * 60 * 1000); // 10:00 UTC — past 10 min, before 10:15 UTC
+    await read(RAIN_TEN_MIN, ['cdc:105'], justPast48h);
+    await read(RAIN_TEN_MIN, ['cdc:105'], historical);
+    expect(dwd.sent).toHaveLength(2);
+
+    vi.advanceTimersByTime(16 * 60 * 1000); // 10:16 UTC — past 10:15 UTC climate update
+    await read(RAIN_TEN_MIN, ['cdc:105'], justPast48h);
+    await read(RAIN_TEN_MIN, ['cdc:105'], historical);
+    expect(dwd.sent).toHaveLength(4);
   });
 
   it('is refused when a row is of a station nobody asked for', async () => {

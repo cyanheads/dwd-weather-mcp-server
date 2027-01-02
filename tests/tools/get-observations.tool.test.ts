@@ -10,6 +10,10 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type ArchiveStationRow,
+  dailySolarArchive,
+  dailySolarFile,
+  dailySolarStationListAnswer,
+  dailySolarStationListFile,
   hourlyArchive,
   type NowGroup,
   notFound,
@@ -22,6 +26,13 @@ import {
   recentFileName,
   recentFolder,
   recentListing,
+  type SoilStationRow,
+  soilDailyGzip,
+  soilGzipAnswer,
+  soilHistoricalFile,
+  soilRecentFile,
+  soilStationListAnswer,
+  soilStationListFile,
   stationDescriptionAnswer,
   stationDescriptionFile,
   zipAnswer,
@@ -1563,7 +1574,86 @@ describe('what else a result says of the period', () => {
     expect(data.relocations).toHaveLength(2);
     for (const surface of [data.notice, trailer]) {
       expect(surface).toContain('overlap');
+      expect(surface).toContain('2026-12-21');
       expect(surface).not.toContain('moved');
+    }
+  });
+
+  it('reports real moves alongside clipped overlap dates when both occur in the period', async () => {
+    const hersfeld: readonly SiteRow[] = [
+      ['2171', 'Hersfeld, Bad', '1884-05-01', '1932-12-31', '9.7092', '50.8666', '215'],
+      ['2171', 'Hersfeld, Bad', '1933-01-01', '1961-06-22', '9.7007', '50.8616', '203'],
+      ['2171', 'Hersfeld, Bad', '1952-09-01', '1953-07-31', '9.7077', '50.8683', '215.81'],
+      ['2171', 'Hersfeld, Bad', '1961-06-23', '1994-12-20', '9.7159', '50.8716', '212'],
+      ['2171', 'Hersfeld, Bad', '1994-12-21', '2006-05-16', '9.7376', '50.8519', '272.2'],
+      ['2171', 'Hersfeld, Bad', '2006-05-17', '2027-12-31', '9.7377', '50.8520', '272.2'],
+    ];
+    serve({
+      series: [...RECORDS, ['2171', 'P1D_T2M_X', '1949-01-01T00:00:00', NEWEST_DAY]],
+      sites: [...STATIONS, ...hersfeld],
+      values: {
+        P1D_T2M_X: [
+          at('1950-01-01', 2, { code: '2171' }),
+          at('1953-01-01', 1, { code: '2171' }),
+          at('1960-01-01', 3, { code: '2171' }),
+          at('2025-12-31', 4, { code: '2171' }),
+        ],
+      },
+    });
+    const base = { elements: ['temperature_max'], limit: 1, station_id: 'cdc:2171' };
+
+    const full = await get({ ...base, start: '1950', end: '2025' });
+    expect(full.data.relocations).toHaveLength(5);
+    for (const surface of [full.data.notice, full.trailer]) {
+      expect(surface).toContain('The station moved 3 times in this period.');
+      expect(surface).toContain('1952-09-01 to 1953-07-31');
+      expect(surface).toContain('overlap');
+    }
+
+    const movesOnly = await get({ ...base, start: '1960', end: '2025' });
+    expect(movesOnly.data.relocations).toHaveLength(4);
+    for (const surface of [movesOnly.data.notice, movesOnly.trailer]) {
+      expect(surface).toContain('The station moved 3 times in this period.');
+      expect(surface).not.toContain('overlap');
+    }
+
+    const overlapOnly = await get({ ...base, start: '1950', end: '1955' });
+    expect(overlapOnly.data.relocations).toHaveLength(2);
+    for (const surface of [overlapOnly.data.notice, overlapOnly.trailer]) {
+      expect(surface).toContain('1952-09-01 to 1953-07-31');
+      expect(surface).toContain('overlap');
+      expect(surface).not.toContain('moved');
+    }
+
+    const clipped = await get({ ...base, start: '1953', end: '2025' });
+    for (const surface of [clipped.data.notice, clipped.trailer]) {
+      expect(surface).toContain('The station moved 3 times in this period.');
+      expect(surface).toContain('1953-01-01 to 1953-07-31');
+    }
+  });
+
+  it('names multiple overlap ranges under one longer site in chronological order', async () => {
+    const brocken: readonly SiteRow[] = [
+      ['722', 'Brocken', '1913-10-11', '1940-08-31', '10.6155', '51.7996', '1140'],
+      ['722', 'Brocken', '1940-09-01', '2027-12-31', '10.6183', '51.7986', '1134.68'],
+      ['722', 'Brocken', '1945-04-20', '1948-10-19', '10.6151', '51.8004', '1140'],
+      ['722', 'Brocken', '1997-06-04', '1997-10-15', '10.6176', '51.7989', '1135.8'],
+    ];
+    serve({
+      series: [...RECORDS, ['722', 'P1D_T2M_X', '1913-10-11T00:00:00', NEWEST_DAY]],
+      sites: [...STATIONS, ...brocken],
+      values: { P1D_T2M_X: [at('1940-01-01', 0, { code: '722' })] },
+    });
+    const { data, trailer } = await get({
+      elements: ['temperature_max'],
+      end: '2025',
+      limit: 1,
+      start: '1930',
+      station_id: 'cdc:722',
+    });
+    for (const surface of [data.notice, trailer]) {
+      expect(surface).toContain('The station moved once in this period.');
+      expect(surface).toContain('1945-04-20 to 1948-10-19 and 1997-06-04 to 1997-10-15');
     }
   });
 
@@ -2649,4 +2739,553 @@ describe('passed-over ended station notices', () => {
       'Hourly values of wind_gust_max come from archive files, which have no quality flags, so doubtful values are not marked.',
     );
   });
+});
+
+describe('global_radiation (10min and day)', () => {
+  const radGDay = (code: string, date: string, totalJCm2: number): MeasuredRow[] => {
+    const dayMs = Date.parse(`${date}T00:00:00Z`);
+    return Array.from({ length: 144 }, (_, slot) => ({
+      code,
+      flag: 111,
+      level: 3,
+      stamp: new Date(dayMs + slot * 600_000).toISOString().slice(0, 19),
+      value: slot === 72 ? totalJCm2 : 0,
+    }));
+  };
+
+  const SOLAR_SITES: readonly SiteRow[] = [
+    ...STATIONS,
+    ['3987', 'Potsdam', '1893-01-01', '2026-12-31', '13.0622', '52.3812', '81'],
+    ['7365', 'Bochum', '2009-01-01', '2026-12-31', '7.2698', '51.4998', '130'],
+  ];
+
+  const SOLAR_SERIES: readonly SeriesRow[] = [
+    ['3987', 'P1D_T2M_X', '1893-01-01T00:00:00', NEWEST_DAY],
+    ['3987', 'PT10M_RAD-G', '2009-07-06T00:50:00', '2026-12-23T23:50:00'],
+    ['1443', 'PT10M_RAD-G', '2008-10-21T00:00:00', '2026-12-23T23:50:00'],
+  ];
+
+  const SOLAR_STATIONS = [
+    ['03987', '19451231', '20261130', 'Potsdam', 'Brandenburg'],
+    ['01443', '19730101', '20150131', 'Freiburg', 'Baden-Württemberg'],
+    ['07365', '20090101', '20261130', 'Bochum', 'Nordrhein-Westfalen'],
+  ] as const;
+
+  it('reads daily file with exact 25/9, sets summary.total, omits day_definitions with 0 day_definitions WFS requests, and round-trips format()', async () => {
+    serve({ series: SOLAR_SERIES, sites: SOLAR_SITES });
+    dwd.answer(dailySolarStationListFile(), dailySolarStationListAnswer(SOLAR_STATIONS));
+    dwd.answer(
+      dailySolarFile('3987'),
+      zipAnswer(
+        dailySolarArchive({
+          rows: [
+            ['20260620', 1, '1595.00'],
+            ['20260621', 1, '1729.00'],
+            ['20260622', 1, '2815.00'],
+            ['20261129', 1, '261.00'],
+            ['20261130', 1, -999],
+          ],
+          station: '3987',
+        }),
+      ),
+    );
+
+    const { data, text, trailer } = await get({
+      elements: ['solar radiation'],
+      end: '2026-06-22',
+      interval: 'day',
+      start: '2026-06-20',
+      station_id: 'cdc:3987',
+    });
+    expect(data.elements[0]).toMatchObject({
+      coverage: { expected: 3, first: '1945-12-31', gap_count: 0, last: '2026-12-23', present: 3 },
+      element: 'global_radiation',
+      source: 'files',
+      status: 'complete',
+      summary: {
+        highest: { time: '2026-06-22', value: 7819.4 },
+        lowest: { time: '2026-06-20', value: 4430.6 },
+        total: 17052.8,
+        values_expected: 3,
+        values_used: 3,
+      },
+      unit: 'Wh/m²',
+    });
+    expect(data.elements[0]).not.toHaveProperty('day_definitions');
+    expect(data.notice ?? '').not.toContain('day_definitions');
+    expect(asked()).not.toContain('definitions');
+    const [quote] = readMarkdown([/^>.*$/m.exec(trailer)?.[0] ?? ''])[0] ?? [];
+    expect(readBack(readMarkdown([text])[0] ?? [], quote, trailer)).toEqual(asText(data));
+  });
+
+  it('merges WFS tail after trailing -999 with source wfs_and_files and omits day_definitions only for global_radiation when paired with temperature_max', async () => {
+    serve({
+      definitions: [
+        [
+          '3987',
+          'P1D_T2M_X',
+          '1990-01-01',
+          '2026-12-31',
+          'Tagesmaximum',
+          '00:00 UTC bis 23:50 UTC',
+        ],
+      ],
+      series: SOLAR_SERIES,
+      sites: SOLAR_SITES,
+      values: {
+        P1D_T2M_X: [
+          at('2026-11-29', 6.1, { code: '3987' }),
+          at('2026-11-30', 5.2, { code: '3987' }),
+          at('2026-12-01', 4.8, { code: '3987' }),
+        ],
+        'PT10M_RAD-G': [
+          ...radGDay('3987', '2026-11-30', 177.9),
+          ...radGDay('3987', '2026-12-01', 216),
+        ],
+      },
+    });
+    dwd.answer(dailySolarStationListFile(), dailySolarStationListAnswer(SOLAR_STATIONS));
+    dwd.answer(
+      dailySolarFile('3987'),
+      zipAnswer(
+        dailySolarArchive({
+          rows: [
+            ['20261129', 1, '261.00'],
+            ['20261130', 1, -999],
+          ],
+          station: '3987',
+        }),
+      ),
+    );
+    const { data, text, trailer } = await get({
+      elements: ['temperature_max', 'global_radiation'],
+      end: '2026-12-01',
+      interval: 'day',
+      start: '2026-11-29',
+      station_id: 'cdc:3987',
+    });
+    expect(data.elements[0].day_definitions).toHaveLength(1);
+    expect(data.elements[1]).toMatchObject({
+      element: 'global_radiation',
+      source: 'wfs_and_files',
+      status: 'complete',
+      summary: { total: 1819.2, values_used: 3 },
+    });
+    expect(data.elements[1]).not.toHaveProperty('day_definitions');
+    expect(
+      data.rows.map((r: { time: string; values: Record<string, number> }) => [
+        r.time,
+        r.values.global_radiation,
+      ]),
+    ).toEqual([
+      ['2026-11-29', 725],
+      ['2026-11-30', 494.2],
+      ['2026-12-01', 600],
+    ]);
+    const [quote] = readMarkdown([/^>.*$/m.exec(trailer)?.[0] ?? ''])[0] ?? [];
+    expect(readBack(readMarkdown([text])[0] ?? [], quote, trailer)).toEqual(asText(data));
+  });
+
+  it('refuses >31 WFS-aggregated daily global_radiation days with period_too_long on cdc:1443', async () => {
+    serve({ series: SOLAR_SERIES, sites: SOLAR_SITES });
+    dwd.answer(dailySolarStationListFile(), dailySolarStationListAnswer(SOLAR_STATIONS));
+    expect(
+      await errorOf({
+        elements: ['global_radiation'],
+        end: '2026-12-23',
+        interval: 'day',
+        start: '2026-11-01',
+        station_id: 'cdc:1443',
+      }),
+    ).toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      reason: 'period_too_long',
+    });
+  });
+
+  it('treats monthly-lagged daily-solar-only Bochum (cdc:7365) as not_published_yet rather than record_ended', async () => {
+    vi.setSystemTime(new Date('2027-01-02T09:00:00Z'));
+    serve({ series: SOLAR_SERIES, sites: SOLAR_SITES });
+    dwd.answer(dailySolarStationListFile(), dailySolarStationListAnswer(SOLAR_STATIONS));
+    const { data } = await get({
+      elements: ['global_radiation'],
+      end: '2026-12-10',
+      interval: 'day',
+      start: '2026-12-01',
+      station_id: 'cdc:7365',
+    });
+    expect(data.elements[0].status).toBe('not_published_yet');
+    expect(data.notice).toContain(
+      'The newest value is 2026-11-30; DWD updates daily global radiation files once a month.',
+    );
+    expect(data.notice).not.toContain('record ended');
+  });
+
+  it('merges GS_10 on 10min (preliminary: true) and falls back cleanly to source wfs without a solar/now file', async () => {
+    serve({
+      series: [['3987', 'PT10M_RAD-G', '2009-07-06T00:50:00', '2026-12-23T23:50:00']],
+      sites: SOLAR_SITES,
+      values: {
+        'PT10M_RAD-G': [
+          { code: '3987', flag: 111, level: 3, stamp: '2026-12-24T05:50:00', value: 0 },
+        ],
+      },
+    });
+    dwd.answer(
+      nowFile('SOLAR', '3987'),
+      zipAnswer(
+        nowArchive({
+          group: 'SOLAR',
+          rows: [['202612240600', 0, 18.7, 0.167, -999]],
+          station: '3987',
+        }),
+      ),
+    );
+    const withNow = await get({
+      elements: ['GS_10'],
+      end: '2026-12-24T06:00Z',
+      interval: '10min',
+      start: '2026-12-24T05:50Z',
+      station_id: 'cdc:3987',
+    });
+    expect(withNow.data.elements[0]).toMatchObject({
+      element: 'global_radiation',
+      source: 'wfs_and_files',
+      summary: { total: 51.9, values_used: 2 },
+    });
+    expect(withNow.data.rows).toEqual([
+      { time: '2026-12-24T05:50:00Z', values: { global_radiation: 0 } },
+      { preliminary: true, time: '2026-12-24T06:00:00Z', values: { global_radiation: 51.9 } },
+    ]);
+    const [quote] = readMarkdown([/^>.*$/m.exec(withNow.trailer)?.[0] ?? ''])[0] ?? [];
+    expect(readBack(readMarkdown([withNow.text])[0] ?? [], quote, withNow.trailer)).toEqual(
+      asText(withNow.data),
+    );
+
+    // Station without solar/now ZIP degrades cleanly to source 'wfs' with no newestUnreadable notice.
+    await startTool();
+    serve({
+      series: [['1443', 'PT10M_RAD-G', '2008-10-21T00:00:00', '2026-12-23T23:50:00']],
+      sites: SOLAR_SITES,
+      values: {
+        'PT10M_RAD-G': [
+          { code: '1443', flag: 111, level: 3, stamp: '2026-12-24T05:50:00', value: 9 },
+        ],
+      },
+    });
+    dwd.answer(nowFile('SOLAR', '1443'), notFound());
+    const withoutNow = await get({
+      elements: ['global_radiation'],
+      end: '2026-12-24T06:00Z',
+      interval: '10min',
+      start: '2026-12-24T05:50Z',
+      station_id: 'cdc:1443',
+    });
+    expect(withoutNow.data.elements[0]).toMatchObject({ source: 'wfs' });
+    expect(withoutNow.data.notice).not.toContain('could not be read');
+  });
+
+  it.each(['hour', 'month', 'year'] as const)(
+    'refuses global_radiation in interval %s with element_not_in_interval and 0 requests',
+    async (interval) => {
+      expect(
+        await errorOf({ elements: ['global_radiation'], interval, station_id: 'cdc:3987' }),
+      ).toMatchObject({
+        code: JsonRpcErrorCode.ValidationError,
+        reason: 'element_not_in_interval',
+      });
+      expect(dwd.sent).toEqual([]);
+    },
+  );
+});
+
+describe('daily modelled soil elements', () => {
+  const SOIL_SITES: readonly SiteRow[] = [
+    ...STATIONS,
+    ['2968', 'Köln-Stammheim', '1945-01-01', '2024-09-01', '6.9777', '50.9894', '43'],
+    ['2362', 'Hümmerich', '1991-01-01', '2026-09-06', '7.5150', '50.6197', '318'],
+  ];
+
+  // Active 482-style list: includes Freiburg (1443) and Buchenbach (757); omits ended 2968, 2362 and non-soil 1346.
+  const SOIL_LIST: readonly SoilStationRow[] = [
+    ['757', 445, '47.96', '8.00', 'Buchenbach', 'Baden-Württemberg'],
+    ['1443', 237, '48.02', '7.83', 'Freiburg', 'Baden-Württemberg'],
+  ];
+
+  const RECENT_1443 = soilDailyGzip({
+    rows: [
+      ['20260101', 118, 101, '1.1', 0],
+      ['20260801', 72, 48, '4.3', 0],
+      ['20260830', 60, 35, '4.1', 0],
+      ['20260831', 59, 34, '3.9', 0],
+      ['20261231', 118, 101, '1.1', 2],
+    ],
+    station: '1443',
+  });
+
+  const HISTORICAL_1443 = soilDailyGzip({
+    rows: [
+      ['19910101', 115, 120, '1.1', 0],
+      ['20030831', 47, 25, '4.2', 0],
+      ['20180831', 43, 22, '4.5', 0],
+      ['20200831', 49, 28, '3.8', 0],
+      ['20220831', 70, 44, '3.6', 0],
+      ['20251231', 114, 99, '0.7', 0],
+    ],
+    station: '1443',
+  });
+
+  const RECENT_2968 = soilDailyGzip({
+    rows: [
+      ['20240101', 115, 96, '1.3', 0],
+      ['20240901', 81, 30, '4.4', 0],
+    ],
+    station: '2968',
+  });
+
+  const RECENT_2362 = soilDailyGzip({
+    rows: [
+      ['20260101', 112, 95, '0.6', 0],
+      ['20260906', 64, 41, '2.8', 0],
+    ],
+    station: '2362',
+  });
+
+  const soilFileFetches = () =>
+    dwd.sent.filter(({ url }) => url.pathname.endsWith('.txt.gz')).map(({ url }) => url.pathname);
+
+  it('fetches only recent for a 2026 period, omits day_definitions/quality_legend/summary.total, emits recent-only notice, and round-trips format()', async () => {
+    vi.setSystemTime(new Date('2027-01-02T09:00:00Z'));
+    serve({ sites: SOIL_SITES });
+    dwd.answer(soilStationListFile(), soilStationListAnswer(SOIL_LIST));
+    dwd.answer(soilRecentFile('1443'), soilGzipAnswer(RECENT_1443));
+
+    const { data, text, trailer } = await get({
+      elements: ['soil_moisture'],
+      end: '2026-08-31',
+      interval: 'day',
+      place: 'Freiburg im Breisgau',
+      start: '2026-08-30',
+    });
+
+    expect(soilFileFetches()).toEqual([
+      '/climate_environment/CDC/derived_germany/soil/daily/recent/derived_germany_soil_daily_recent_v2_1443.txt.gz',
+    ]);
+    expect(asked()).not.toContain('definitions');
+    expect(data.station.id).toBe('cdc:1443');
+    expect(data.station.alternatives).toEqual([
+      expect.objectContaining({ id: 'cdc:757', name: 'Buchenbach' }),
+    ]);
+    expect(data.station.alternatives[0]).not.toHaveProperty('first');
+    expect(data.station.alternatives[0]).not.toHaveProperty('last');
+    expect(data.elements[0]).toMatchObject({
+      coverage: { expected: 2, first: '2026-01-01', gap_count: 0, last: '2026-12-31', present: 2 },
+      element: 'soil_moisture',
+      source: 'files',
+      status: 'complete',
+      summary: {
+        highest: { time: '2026-08-30', value: 60 },
+        lowest: { time: '2026-08-31', value: 59 },
+        mean: 59.5,
+        values_doubtful: 0,
+        values_expected: 2,
+        values_used: 2,
+      },
+      unit: '% of usable field capacity',
+    });
+    expect(data.elements[0]).not.toHaveProperty('day_definitions');
+    expect(data.elements[0].summary).not.toHaveProperty('total');
+    expect(data).not.toHaveProperty('quality_legend');
+    expect(data.notice).toContain("Only DWD's recent soil file (from 2026-01-01) was read");
+    expect(data.notice).not.toContain('day_definitions');
+    const [quote] = readMarkdown([/^>.*$/m.exec(trailer)?.[0] ?? ''])[0] ?? [];
+    expect(readBack(readMarkdown([text])[0] ?? [], quote, trailer)).toEqual(asText(data));
+  });
+
+  it('reads all 4 soil elements in one pass (2 fetches for multi-year), sets summary.total only on potential_evapotranspiration, and round-trips format()', async () => {
+    vi.setSystemTime(new Date('2027-01-02T09:00:00Z'));
+    serve({ sites: SOIL_SITES });
+    dwd.answer(soilStationListFile(), soilStationListAnswer(SOIL_LIST));
+    dwd.answer(soilRecentFile('1443'), soilGzipAnswer(RECENT_1443));
+    dwd.answer(soilHistoricalFile('1443'), soilGzipAnswer(HISTORICAL_1443));
+
+    const { data, text, trailer } = await get({
+      elements: [
+        'soil_moisture',
+        'soil_moisture_sand',
+        'potential_evapotranspiration',
+        'frost_depth',
+      ],
+      end: '2026-08-31',
+      interval: 'day',
+      start: '2003-08-31',
+      station_id: 'cdc:1443',
+    });
+
+    expect(soilFileFetches().toSorted()).toEqual([
+      '/climate_environment/CDC/derived_germany/soil/daily/historical/derived_germany_soil_daily_historical_v2_1443.txt.gz',
+      '/climate_environment/CDC/derived_germany/soil/daily/recent/derived_germany_soil_daily_recent_v2_1443.txt.gz',
+    ]);
+    expect(data.elements.map((e: Record<string, any>) => e.coverage.first)).toEqual([
+      '1991-01-01',
+      '1991-01-01',
+      '1991-01-01',
+      '1991-01-01',
+    ]);
+    // Only potential_evapotranspiration gets summary.total.
+    expect(data.elements[0].summary).not.toHaveProperty('total');
+    expect(data.elements[1].summary).not.toHaveProperty('total');
+    expect(data.elements[2].summary.total).toBeCloseTo(
+      4.2 + 4.5 + 3.8 + 3.6 + 0.7 + 1.1 + 4.3 + 4.1 + 3.9,
+      3,
+    );
+    expect(data.elements[3].summary).not.toHaveProperty('total');
+    expect(data.notice ?? '').not.toContain("Only DWD's recent soil file");
+    const aug31 = data.rows.filter((r: { time: string }) => r.time.endsWith('-08-31'));
+    expect(
+      aug31.map((r: { time: string; values: Record<string, number> }) => [
+        r.time,
+        r.values.soil_moisture,
+      ]),
+    ).toEqual([
+      ['2003-08-31', 47],
+      ['2018-08-31', 43],
+      ['2020-08-31', 49],
+      ['2022-08-31', 70],
+      ['2026-08-31', 59],
+    ]);
+    const [quote] = readMarkdown([/^>.*$/m.exec(trailer)?.[0] ?? ''])[0] ?? [];
+    expect(readBack(readMarkdown([text])[0] ?? [], quote, trailer)).toEqual(asText(data));
+  });
+
+  it('ends omitted periods at the station last soil date (including ended cdc:2362) with a single file fetch', async () => {
+    vi.setSystemTime(new Date('2027-01-02T09:00:00Z'));
+    serve({ sites: SOIL_SITES });
+    dwd.answer(soilStationListFile(), soilStationListAnswer(SOIL_LIST));
+    dwd.answer(soilRecentFile('2362'), soilGzipAnswer(RECENT_2362));
+
+    const { data } = await get({
+      elements: ['soil_moisture'],
+      interval: 'day',
+      station_id: 'cdc:2362',
+    });
+    expect(data.period).toEqual({
+      end: '2026-09-06',
+      interval: 'day',
+      start: '2026-08-07',
+      timezone: 'date',
+    });
+    expect(soilFileFetches()).toHaveLength(1);
+  });
+
+  it('mixes soil_moisture and precipitation at a shared station for place and keeps day_definitions on precipitation only', async () => {
+    vi.setSystemTime(new Date('2027-01-02T09:00:00Z'));
+    serve({
+      sites: SOIL_SITES,
+      values: {
+        P1D_RR: [at('2026-08-30', 0), at('2026-08-31', 4.2)],
+      },
+    });
+    dwd.answer(soilStationListFile(), soilStationListAnswer(SOIL_LIST));
+    dwd.answer(soilRecentFile('1443'), soilGzipAnswer(RECENT_1443));
+
+    const { data, text, trailer } = await get({
+      elements: ['soil_moisture', 'precipitation'],
+      end: '2026-08-31',
+      interval: 'day',
+      place: 'Freiburg im Breisgau',
+      start: '2026-08-30',
+    });
+
+    expect(data.station.id).toBe('cdc:1443');
+    expect(data.elements[0]).toMatchObject({ element: 'soil_moisture', source: 'files' });
+    expect(data.elements[0]).not.toHaveProperty('day_definitions');
+    expect(data.elements[1]).toMatchObject({ element: 'precipitation', source: 'wfs' });
+    expect(data.elements[1].day_definitions).toHaveLength(1);
+    expect(data.rows).toEqual([
+      { time: '2026-08-30', values: { precipitation: 0, soil_moisture: 60 } },
+      { time: '2026-08-31', values: { precipitation: 4.2, soil_moisture: 59 } },
+    ]);
+    expect(data.notice).toContain(
+      "Only DWD's recent soil file (from 2026-01-01) was read for soil_moisture",
+    );
+    const [quote] = readMarkdown([/^>.*$/m.exec(trailer)?.[0] ?? ''])[0] ?? [];
+    expect(readBack(readMarkdown([text])[0] ?? [], quote, trailer)).toEqual(asText(data));
+  });
+
+  it('reports not_measured and dateless nearest_station_with_element for non-soil station cdc:1346', async () => {
+    vi.setSystemTime(new Date('2027-01-02T09:00:00Z'));
+    serve({ sites: SOIL_SITES });
+    dwd.answer(soilStationListFile(), soilStationListAnswer(SOIL_LIST));
+    dwd.answer(soilRecentFile('1346'), notFound());
+
+    const { data, text, trailer } = await get({
+      elements: ['soil_moisture'],
+      end: '2026-08-31',
+      interval: 'day',
+      start: '2026-08-01',
+      station_id: 'cdc:1346',
+    });
+
+    expect(data.elements[0]).toMatchObject({
+      element: 'soil_moisture',
+      nearest_station_with_element: { id: 'cdc:757', name: 'Buchenbach' },
+      source: 'files',
+      status: 'not_measured',
+    });
+    expect(data.elements[0].nearest_station_with_element).not.toHaveProperty('first');
+    expect(data.elements[0].nearest_station_with_element).not.toHaveProperty('last');
+    expect(data.notice).toContain(
+      'Feldberg/Schwarzwald has no daily values of soil_moisture; Buchenbach (cdc:757)',
+    );
+    expect(data.notice).not.toContain('undefined');
+    const [quote] = readMarkdown([/^>.*$/m.exec(trailer)?.[0] ?? ''])[0] ?? [];
+    expect(readBack(readMarkdown([text])[0] ?? [], quote, trailer)).toEqual(asText(data));
+  });
+
+  it('reports record_ended after 2024-09-01 for ended soil station cdc:2968', async () => {
+    vi.setSystemTime(new Date('2027-01-02T09:00:00Z'));
+    serve({ sites: SOIL_SITES });
+    dwd.answer(soilStationListFile(), soilStationListAnswer(SOIL_LIST));
+    dwd.answer(soilRecentFile('2968'), soilGzipAnswer(RECENT_2968));
+
+    const { data, text, trailer } = await get({
+      elements: ['soil_moisture'],
+      end: '2025-01-31',
+      interval: 'day',
+      start: '2025-01-01',
+      station_id: 'cdc:2968',
+    });
+
+    expect(data.elements[0]).toMatchObject({
+      coverage: { expected: 0, first: '2024-01-01', gap_count: 0, last: '2024-09-01', present: 0 },
+      element: 'soil_moisture',
+      source: 'files',
+      status: 'record_ended',
+    });
+    expect(data.notice).toContain('The record ended on 2024-09-01.');
+    const [quote] = readMarkdown([/^>.*$/m.exec(trailer)?.[0] ?? ''])[0] ?? [];
+    expect(readBack(readMarkdown([text])[0] ?? [], quote, trailer)).toEqual(asText(data));
+  });
+
+  it.each(['10min', 'hour', 'month', 'year'] as const)(
+    'refuses soil elements in interval %s with element_not_in_interval and 0 upstream requests',
+    async (interval) => {
+      for (const element of [
+        'soil_moisture',
+        'soil_moisture_sand',
+        'potential_evapotranspiration',
+        'frost_depth',
+      ] as const) {
+        expect(
+          await errorOf({ elements: [element], interval, station_id: 'cdc:1443' }),
+        ).toMatchObject({
+          code: JsonRpcErrorCode.ValidationError,
+          details: { available: ['day'] },
+          reason: 'element_not_in_interval',
+        });
+      }
+      expect(dwd.sent).toEqual([]);
+    },
+  );
 });

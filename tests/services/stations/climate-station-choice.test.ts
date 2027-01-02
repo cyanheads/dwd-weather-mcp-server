@@ -7,6 +7,12 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ClimateStationRequest } from '@/services/stations/climate-station-choice.js';
+import {
+  type SoilStationRow,
+  soilStationListAnswer,
+  soilStationListFile,
+} from '../../helpers/climate-files.js';
+import { htmlPage } from '../../helpers/dwd-answers.js';
 import { never, useFakeDwd } from '../../helpers/fake-dwd.js';
 import { STATION_LIST, stationListAnswer } from '../../helpers/station-list.js';
 import {
@@ -377,5 +383,114 @@ describe('ended stations of the place asked for', () => {
     expect(block.notices).toEqual([
       'Karlsruhe (cdc:2522) has an ended daily temperature_max record from 1876-01-01 to 2008-10-31; send station_id cdc:2522 to read it.',
     ]);
+  });
+});
+
+describe('dateless soil station choice and mixing', () => {
+  const SOIL_ROWS: readonly SoilStationRow[] = [
+    ['757', 445, '47.96', '8.00', 'Buchenbach', 'Baden-Württemberg'],
+    ['1443', 237, '48.02', '7.83', 'Freiburg', 'Baden-Württemberg'],
+  ];
+
+  async function observationBlockFor(request: ClimateStationRequest) {
+    const { deadline } = startCall();
+    const chosen = await choose(request, deadline);
+    const { block, notices } = await choice.describeObservationChoice(
+      chosen,
+      request.elements[0],
+      deadline,
+    );
+    return { ...block, notices };
+  }
+
+  it('picks from the active soil station list and omits first/last on alternatives without fabricating dates', async () => {
+    answer(2);
+    dwd.answer(soilStationListFile(), soilStationListAnswer(SOIL_ROWS));
+    const block = await observationBlockFor({
+      elements: ['soil_moisture'],
+      interval: 'day',
+      period: { from: '2026-08-01', to: '2026-08-31' },
+      place: OBERRIED,
+    });
+    expect(block.id).toBe('cdc:757');
+    expect(block.chosen_because).toBe(
+      'Nearest station that still reports daily soil_moisture, 5.1 km away.',
+    );
+    expect(block.alternatives).toEqual([
+      { distance_km: 13.1, elevation_m: 236.46, id: 'cdc:1443', name: 'Freiburg' },
+    ]);
+    expect(block.alternatives[0]).not.toHaveProperty('first');
+    expect(block.alternatives[0]).not.toHaveProperty('last');
+    expect(block.notices).toEqual([]);
+  });
+
+  it('prefers a shared station within 30 km when mixing soil and measured daily elements in either order', async () => {
+    // Only cdc:1443 has BOTH soil_moisture and precipitation; cdc:757 is closer to Oberried with precipitation only.
+    answer(6);
+    dwd.answer(
+      soilStationListFile(),
+      soilStationListAnswer([['1443', 237, '48.02', '7.83', 'Freiburg', 'Baden-Württemberg']]),
+    );
+    const soilFirst = await observationBlockFor({
+      elements: ['soil_moisture', 'precipitation'],
+      interval: 'day',
+      period: { from: '2026-08-01', to: '2026-08-31' },
+      place: OBERRIED,
+    });
+    expect(soilFirst.id).toBe('cdc:1443');
+    expect(soilFirst.chosen_because).toContain('precipitation');
+    expect(soilFirst.chosen_because).toContain('soil_moisture');
+
+    const precipFirst = await observationBlockFor({
+      elements: ['precipitation', 'soil_moisture'],
+      interval: 'day',
+      period: { from: '2026-08-01', to: '2026-08-31' },
+      place: OBERRIED,
+    });
+    expect(precipFirst.id).toBe('cdc:1443');
+  });
+
+  it('falls back to elements[0] when no station within 30 km has both soil and measured daily elements', async () => {
+    // Precipitation only at cdc:757; soil only at cdc:1443.
+    answer(6, {
+      series: [['757', 'P1D_RR', '1990-10-01T00:00:00', '2026-12-23T00:00:00']],
+    });
+    dwd.answer(
+      soilStationListFile(),
+      soilStationListAnswer([['1443', 237, '48.02', '7.83', 'Freiburg', 'Baden-Württemberg']]),
+    );
+    const fallbackSoil = await observationBlockFor({
+      elements: ['soil_moisture', 'precipitation'],
+      interval: 'day',
+      period: { from: '2026-08-01', to: '2026-08-31' },
+      place: OBERRIED,
+    });
+    expect(fallbackSoil.id).toBe('cdc:1443');
+    const fallbackPrecip = await observationBlockFor({
+      elements: ['precipitation', 'soil_moisture'],
+      interval: 'day',
+      period: { from: '2026-08-01', to: '2026-08-31' },
+      place: OBERRIED,
+    });
+    expect(fallbackPrecip.id).toBe('cdc:757');
+  });
+
+  it('keeps an explicit station_id when the soil station list cannot be read, and refuses non-day intervals for soil', async () => {
+    answer(2);
+    dwd.answer(soilStationListFile(), htmlPage(504));
+    const block = await observationBlockFor({
+      elements: ['soil_moisture'],
+      interval: 'day',
+      stationId: 'cdc:1443',
+    });
+    expect(block.id).toBe('cdc:1443');
+    expect(block.alternatives).toEqual([]);
+    expect(block.notices).toContain(
+      "No other stations are listed, because DWD's inventory could not be read.",
+    );
+
+    await expect(
+      choose({ elements: ['soil_moisture'], interval: 'hour', place: OBERRIED }),
+    ).rejects.toMatchObject({ data: { available: ['day'], reason: 'element_not_in_interval' } });
   });
 });

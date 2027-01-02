@@ -10,6 +10,10 @@ import type { ClimateInterval, ElementName } from '@/services/climate/elements.j
 import { readValues } from '@/services/climate/series-record.js';
 import { stepText, toStep } from '@/services/climate/time-steps.js';
 import {
+  dailySolarArchive,
+  dailySolarFile,
+  dailySolarStationListAnswer,
+  dailySolarStationListFile,
   hourlyArchive,
   notFound,
   nowArchive,
@@ -18,6 +22,10 @@ import {
   pastFolder,
   pastListing,
   recentFile,
+  soilDailyGzip,
+  soilGzipAnswer,
+  soilHistoricalFile,
+  soilRecentFile,
   zipAnswer,
 } from '../../helpers/climate-files.js';
 import { csvAnswer, htmlPage } from '../../helpers/dwd-answers.js';
@@ -634,6 +642,197 @@ describe('the newest value', () => {
     expect(await newest('10min', ['2010-01-01T00:00:00Z', '2016-12-31T23:50:00Z'])).toBe(
       '2016-12-31T23:50:00Z',
     );
+    expect(dwd.sent).toEqual([]);
+  });
+});
+
+describe('global_radiation in readSeries', () => {
+  it('routes daily global_radiation to daily solar files and merges WFS tails', async () => {
+    dwd.answer(
+      dailySolarStationListFile(),
+      dailySolarStationListAnswer([
+        ['01443', '19730101', '20261130', 'Freiburg', 'Baden-Württemberg'],
+      ]),
+    );
+    dwd.answer(
+      dailySolarFile('1443'),
+      zipAnswer(
+        dailySolarArchive({
+          rows: [
+            ['20261129', 1, 261],
+            ['20261130', 1, -999],
+          ],
+          station: '1443',
+        }),
+      ),
+    );
+    const wfsRows = Array.from({ length: 144 }, (_, slot) => ({
+      code: '1443',
+      flag: 111,
+      level: 3,
+      stamp: new Date(Date.parse('2026-11-30T00:00:00Z') + slot * 600_000)
+        .toISOString()
+        .slice(0, 19),
+      value: slot === 72 ? 177.9 : 0,
+    }));
+    dwd.answer(
+      CLIMATE,
+      ...times(
+        3,
+        measurementAnswer(
+          { 'PT10M_RAD-G': wfsRows },
+          { series: [['1443', 'PT10M_RAD-G', '2008-10-21T00:00:00', '2026-12-23T23:50:00']] },
+        ),
+      ),
+    );
+    const reading = await read({
+      element: 'global_radiation',
+      interval: 'day',
+      period: ['2026-11-29', '2026-11-30'],
+      span: ['1973-01-01', '2026-12-23'],
+    });
+    expect(reading).toEqual({
+      source: 'wfs_and_files',
+      values: [
+        { level: 1, time: '2026-11-29', value: 725 },
+        { time: '2026-11-30', value: 494.2 },
+      ],
+    });
+  });
+
+  it('merges GS_10 from solar/now on 10min', async () => {
+    serve({
+      'PT10M_RAD-G': [
+        { code: '1443', flag: 111, level: 3, stamp: '2026-12-24T05:50:00', value: 0 },
+      ],
+    });
+    dwd.answer(
+      nowFile('SOLAR', '1443'),
+      zipAnswer(
+        nowArchive({
+          group: 'SOLAR',
+          rows: [['202612240600', 0, 18.7, 0.167, -999]],
+          station: '1443',
+        }),
+      ),
+    );
+    const withNow = await read({
+      element: 'global_radiation',
+      interval: '10min',
+      period: ['2026-12-24T05:50:00Z', '2026-12-24T06:00:00Z'],
+      span: ['2008-10-21T00:00:00Z', '2026-12-23T23:50:00Z'],
+    });
+    expect(withNow).toMatchObject({
+      source: 'wfs_and_files',
+      values: [
+        { flag: 111, level: 3, time: '2026-12-24T05:50:00Z', value: 0 },
+        { time: '2026-12-24T06:00:00Z', value: 51.9 },
+      ],
+    });
+  });
+
+  it('degrades cleanly to wfs on 10min when no solar/now file exists', async () => {
+    serve({
+      'PT10M_RAD-G': [
+        { code: '1443', flag: 111, level: 3, stamp: '2026-12-24T05:50:00', value: 9 },
+      ],
+    });
+    dwd.answer(nowFile('SOLAR', '1443'), notFound());
+    const withoutNow = await read({
+      element: 'global_radiation',
+      interval: '10min',
+      period: ['2026-12-24T05:50:00Z', '2026-12-24T06:00:00Z'],
+      span: ['2008-10-21T00:00:00Z', '2026-12-23T23:50:00Z'],
+    });
+    expect(withoutNow).toEqual({
+      source: 'wfs',
+      values: [{ flag: 111, level: 3, time: '2026-12-24T05:50:00Z', value: 25 }],
+    });
+    expect(withoutNow).not.toHaveProperty('newestUnreadable');
+  });
+});
+
+describe('soil daily elements in readSeries', () => {
+  it('routes recent-only, multi-year, future, and non-soil requests without WFS calls', async () => {
+    dwd.answer(
+      soilRecentFile('1443'),
+      soilGzipAnswer(
+        soilDailyGzip({
+          rows: [
+            ['20260101', 118, 101, '1.1', 0],
+            ['20260831', 59, 34, '3.9', 0],
+            ['20261223', 112, 96, '0.7', 0],
+          ],
+          station: '1443',
+        }),
+      ),
+    );
+    const recent = await read({
+      element: 'soil_moisture',
+      interval: 'day',
+      period: ['2026-08-01', '2026-08-31'],
+    });
+    expect(recent).toEqual({
+      recentOnlyFirst: '2026-01-01',
+      source: 'files',
+      span: { first: '2026-01-01', last: '2026-12-23' },
+      values: [
+        { time: '2026-01-01', value: 118 },
+        { time: '2026-08-31', value: 59 },
+        { time: '2026-12-23', value: 112 },
+      ],
+    });
+    // Future period (past NOW = 2026-12-24) still returns the file's span so coverage reports not_published_yet instead of not_measured.
+    const future = await read({
+      element: 'soil_moisture',
+      interval: 'day',
+      period: ['2026-12-26', '2026-12-27'],
+    });
+    expect(future.span).toEqual({ first: '2026-01-01', last: '2026-12-23' });
+    expect(dwd.sent).toHaveLength(1);
+
+    // Earlier period triggers historical and drops recentOnlyFirst.
+    dwd.answer(
+      soilHistoricalFile('1443'),
+      soilGzipAnswer(
+        soilDailyGzip({
+          rows: [
+            ['19910101', 115, 120, '1.1', 0],
+            ['20030831', 47, 25, '4.2', 0],
+          ],
+          station: '1443',
+        }),
+      ),
+    );
+    const multiYear = await read({
+      element: 'soil_moisture',
+      interval: 'day',
+      period: ['2003-08-31', '2026-08-31'],
+    });
+    expect(multiYear.recentOnlyFirst).toBeUndefined();
+    expect(multiYear.span).toEqual({ first: '1991-01-01', last: '2026-12-23' });
+    expect(multiYear.values.map(({ time, value }) => [time, value])).toContainEqual([
+      '2003-08-31',
+      47,
+    ]);
+    expect(dwd.sent.filter(({ url }) => url.host === 'cdc.dwd.de')).toEqual([]);
+  });
+
+  it('refuses non-day intervals for soil elements with zero requests', async () => {
+    for (const interval of ['10min', 'hour', 'month', 'year'] as const) {
+      await expect(
+        read({
+          element: 'soil_moisture',
+          interval,
+          period:
+            interval === 'year'
+              ? ['2026', '2026']
+              : interval === 'month'
+                ? ['2026-08', '2026-08']
+                : ['2026-08-01T00:00:00Z', '2026-08-01T01:00:00Z'],
+        }),
+      ).rejects.toMatchObject({ data: { available: ['day'], reason: 'element_not_in_interval' } });
+    }
     expect(dwd.sent).toEqual([]);
   });
 });

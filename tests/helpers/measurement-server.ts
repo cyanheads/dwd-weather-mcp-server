@@ -36,6 +36,7 @@ const UNITS: Readonly<Record<string, string>> = {
   PP: 'hPa',
   PT10M_D: 'm/s',
   PT1H_SD: 'min',
+  'RAD-G': 'J/cm²',
   RF: '%',
   RR: 'mm',
   SD: 'h',

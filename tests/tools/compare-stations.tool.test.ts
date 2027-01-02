@@ -8,6 +8,7 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { StageRequest } from '@/services/canvas/staged-tables.js';
 import { htmlPage } from '../helpers/dwd-answers.js';
 import { type Answer, never, useFakeDwd } from '../helpers/fake-dwd.js';
 import { cellsAnswer, MAPS } from '../helpers/fake-map.js';
@@ -179,6 +180,7 @@ interface Result {
   readonly attribution: string[];
   readonly cap?: number;
   readonly day_definitions: { from: string; station_ids: string[]; text: string; to: string }[];
+  readonly interval: string;
   readonly next_offset?: number;
   readonly notice?: string;
   readonly shown?: number;
@@ -199,6 +201,7 @@ interface Result {
   readonly stations_outside_record: number;
   readonly stations_total: number;
   readonly stations_with_missing: number;
+  readonly table?: { name: string };
   readonly times: string[];
   readonly totalCount?: number;
   readonly truncated?: boolean;
@@ -403,6 +406,7 @@ describe('a change of site during the comparison', () => {
       expect(text).toContain('270');
       for (const surface of [data.notice, trailer]) {
         expect(surface).toContain('overlap');
+        expect(surface).toContain('2021-07-13 to 2021-07-15');
         expect(surface).not.toContain('moved');
         if (listed) expect(surface).not.toContain('outside');
         else expect(surface).toContain('2021-07-12 and 2021-07-16 to 2021-07-17');
@@ -411,7 +415,32 @@ describe('a change of site during the comparison', () => {
       expect(day.data.stations).toMatchObject([{ values: [3] }]);
       for (const surface of [day.data.notice, day.trailer]) {
         expect(surface).toContain('overlap');
+        expect(surface).toContain('2021-07-14');
         expect(surface).not.toMatch(/moved|outside/);
+      }
+    },
+  );
+
+  it.each([{ ...AROUND }, { ...FLOOD, state: 'RP' }, { ...FLOOD, station_ids: ['cdc:105'] }])(
+    'reports both a real move and dated overlaps alongside outside-area dates for %o',
+    async (input) => {
+      serve({
+        sites: [
+          ['105', 'Ahrbrück', '2011-06-01', '2021-07-15', '6.9711', '50.4844', '195'],
+          ['105', 'Ahrbrück', '2021-07-13', '2021-07-14', '6.972', '50.485', '198'],
+          ['105', 'Ahrbrück', '2021-07-16', '2026-12-31', '7.1', '51', '270'],
+        ],
+        series: AHR_SERIES.filter(([code]) => code === '105'),
+        values: { P1D_RR: rowsOf('105', FLOOD_DAYS, [1, 2, 3, 4, 5, 6]) },
+      });
+      const listed = 'station_ids' in input;
+      const { data, trailer } = await get(input);
+      for (const surface of [data.notice, trailer]) {
+        expect(surface).toContain('Ahrbrück (cdc:105) moved during this period.');
+        expect(surface).toContain('overlap');
+        expect(surface).toContain('2021-07-13 to 2021-07-14');
+        if (listed) expect(surface).not.toContain('outside');
+        else expect(surface).toContain('2021-07-16 to 2021-07-17');
       }
     },
   );
@@ -1613,6 +1642,8 @@ describe('a call that cannot be answered', () => {
   });
 
   it.each([
+    ['10min', 'PT10M_RR', '2026-10-25', '2026-10-25', 150],
+    ['10min', 'PT10M_RR', '2026-12-20T18:00', '2026-12-21T18:00', 145],
     ['day', 'P1D_RR', '2021-06-01', '2021-08-31', 92],
     ['hour', 'PT1H_RR', '2026-12-01', '2026-12-07', 168],
     // Clocks went back on the last of these days.
@@ -1623,7 +1654,7 @@ describe('a call that cannot be answered', () => {
     const [interval, property, start, end, count] = row;
     serve({
       definitions: [],
-      series: recordsOf(property, ['1850-01-01T00:00:00', '2026-12-23T00:00:00'], '105'),
+      series: recordsOf(property, ['1850-01-01T00:00:00', '2026-12-23T23:50:00'], '105'),
       values: { [property]: [] },
     });
     const input = { element: 'precipitation', end, interval, start } as const;
@@ -1631,6 +1662,8 @@ describe('a call that cannot be answered', () => {
   });
 
   it.each([
+    ['10min', '2026-12-20T18:00', '2026-12-21T19:00', '24 hours', '10-minute'],
+    ['10min', '2026-12-20', '2026-12-21', '24 hours', '10-minute'],
     ['day', '2021-06-01', '2021-09-01', '92 days', 'daily'],
     ['hour', '2026-12-01', '2026-12-08', '7 days', 'hourly'],
     ['hour', '2026-12-01', '2026-12-08T02:00', '7 days', 'hourly'],
@@ -1672,6 +1705,18 @@ describe('a call that cannot be answered', () => {
       { ...FLOOD, ...IDS, element: 'vapor_pressure', interval: 'hour' },
     ],
     [
+      'daily global_radiation (per-station-only)',
+      'element_not_in_interval',
+      ValidationError,
+      { ...FLOOD, ...IDS, element: 'global_radiation', interval: 'day' },
+    ],
+    [
+      'daily soil_moisture (observations-only)',
+      'element_not_in_interval',
+      ValidationError,
+      { ...FLOOD, ...IDS, element: 'soil_moisture', interval: 'day' },
+    ],
+    [
       'a day that does not exist',
       'invalid_date',
       ValidationError,
@@ -1705,11 +1750,38 @@ describe('a call that cannot be answered', () => {
     },
   );
 
+  it.each([
+    'soil_moisture',
+    'soil_moisture_sand',
+    'potential_evapotranspiration',
+    'frost_depth',
+  ] as const)(
+    'rejects daily soil element %s with element_not_in_interval and 0 upstream requests',
+    async (element) => {
+      expect(await errorOf({ ...FLOOD, ...IDS, element, interval: 'day' })).toMatchObject({
+        code: ValidationError,
+        reason: 'element_not_in_interval',
+      });
+      expect(dwd.sent).toEqual([]);
+    },
+  );
+
   it('says when hourly values end, where a period has none', async () => {
     const minutes = { end: '2021-07-14T10:50', start: '2021-07-14T10:10' };
     expect(await errorOf({ ...FLOOD, ...IDS, ...minutes, interval: 'hour' })).toMatchObject({
       message: 'No hourly value ends between start and end. They end on the full hour.',
     });
+  });
+
+  it('says when 10-minute values end, where a period has none (zero upstream requests)', async () => {
+    const minutes = { end: '2026-12-20T10:09', start: '2026-12-20T10:01' };
+    expect(await errorOf({ ...FLOOD, ...IDS, ...minutes, interval: '10min' })).toMatchObject({
+      code: ValidationError,
+      message:
+        'No 10-minute value ends between start and end. They end every ten minutes, on the hour and at 10, 20, 30, 40 and 50 minutes past.',
+      reason: 'invalid_date',
+    });
+    expect(dwd.sent).toEqual([]);
   });
 
   it('names a place that does not exist', async () => {
@@ -2158,5 +2230,482 @@ describe('the text of a result', () => {
     expect(row('2021-07-14T09').endsWith('| missing | missing |')).toBe(true);
     expect(row('2021-07-14T10').endsWith('| 0.33 | missing |')).toBe(true);
     await expectSame([result]);
+  });
+
+  it('says it for 10-minute values, including quality flags, notices and unpublished periods', async () => {
+    const stamps = ['2026-12-23T23:40:00', '2026-12-23T23:50:00', '2026-12-24T00:00:00'];
+    serve({
+      definitions: [],
+      series: recordsOf('PT10M_RR', ['2001-11-01T00:00:00', '2026-12-22T23:50:00'], '105', '3490'),
+      values: {
+        PT10M_RR: [
+          { code: '105', flag: 11, level: 2, stamp: '2026-12-23T23:40:00', value: 0 },
+          { code: '105', flag: 11, level: 2, stamp: '2026-12-23T23:50:00', value: 0.4 },
+          { code: '105', flag: 11, level: 2, stamp: '2026-12-24T00:00:00', value: 0.2 },
+          { code: '3490', flag: 5, level: 2, stamp: '2026-12-23T23:40:00', value: 1.5 },
+        ],
+      },
+    });
+    const recent = await get({
+      ...listOf('105', '3490'),
+      element: 'precipitation',
+      end: '2026-12-24T00:00Z',
+      interval: '10min',
+      quality: 'all',
+      start: '2026-12-23T23:40Z',
+    });
+    expect(recent.data.times).toEqual(stamps.map((stamp) => `${stamp}Z`));
+    expect(recent.data.stations[0]).toMatchObject({
+      missing: 0,
+      total: 0.6,
+      values: [0, 0.4, 0.2],
+    });
+
+    const unpublished = await get({
+      ...listOf('105'),
+      element: 'precipitation',
+      end: '2026-12-24T08:00Z',
+      interval: '10min',
+      start: '2026-12-24T06:00Z',
+    });
+    expect(unpublished.data).toMatchObject({ stations: [], times: [] });
+    await expectSame([recent, unpublished]);
+  });
+});
+
+describe('10-minute comparisons', () => {
+  const FLAGS_NOTICE =
+    'DWD does not explain some quality flags of 10-minute values, so doubtful ones may not be picked out.';
+  const DAILY_ONLY_NOTICE =
+    'Gauges read once a day (daily-only) have no 10-minute values and are not included.';
+  const TEN_SPAN = ['2001-11-01T00:00:00', '2026-12-23T23:50:00'] as const;
+
+  const tenMinStamps = (first: string, count: number): string[] => {
+    const start = Date.parse(`${first}Z`);
+    return Array.from({ length: count }, (_none, index) =>
+      new Date(start + index * 600_000).toISOString().slice(0, 19),
+    );
+  };
+
+  it.each([
+    ['temperature', 'PT10M_T2M', '°C', 4.5, 4.5, false],
+    ['temperature_max', 'PT10M_T2M_X', '°C', 5.1, 5.1, false],
+    ['temperature_min', 'PT10M_T2M_N', '°C', 3.9, 3.9, false],
+    ['ground_temperature_min', 'PT10M_T5CM_N', '°C', 1.2, 1.2, false],
+    ['precipitation', 'PT10M_RR', 'mm', 0.3, 0.3, true],
+    ['sunshine', 'PT10M_SD', 'h', 0.167, 0.167, true],
+    ['wind_speed', 'PT10M_F', 'km/h', 5, 18, false],
+    ['wind_gust_max', 'PT10M_F_X', 'km/h', 10, 36, false],
+    ['wind_direction', 'PT10M_D', '°', 240, 240, false],
+    ['humidity', 'PT10M_RF', '%', 82, 82, false],
+    ['dew_point', 'PT10M_TD', '°C', 2.1, 2.1, false],
+    ['pressure_station', 'PT10M_PP', 'hPa', 985.4, 985.4, false],
+  ] as const)(
+    'supports all 12 10-minute elements: %s (%s)',
+    async (element, property, unit, raw, served, summed) => {
+      const stamps = tenMinStamps('2026-12-10T10:00:00', 2);
+      serve({
+        series: recordsOf(property, TEN_SPAN, '105'),
+        values: {
+          [property]: stamps.map((stamp) => ({
+            code: '105',
+            flag: 11,
+            level: 2,
+            stamp,
+            value: raw,
+          })),
+        },
+      });
+      const result = await read({
+        ...listOf('105'),
+        element,
+        end: '2026-12-10T10:10Z',
+        interval: '10min',
+        start: '2026-12-10T10:00Z',
+      });
+      expect(result).toMatchObject({
+        day_definitions: [],
+        element,
+        interval: '10min',
+        times: ['2026-12-10T10:00:00Z', '2026-12-10T10:10:00Z'],
+        unit,
+      });
+      expect(result.stations[0]?.values).toEqual([served, served]);
+      if (summed) {
+        expect(result.stations[0]?.total).toBe(Number((served * 2).toFixed(3)));
+      } else {
+        expect(result.stations[0]).not.toHaveProperty('total');
+      }
+      expect(result.notice).toContain(FLAGS_NOTICE);
+      // Historical (>48h old): no unchecked/recent notice.
+      expect(result.notice).not.toContain('unchecked');
+      if (element === 'precipitation') expect(result.notice).toContain(DAILY_ONLY_NOTICE);
+      else expect(result.notice).not.toContain('daily-only');
+      // Never fetches day_definitions or solar-time definitions for 10min.
+      expect((await asked()).filter((what) => what === 'definitions')).toEqual([]);
+    },
+  );
+
+  it.each([
+    'snow_depth',
+    'fresh_snow',
+    'snow_water_equivalent',
+    'wind_force',
+    'vapor_pressure',
+    'pressure_sea_level',
+    'cloud_cover',
+    'soil_temperature_5cm',
+    'soil_temperature_10cm',
+    'soil_temperature_20cm',
+    'soil_temperature_50cm',
+    'soil_temperature_100cm',
+    'global_radiation',
+    'soil_moisture',
+    'soil_moisture_sand',
+    'potential_evapotranspiration',
+    'frost_depth',
+  ] as const)(
+    'rejects %s in interval 10min with element_not_in_interval and 0 upstream requests',
+    async (element) => {
+      const error = await errorOf({
+        ...listOf('105'),
+        element,
+        end: '2026-12-20T12:00Z',
+        interval: '10min',
+        start: '2026-12-20T10:00Z',
+      });
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.ValidationError,
+        reason: 'element_not_in_interval',
+      });
+      expect(dwd.sent).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['circle by place', { place: 'Ahrbrück', radius_km: 25 }],
+    ['state', { state: 'RP' }],
+    ['station_ids', listOf('105', '3490')],
+  ] as const)(
+    'works across %s selection and normalizes 10min interval spellings',
+    async (_, sel) => {
+      const stamps = tenMinStamps('2026-12-10T10:00:00', 3);
+      serve({
+        series: recordsOf('PT10M_RR', TEN_SPAN, '105', '3490'),
+        values: {
+          PT10M_RR: [
+            ...rowsOf('105', stamps, [0.1, 0.2, 0.3]),
+            ...rowsOf('3490', stamps, [1, 0, 0]),
+          ],
+        },
+      });
+      const result = await read({
+        ...sel,
+        element: 'precipitation',
+        end: '2026-12-10T10:20Z',
+        interval: '10 min' as '10min',
+        start: '2026-12-10T10:00Z',
+      });
+      expect(result.interval).toBe('10min');
+      expect(result.stations).toHaveLength(2);
+      expect(result.times).toEqual(stamps.map((stamp) => `${stamp}Z`));
+      expect(result.notice).toContain(DAILY_ONLY_NOTICE);
+      expect(result.notice).toContain(FLAGS_NOTICE);
+    },
+  );
+
+  it('keeps 10-minute sunshine at night as real values and counts missing nights as missing', async () => {
+    // 00:00..00:30 UTC is night; live PT10M_SD emits 0 for night rows, so missing must NOT become night.
+    const stamps = tenMinStamps('2026-12-10T00:00:00', 4);
+    serve({
+      series: recordsOf('PT10M_SD', TEN_SPAN, '105'),
+      values: {
+        PT10M_SD: [
+          { code: '105', flag: 11, level: 2, stamp: stamps[0] ?? '', value: 0 },
+          { code: '105', flag: 11, level: 2, stamp: stamps[2] ?? '', value: 0 },
+          { code: '105', flag: 11, level: 2, stamp: stamps[3] ?? '', value: 0 },
+        ],
+      },
+    });
+    const { data, text } = await get({
+      ...listOf('105'),
+      element: 'sunshine',
+      end: '2026-12-10T00:30Z',
+      interval: '10min',
+      start: '2026-12-10T00:00Z',
+    });
+    expect(data.stations[0]).toMatchObject({
+      gaps: [{ from: '2026-12-10T00:10:00Z', missing: 1, open: false, to: '2026-12-10T00:10:00Z' }],
+      missing: 1,
+      values: [0, null, 0, 0],
+    });
+    expect(text).toContain('| missing |');
+    expect(text).not.toContain('| night |');
+    expect(data.notice).not.toContain('21:00 to 02:00');
+    expect((await asked()).filter((what) => what === 'definitions')).toEqual([]);
+  });
+
+  it('does not truncate recent 10-minute values behind a lagging inventory and emits recent notice', async () => {
+    // Fake clock: 2026-12-24T09:00:00Z. Inventory lags >28h at 2026-12-22T23:50:00Z.
+    const stamps = tenMinStamps('2026-12-24T05:00:00', 4);
+    serve({
+      series: recordsOf('PT10M_T2M', ['2001-11-01T00:00:00', '2026-12-22T23:50:00'], '105'),
+      values: {
+        PT10M_T2M: stamps.map((stamp, index) => ({
+          code: '105',
+          flag: 11,
+          level: 2,
+          stamp,
+          value: 2 + index,
+        })),
+      },
+    });
+    const result = await read({
+      ...listOf('105'),
+      element: 'temperature',
+      end: '2026-12-24T05:30Z',
+      interval: '10min',
+      quality: 'all',
+      start: '2026-12-24T05:00Z',
+    });
+    expect(result.times).toEqual(stamps.map((stamp) => `${stamp}Z`));
+    expect(result.stations[0]?.values).toEqual([2, 3, 4, 5]);
+    expect(result).toMatchObject({
+      quality_legend: {
+        flags: [{ code: 11, text: 'not explained by DWD' }],
+        levels: [{ code: 2, text: 'checked with individually defined criteria' }],
+      },
+    });
+    expect(result.notice).toContain('unchecked');
+    expect(result.notice).toContain('2026-12-24T05:30:00Z');
+    expect(result.notice).toContain('dwd_get_observations');
+    expect(result.notice).toContain(FLAGS_NOTICE);
+    expect(result.notice).not.toContain('later times are left out');
+  });
+
+  it('uses dedicated 10min unpublished wording for partial and empty recent windows', async () => {
+    // Fake clock: 2026-12-24T09:00:00Z. Inventory lags at 2026-12-22T23:50:00Z.
+    const partialStamps = tenMinStamps('2026-12-24T05:00:00', 3);
+    serve({
+      series: recordsOf('PT10M_RR', ['2001-11-01T00:00:00', '2026-12-22T23:50:00'], '105', '3490'),
+      values: {
+        PT10M_RR: [
+          ...rowsOf('105', partialStamps, [0.1, 0.2, 0.3]),
+          ...rowsOf('3490', partialStamps.slice(0, 2), [0.5, 0.5]),
+        ],
+      },
+    });
+    // Partial: asked up to 09:00Z (now), WFS ends at 05:20Z. Station 3490 misses 05:20Z -> open: true without wasted after probe!
+    const partial = await read({
+      ...listOf('105', '3490'),
+      element: 'precipitation',
+      end: '2026-12-24T09:00Z',
+      interval: '10min',
+      start: '2026-12-24T05:00Z',
+    });
+    expect(partial.times).toEqual(partialStamps.map((stamp) => `${stamp}Z`));
+    expect(partial.stations[1]?.gaps).toEqual([
+      { from: '2026-12-24T05:20:00Z', missing: 1, open: true },
+    ]);
+    expect(partial.notice).toContain(
+      "The newest 10-minute value on DWD's map server is 2026-12-24T05:20:00Z, and later times are left out; the newest values are unchecked and lag behind real time, and dwd_get_observations with interval 10min has newer values for a single station.",
+    );
+    expect(partial.notice).not.toContain('adds a 10min');
+    // Only 1 PT10M_RR fetch (the main set; no redundant after-period gap probe because asked.to >= now!).
+    expect((await asked()).filter((what) => what === 'PT10M_RR')).toHaveLength(1);
+
+    // Completely unpublished (like live 2027-01-01/02 when WFS stops at 2026-12-31T23:50Z).
+    const empty = await read({
+      ...listOf('105'),
+      element: 'precipitation',
+      end: '2026-12-24T09:00Z',
+      interval: '10min',
+      start: '2026-12-24T06:00Z',
+    });
+    expect(empty).toMatchObject({
+      stations: [],
+      stations_outside_record: 1,
+      stations_total: 0,
+      times: [],
+    });
+    expect(empty.notice).toContain(
+      "No 10-minute value is published on DWD's map server for this period yet; DWD's inventory, which can be more than a day old, ends at 2026-12-22T23:50:00Z. For a single station, dwd_get_observations with interval 10min has newer unchecked values.",
+    );
+    expect(empty.notice).not.toContain('adds a 10min');
+  });
+
+  it('keeps historical all-outage 10-minute windows complete using inventory newest', async () => {
+    serve({
+      series: recordsOf('PT10M_RR', TEN_SPAN, '105', '3490'),
+      values: { PT10M_RR: [] },
+    });
+    const result = await read({
+      ...listOf('105', '3490'),
+      element: 'precipitation',
+      end: '2021-07-14T12:20Z',
+      interval: '10min',
+      start: '2021-07-14T12:00Z',
+    });
+    expect(result.times).toEqual([
+      '2021-07-14T12:00:00Z',
+      '2021-07-14T12:10:00Z',
+      '2021-07-14T12:20:00Z',
+    ]);
+    expect(result.stations).toHaveLength(2);
+    expect(result.stations_with_missing).toBe(2);
+    expect(result.stations[0]?.values).toEqual([null, null, null]);
+  });
+
+  it('stages 10-minute rows with accurate 10-minute time and site column descriptions', async () => {
+    const stamps = tenMinStamps('2026-12-10T23:50:00', 3); // crosses UTC midnight
+    serve({
+      series: recordsOf('PT10M_RR', TEN_SPAN, '105'),
+      values: {
+        PT10M_RR: [
+          { code: '105', flag: 11, level: 2, stamp: stamps[0] ?? '', value: 0.1 },
+          { code: '105', flag: 11, level: 2, stamp: stamps[1] ?? '', value: 0.2 },
+        ],
+      },
+    });
+    const accessor = await import('@/services/canvas/canvas-accessor.js');
+    let captured:
+      | {
+          columns: readonly { description?: string; name: string; type: string; unit?: string }[];
+          rowCount: number;
+          rows: Record<string, unknown>[];
+          title: string;
+        }
+      | undefined;
+    vi.spyOn(accessor, 'getSqlTables').mockReturnValue({
+      queries: {} as never,
+      tables: {
+        stage: async (_ctx: unknown, req: StageRequest) => {
+          captured = {
+            columns: req.columns,
+            rowCount: req.rowCount,
+            rows: [...req.rows],
+            title: req.title,
+          };
+          return {
+            columns: req.columns,
+            expiresAt: '2026-12-24T10:00:00Z',
+            name: 'dwd_compare_10min_1',
+            rowCount: req.rowCount,
+            source: req.title,
+          };
+        },
+      } as never,
+    });
+
+    const { data, text } = await get({
+      ...listOf('105'),
+      element: 'precipitation',
+      end: '2026-12-11T00:10Z',
+      interval: '10min',
+      stage: true,
+      start: '2026-12-10T23:50Z',
+    });
+    expect(captured).toBeDefined();
+    expect(captured?.title).toBe(
+      '10-minute precipitation at 1 station, 2026-12-10T23:50:00Z to 2026-12-11T00:10:00Z',
+    );
+    expect(captured?.columns.find(({ name }) => name === 'time')).toEqual({
+      description: 'End of the 10-minute interval, in UTC.',
+      name: 'time',
+      type: 'TIMESTAMP',
+    });
+    expect(captured?.columns.find(({ name }) => name === 'latitude')?.description).toContain(
+      '10-minute interval',
+    );
+    expect(captured?.rowCount).toBe(3);
+    expect(captured?.rows).toEqual([
+      expect.objectContaining({
+        flag: 11,
+        level: 2,
+        station_id: 'cdc:105',
+        time: new Date('2026-12-10T23:50:00Z'),
+        value: 0.1,
+      }),
+      expect.objectContaining({
+        flag: 11,
+        level: 2,
+        station_id: 'cdc:105',
+        time: new Date('2026-12-11T00:00:00Z'),
+        value: 0.2,
+      }),
+      expect.objectContaining({
+        flag: null,
+        level: null,
+        station_id: 'cdc:105',
+        time: new Date('2026-12-11T00:10:00Z'),
+        value: null,
+      }),
+    ]);
+    expect(data.table?.name).toBe('dwd_compare_10min_1');
+    expect(text).toContain('dwd_compare_10min_1');
+  });
+
+  it('reuses cached 10-minute values across pages and handles offset past the end', async () => {
+    const stamps = tenMinStamps('2026-12-10T10:00:00', 2);
+    serve({
+      series: recordsOf('PT10M_T2M', TEN_SPAN, '105', '3490', '6327'),
+      values: {
+        PT10M_T2M: [
+          ...rowsOf('105', stamps, [3.1, 3.2]),
+          ...rowsOf('3490', stamps, [4.1, 4.2]),
+          ...rowsOf('6327', stamps, [5.1, 5.2]),
+        ],
+      },
+    });
+    const base = {
+      ...listOf('105', '3490', '6327'),
+      element: 'temperature' as const,
+      end: '2026-12-10T10:10Z',
+      interval: '10min' as const,
+      limit: 2,
+      start: '2026-12-10T10:00Z',
+    };
+    const p1 = await read(base);
+    expect(idsOf(p1)).toEqual(['cdc:105', 'cdc:3490']);
+    expect(p1.next_offset).toBe(2);
+    const p2 = await read({ ...base, offset: 2 });
+    expect(idsOf(p2)).toEqual(['cdc:6327']);
+    expect(p2).not.toHaveProperty('next_offset');
+    const past = await read({ ...base, offset: 10 });
+    expect(past.stations).toEqual([]);
+    expect(past.notice).toContain('offset 10 is past the end: the selection has 3 stations.');
+    // Only 1 PT10M_T2M fetch across all three pages.
+    expect((await asked()).filter((what) => what === 'PT10M_T2M')).toHaveLength(1);
+  });
+
+  it('preserves relocation move, overlap and outside-area notices in 10-minute comparisons', async () => {
+    // 2021-07-13T23:50Z..2021-07-15T00:10Z = 147 steps (<=150), spanning 3 UTC dates (13, 14, 15).
+    const stamps = tenMinStamps('2021-07-13T23:50:00', 147);
+    serve({
+      series: recordsOf('PT10M_RR', TEN_SPAN, '105'),
+      sites: [
+        ['105', 'Ahrbrück', '2011-06-01', '2021-07-14', '6.9711', '50.4844', '195'],
+        ['105', 'Ahrbrück', '2021-07-14', '2021-07-14', '6.972', '50.485', '198'],
+        ['105', 'Ahrbrück', '2021-07-15', '2026-12-31', '7.1', '51', '270'],
+      ],
+      values: { PT10M_RR: rowsOf('105', stamps, 0.1) },
+    });
+    const { data, trailer } = await get({
+      element: 'precipitation',
+      end: '2021-07-15T00:10Z',
+      interval: '10min',
+      place: 'Ahrbrück',
+      radius_km: 25,
+      start: '2021-07-13T23:50Z',
+    });
+    for (const surface of [data.notice, trailer]) {
+      expect(surface).toContain('Ahrbrück (cdc:105) moved during this period.');
+      expect(surface).toContain('overlap');
+      expect(surface).toContain('2021-07-14');
+      expect(surface).toContain('outside the selected area');
+      expect(surface).toContain('2021-07-15');
+      expect(surface).toContain(DAILY_ONLY_NOTICE);
+      expect(surface).toContain(FLAGS_NOTICE);
+    }
   });
 });

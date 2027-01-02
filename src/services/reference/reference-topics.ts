@@ -107,7 +107,17 @@ function listElements(): Row[] {
     ]),
   );
   const measured = CLIMATE_ELEMENTS.map(
-    ({ description, label, labelDe, layers, name, spellings, unit }): Row => ({
+    ({
+      description,
+      label,
+      labelDe,
+      layers,
+      name,
+      observationsOnly,
+      perStationOnly,
+      spellings,
+      unit,
+    }): Row => ({
       entry: {
         code: name,
         name: label,
@@ -122,6 +132,11 @@ function listElements(): Row[] {
           hourly_archive:
             layers.hour && !layers.hour.property
               ? 'Hourly values are in per-station archive files. Use dwd_get_observations. dwd_compare_stations cannot compare these hours.'
+              : undefined,
+          per_station_only: observationsOnly
+            ? 'Only in dwd_get_observations (interval day): not available in dwd_find_stations, dwd_compare_stations, dwd_rank_stations or dwd_get_station_climate.'
+            : perStationOnly
+              ? 'Per station only: use dwd_get_observations and dwd_find_stations. Not available in dwd_compare_stations, dwd_rank_stations or dwd_get_station_climate.'
               : undefined,
         }),
       },

@@ -17,9 +17,15 @@ import {
 import { getClimateStations } from '@/services/stations/station-index.js';
 import { describeCoverage, type SeriesCoverage } from './coverage.js';
 import { type DayDefinition, getDayDefinitions } from './day-definitions.js';
-import { type ClimateInterval, type ElementName, getClimateLayer } from './elements.js';
+import {
+  type ClimateInterval,
+  type ElementName,
+  getClimateElement,
+  getClimateLayer,
+} from './elements.js';
 import { findNewestStep, readSeries, type SeriesReading } from './read-series.js';
 import { emptyRecord, sliceRecord } from './series-record.js';
+import { findNewestSoilStep, isSoilElement } from './soil-daily.js';
 import { currentStep, datesOfSteps, INTERVAL_WORDS, type StepRange, toStep } from './time-steps.js';
 
 /** One element that was read. */
@@ -81,60 +87,83 @@ async function observeElement(
   deadline: Deadline,
 ): Promise<ElementObservation> {
   const stationId = chosen.choice.station.id;
+  const isSoil = isSoilElement(element);
   const inventory = chosen.inventories.get(element);
   const series = { element, interval, now, period, span: inventory?.get(stationId), stationId };
-  const isMeasured = !inventory || series.span !== undefined;
+  const isMeasured = isSoil || !inventory || series.span !== undefined;
   const together = elements.filter((name) => chosen.inventories.get(name)?.has(stationId));
   const isArchiveOnly = getClimateLayer(element, interval).property === undefined;
+  const read: Promise<SeriesReading> = isMeasured
+    ? readSeries({ ...series, together }, deadline)
+    : Promise.resolve({
+        record: emptyRecord(interval),
+        source: isArchiveOnly ? 'files' : 'wfs',
+      });
   const [reading, dayDefinitions] = await Promise.all([
-    isMeasured
-      ? readSeries({ ...series, together }, deadline)
-      : ({
-          record: emptyRecord(interval),
-          source: isArchiveOnly ? 'files' : 'wfs',
-        } as const),
-    interval === 'day' && isMeasured
+    read,
+    interval === 'day' && isMeasured && !isArchiveOnly
       ? ifReadable(
           getDayDefinitions({ element, stationId }, datesOfSteps(period, interval), deadline),
         )
       : undefined,
   ]);
-  if (!inventory && sliceRecord(reading.record, period).steps.length === 0) {
+  if (!isSoil && !inventory && sliceRecord(reading.record, period).steps.length === 0) {
     throw upstreamUnavailable(
       `DWD has no values of ${element} for this period, and its inventory, which tells the reason, could not be read.`,
     );
   }
   // Hours of a long period are many, and the elements of all calls can come at the same moment.
   if (interval === 'hour') await nextTurn(deadline);
-  const nearest = isMeasured ? undefined : await findNearest(element, chosen, series, deadline);
+  const effectiveSpan = isSoil ? reading.span : series.span;
+  const hasCoverage = isSoil || inventory !== undefined;
+  const covered = hasCoverage
+    ? describeCoverage({ ...series, record: reading.record, span: effectiveSpan })
+    : undefined;
+  const nearest =
+    covered?.status === 'not_measured'
+      ? await findNearest(element, chosen, series, deadline)
+      : undefined;
   return {
     element,
     reading,
-    ...(inventory && { covered: describeCoverage({ ...series, record: reading.record }) }),
+    ...(covered && { covered }),
     ...(dayDefinitions && { dayDefinitions }),
     ...(nearest && { nearest }),
   };
 }
 
-/** The nearest station whose record of an element meets the period. */
+/** The nearest station whose record of an element meets the period (or active station for dateless soil). */
 async function findNearest(
   element: ElementName,
-  { choice, inventories }: ChosenClimateStation,
+  { activeStations, choice, inventories }: ChosenClimateStation,
   { interval, period }: { interval: ClimateInterval; period: StepRange },
   deadline: Deadline,
 ): Promise<OtherStation | undefined> {
   const stations = await getClimateStations(deadline);
   let nearest: OtherStation | undefined;
   let nearestKm = Infinity;
-  for (const [id, span] of inventories.get(element) ?? []) {
+  const dated = inventories.get(element);
+  if (dated) {
+    for (const [id, span] of dated) {
+      const station = stations.get(id);
+      const isOutside =
+        toStep(span.first, interval) > period.to || toStep(span.last, interval) < period.from;
+      if (!station || isOutside) continue;
+      const km = distanceKm(choice.station.point, station.point);
+      if (km >= nearestKm) continue;
+      nearestKm = km;
+      nearest = toOtherStation(station, km, span);
+    }
+    return nearest;
+  }
+  for (const id of activeStations.get(element) ?? []) {
+    if (id === choice.station.id) continue;
     const station = stations.get(id);
-    const isOutside =
-      toStep(span.first, interval) > period.to || toStep(span.last, interval) < period.from;
-    if (!station || isOutside) continue;
+    if (!station) continue;
     const km = distanceKm(choice.station.point, station.point);
     if (km >= nearestKm) continue;
     nearestKm = km;
-    nearest = toOtherStation(station, km, span);
+    nearest = toOtherStation(station, km);
   }
   return nearest;
 }
@@ -147,6 +176,9 @@ export async function findNewestOf(
   const stationId = chosen.choice.station.id;
   const newest = await Promise.all(
     elements.map((element) => {
+      if (isSoilElement(element)) {
+        return ifReadable(findNewestSoilStep(element, stationId, deadline));
+      }
       const span = chosen.inventories.get(element)?.get(stationId);
       return span && findNewestStep({ element, interval, now, span, stationId }, deadline);
     }),
@@ -170,12 +202,16 @@ export function describeMissing(
   const neverMeasured = observed
     .filter(({ covered }) => covered?.status === 'not_measured')
     .map(({ element, nearest }) => {
-      const lack = isDaily
-        ? `${stationName} has never measured ${element}`
-        : `${stationName} has no ${INTERVAL_WORDS[interval]} values of ${element}`;
+      const isModelled = getClimateElement(element).observationsOnly === true;
+      const lack =
+        isDaily && !isModelled
+          ? `${stationName} has never measured ${element}`
+          : `${stationName} has no ${INTERVAL_WORDS[interval]} values of ${element}`;
       if (!nearest) return `${lack}, and no station has any for this period.`;
       const { distance_km, first, id, last, name } = nearest;
-      return `${lack}; ${name} (${id}), ${distance_km} km away, has ${isDaily ? 'it' : 'them'} from ${first} to ${last}.`;
+      const pronoun = isDaily && !isModelled ? 'it' : 'them';
+      const dates = first !== undefined && last !== undefined ? ` from ${first} to ${last}` : '';
+      return `${lack}; ${name} (${id}), ${distance_km} km away, has ${pronoun}${dates}.`;
     });
   return [
     ...neverMeasured,
@@ -217,8 +253,11 @@ export function describeUnread(
     ],
     [
       elementsWhere(
-        ({ covered, dayDefinitions }) =>
-          interval === 'day' && !dayDefinitions && covered?.status !== 'not_measured',
+        ({ covered, dayDefinitions, element }) =>
+          interval === 'day' &&
+          getClimateLayer(element, 'day').property !== undefined &&
+          !dayDefinitions &&
+          covered?.status !== 'not_measured',
       ),
       (names) => `day_definitions is missing for ${names}, because DWD could not be read.`,
     ],

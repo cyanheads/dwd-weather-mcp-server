@@ -64,6 +64,7 @@ const MEASURED: readonly (readonly [ElementName, unit: string])[] = [
   ['fresh_snow', 'cm'],
   ['snow_water_equivalent', 'mm'],
   ['sunshine', 'h'],
+  ['global_radiation', 'Wh/m²'],
   ['wind_speed', 'km/h'],
   ['wind_gust_max', 'km/h'],
   ['wind_force', 'Bft'],
@@ -79,6 +80,10 @@ const MEASURED: readonly (readonly [ElementName, unit: string])[] = [
   ['soil_temperature_20cm', '°C'],
   ['soil_temperature_50cm', '°C'],
   ['soil_temperature_100cm', '°C'],
+  ['soil_moisture', '% of usable field capacity'],
+  ['soil_moisture_sand', '% of usable field capacity'],
+  ['potential_evapotranspiration', 'mm'],
+  ['frost_depth', 'cm'],
 ];
 
 /** The seven that DWD averages for the states and does not have for a station. */
@@ -160,7 +165,7 @@ describe('elements', () => {
     publishedInput(input).properties.element?.enum;
   const withAverages = () => list('elements').filter(({ details }) => details?.regional_average);
 
-  it('are the 24 measured ones with their units, then the seven day counts', () => {
+  it('are the 29 station ones with their units, then the seven day counts', () => {
     const units = list('elements').map(({ code, details }) => [code, details?.unit]);
     expect(units).toEqual([...MEASURED, ...DAY_COUNTS.map((name) => [name, 'days'])]);
   });
@@ -207,7 +212,13 @@ describe('elements', () => {
         expect(getClimateLayer(name, interval).meaning).toBe(details[interval]);
       }
     }
-    const others = ['unit', 'regional_average', 'hourly_archive', ...CLIMATE_INTERVALS];
+    const others = [
+      'unit',
+      'regional_average',
+      'hourly_archive',
+      'per_station_only',
+      ...CLIMATE_INTERVALS,
+    ];
     expect(Object.keys(details).filter((key) => !others.includes(key as never))).toEqual([]);
   });
 
@@ -237,6 +248,47 @@ describe('elements', () => {
     expect(list('elements').filter(({ details }) => details?.hourly_archive)).toHaveLength(2);
     expect(codes('elements', 'FX_911')).toEqual(['wind_gust_max']);
     expect(codes('elements', 'VP_STD')).toEqual(['vapor_pressure']);
+  });
+
+  it('lists global_radiation with 10min and day intervals and finds it by solar radiation, RAD-G, GS_10 and FG_STRAHL', () => {
+    const radiation = list('elements').find(({ code }) => code === 'global_radiation');
+    expect(radiation).toMatchObject({
+      code: 'global_radiation',
+      details: {
+        '10min': 'global radiation in the 10 minutes before the time given',
+        day: 'global radiation of the UTC day',
+        per_station_only: expect.stringContaining('dwd_get_observations'),
+        unit: 'Wh/m²',
+      },
+      name: 'Global radiation',
+      name_de: 'Globalstrahlung',
+    });
+    for (const filter of ['solar radiation', 'Globalstrahlung', 'RAD-G', 'GS_10', 'FG_STRAHL']) {
+      expect(codes('elements', filter), filter).toEqual(['global_radiation']);
+    }
+  });
+
+  it('lists the four daily modelled soil elements as observations-only and finds them by German names and AMBETI columns', () => {
+    for (const [code, unit, filters] of [
+      ['soil_moisture', '% of usable field capacity', ['BFGL_AG', 'Bodenfeuchte', 'nFK']],
+      ['soil_moisture_sand', '% of usable field capacity', ['BFGS_AG', 'Bodenfeuchte Sand']],
+      ['potential_evapotranspiration', 'mm', ['VPGFAO', 'Verdunstung', 'PET']],
+      ['frost_depth', 'cm', ['ZFUMI', 'Frosttiefe']],
+    ] as const) {
+      const entry = list('elements').find((row) => row.code === code);
+      expect(entry).toMatchObject({
+        code,
+        details: {
+          day: expect.stringContaining('modelled'),
+          per_station_only:
+            'Only in dwd_get_observations (interval day): not available in dwd_find_stations, dwd_compare_stations, dwd_rank_stations or dwd_get_station_climate.',
+          unit,
+        },
+      });
+      for (const filter of filters) {
+        expect(codes('elements', filter), `${code}: ${filter}`).toContain(code);
+      }
+    }
   });
 });
 

@@ -11,7 +11,9 @@ import {
   type ClimateInterval,
   ELEMENT_NAMES,
   type ElementName,
+  getClimateElement,
   getClimateLayer,
+  getFindableClimateLayer,
 } from '@/services/climate/elements.js';
 import { type Deadline, startDeadline } from '@/services/dwd/deadline.js';
 import { stateConflict } from '@/services/dwd/dwd-errors.js';
@@ -169,7 +171,7 @@ export const findStations = tool(NAME, {
         'Largest distance from the place or coordinates, in kilometres. With station_id the point gives distance only and this limit does not apply.',
       ),
     element: optionalElementInput.describe(
-      'Only stations that measure this. Without it, stations with temperature or precipitation are searched. dwd_list_reference with topic elements lists units and intervals.',
+      'Only stations that measure this. Without it, stations with temperature or precipitation are searched. Modelled daily soil elements have no dated station list; pass a place or coordinates to dwd_get_observations instead. dwd_list_reference with topic elements lists units and intervals.',
     ),
     interval: z
       .preprocess(enumText(CLIMATE_INTERVALS), z.enum(CLIMATE_INTERVALS).default('day'))
@@ -305,7 +307,7 @@ export const findStations = tool(NAME, {
     {
       reason: 'element_not_in_interval',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'DWD has no such values for the interval.',
+      when: 'DWD has no such values for the interval, or the element is a modelled daily soil element without a dated station list.',
       recovery:
         'Choose an interval or period that DWD has for this element. dwd_get_observations serves all of them, and dwd_list_reference with topic elements lists them.',
       thrownBy: 'service',
@@ -382,6 +384,7 @@ export const findStations = tool(NAME, {
     if (!location && !query && !station_id && !namedState) {
       throw ctx.fail('search_too_open', 'Nothing says which stations to look for.');
     }
+    if (element) getFindableClimateLayer(element, interval);
 
     const [place, stations, requested, elements, outlines, forecasts, reports] = await Promise.all([
       location && resolvePointOrState(location, deadline),
@@ -404,10 +407,11 @@ export const findStations = tool(NAME, {
     const stateOf = outlines ?? (state && (await getStateLookup(deadline)));
 
     // A single station without an element is searched for everything it has.
-    const includeArchive = interval === 'hour' || include.has('inventory');
     const own =
       requested && !element
-        ? await fetchStationInventories([requested.id], deadline, { includeArchive })
+        ? await fetchStationInventories([requested.id], deadline, {
+            archiveIntervals: include.has('inventory') ? undefined : [interval],
+          })
         : undefined;
     const searched = requested ? [requested] : [...stations.values()];
     const search: StationSearch = {
@@ -464,7 +468,12 @@ export const findStations = tool(NAME, {
           }),
         ...(forecasts && { has_forecast: forecastPoint !== undefined }),
         measures: coverage.map((span) => span.element),
-        coverage: [...coverage],
+        coverage: coverage.map(({ element: name, first, interval: step, last }) => ({
+          element: name,
+          interval: step,
+          first,
+          last,
+        })),
         ...(inventory && { inventory: inventory.map(withMeaning) }),
         ...(include.has('history') && {
           history: toHistory(station, descriptions?.get(station.id)),
@@ -473,7 +482,12 @@ export const findStations = tool(NAME, {
     });
 
     const unavailable = (own ?? inventories)?.unavailable ?? [];
-    const incomplete = interval === 'hour' && own && unavailable.length > 0;
+    const incomplete =
+      own !== undefined &&
+      unavailable.some((name) => {
+        const layer = getClimateElement(name).layers[interval];
+        return layer !== undefined && layer.property === undefined;
+      });
     const noValues = `DWD lists no values of this server's elements for the interval ${interval} at this station.`;
     const explainNoMatch = async (): Promise<string> => {
       if (query !== undefined && !isNamed(searched, query)) {
@@ -533,9 +547,7 @@ export const findStations = tool(NAME, {
         ? `offset ${offset} is past the end: ${hits.length} stations match.`
         : undefined,
       requested && !incomplete && hits[0]?.coverage.length === 0 ? noValues : undefined,
-      unavailable.length > 0
-        ? `Hourly coverage is incomplete because DWD's archives could not be checked for ${listInWords(unavailable)}.`
-        : undefined,
+      unavailableArchiveNotice(unavailable),
       stateOf ? undefined : STATE_UNREAD,
       forecasts
         ? undefined
@@ -630,13 +642,35 @@ function toElements(
     series
       .filter((span) => span.interval === interval)
       .map(
-        ({ element, first, last }): SearchedElement => [element, new Map([[id, { first, last }]])],
+        ({ element, first, last, reportingDays }): SearchedElement => [
+          element,
+          new Map([[id, { first, last, ...(reportingDays !== undefined && { reportingDays }) }]]),
+        ],
       ),
   );
 }
 
-function withMeaning(series: SeriesSpan) {
-  return { ...series, meaning: getClimateLayer(series.element, series.interval).meaning };
+function unavailableArchiveNotice(unavailable: readonly ElementName[]): string | undefined {
+  if (unavailable.length === 0) return;
+  const hasHourly = unavailable.some((name) => {
+    const layer = getClimateElement(name).layers.hour;
+    return layer !== undefined && layer.property === undefined;
+  });
+  const hasDaily = unavailable.some((name) => {
+    const layer = getClimateElement(name).layers.day;
+    return layer !== undefined && layer.property === undefined;
+  });
+  if (hasHourly && !hasDaily) {
+    return `Hourly coverage is incomplete because DWD's archives could not be checked for ${listInWords(unavailable)}.`;
+  }
+  if (hasDaily && !hasHourly) {
+    return `Daily coverage is incomplete because DWD's files could not be checked for ${listInWords(unavailable)}.`;
+  }
+  return `Coverage is incomplete because DWD's files could not be checked for ${listInWords(unavailable)}.`;
+}
+
+function withMeaning({ element, first, interval, last }: SeriesSpan) {
+  return { element, interval, first, last, meaning: getClimateLayer(element, interval).meaning };
 }
 
 function toHistory({ sites }: ClimateStation, descriptions?: ReadonlyMap<string, string>) {

@@ -17,6 +17,8 @@ import {
 } from '@/services/stations/inventory.js';
 import {
   type ArchiveStationRow,
+  dailySolarStationListAnswer,
+  dailySolarStationListFile,
   pastFileName,
   pastFolder,
   pastListing,
@@ -128,6 +130,22 @@ describe('the inventory of an element', () => {
     await expect(read('snow_depth', 'hour')).rejects.toMatchObject({
       data: { reason: 'element_not_in_interval' },
     });
+    for (const element of [
+      'soil_moisture',
+      'soil_moisture_sand',
+      'potential_evapotranspiration',
+      'frost_depth',
+    ] as const) {
+      await expect(read(element, 'day')).rejects.toMatchObject({
+        data: {
+          available: [],
+          element,
+          interval: 'day',
+          reason: 'element_not_in_interval',
+          recovery: { hint: 'Use dwd_get_observations for one station.' },
+        },
+      });
+    }
     expect(dwd.sent).toEqual([]);
   });
 
@@ -291,6 +309,7 @@ describe('the archive inventories for hourly gusts and vapour pressure', () => {
 
   it('propagates cancellation while optional archive listings are pending', async () => {
     dwd.answer(CLIMATE, climateAnswer());
+    dwd.answer(dailySolarStationListFile(), never);
     for (const group of ['FX', 'TF'] as const) {
       dwd.answer(stationDescriptionFile(group), never);
       dwd.answer(pastFolder(group), never);
@@ -304,8 +323,19 @@ describe('the archive inventories for hourly gusts and vapour pressure', () => {
     await expect(pending).rejects.toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
   });
 
-  it('merges archive inventories into fetchStationInventories in element-table order and degrades gracefully when opendata fails', async () => {
-    dwd.answer(CLIMATE, climateAnswer());
+  it('merges archive and daily solar inventories into fetchStationInventories in element-table order and degrades gracefully when opendata fails', async () => {
+    dwd.answer(
+      CLIMATE,
+      climateAnswer({
+        series: [...SERIES, ['757', 'PT10M_RAD-G', '2010-05-01T00:00:00', '2026-12-23T23:50:00']],
+      }),
+    );
+    dwd.answer(
+      dailySolarStationListFile(),
+      dailySolarStationListAnswer([
+        ['00757', '19901001', '20261130', 'Buchenbach', 'Baden-Württemberg'],
+      ]),
+    );
     serveArchive(
       'FX',
       [['00757', '19950101', '20261223', 'Buchenbach', 'Baden-Württemberg', 'Frei']],
@@ -325,21 +355,37 @@ describe('the archive inventories for hourly gusts and vapour pressure', () => {
       'precipitation day',
       'snow_depth day',
       'sunshine day',
+      'global_radiation 10min',
+      'global_radiation day',
       'wind_gust_max hour',
       'vapor_pressure hour',
     ]);
+    // Daily global_radiation merged min(first)=1990-10-01 and max(last)=2026-12-23 from WFS without extra WFS call.
+    expect(
+      own.stations
+        .get('cdc:757')
+        ?.find(({ element, interval }) => element === 'global_radiation' && interval === 'day'),
+    ).toEqual({
+      element: 'global_radiation',
+      first: '1990-10-01',
+      interval: 'day',
+      last: '2026-12-23',
+    });
+    expect(dwd.sent.filter(({ url }) => url.host === 'cdc.dwd.de')).toHaveLength(1);
+    expect(dwd.sent.some(({ url }) => url.pathname.includes('/soil/daily/'))).toBe(false);
 
     // When opendata.dwd.de fails, fetchStationInventories still returns the WFS series cleanly.
     vi.resetModules();
     const fresh = await import('@/services/stations/inventory.js');
     dwd.answer(CLIMATE, climateAnswer());
+    dwd.answer(dailySolarStationListFile(), htmlPage(504));
     for (const group of ['FX', 'TF'] as const) {
       dwd.answer(stationDescriptionFile(group), htmlPage(504));
       dwd.answer(pastFolder(group), htmlPage(504));
       dwd.answer(recentFolder(group), htmlPage(504));
     }
     const degraded = await fresh.fetchStationInventories(['cdc:757'], startCall().deadline);
-    expect(degraded.unavailable).toEqual(['wind_gust_max', 'vapor_pressure']);
+    expect(degraded.unavailable).toEqual(['global_radiation', 'wind_gust_max', 'vapor_pressure']);
     expect(
       degraded.stations.get('cdc:757')?.map(({ element, interval }) => `${element} ${interval}`),
     ).toEqual([
@@ -351,6 +397,34 @@ describe('the archive inventories for hourly gusts and vapour pressure', () => {
       'snow_depth day',
       'sunshine day',
     ]);
+  });
+
+  it('merges ST_Tageswerte_Beschreibung_Stationen.txt and WFS RAD-G in getInventory(global_radiation, day)', async () => {
+    dwd.answer(
+      CLIMATE,
+      climateAnswer({
+        series: [
+          ['3987', 'PT10M_RAD-G', '2009-07-06T00:50:00', '2026-12-23T23:50:00'],
+          ['1443', 'PT10M_RAD-G', '2008-10-21T00:00:00', '2026-12-23T23:50:00'],
+          ['9001', 'PT10M_RAD-G', '2015-01-01T00:00:00', '2026-12-23T23:50:00'],
+        ],
+      }),
+    );
+    dwd.answer(
+      dailySolarStationListFile(),
+      dailySolarStationListAnswer([
+        ['03987', '19451231', '20261130', 'Potsdam', 'Brandenburg'],
+        ['01443', '19730101', '20150131', 'Freiburg', 'Baden-Württemberg'],
+        ['07365', '20090101', '20261130', 'Bochum', 'Nordrhein-Westfalen'],
+      ]),
+    );
+    const spans = await read('global_radiation', 'day');
+    expect(Object.fromEntries(spans)).toEqual({
+      'cdc:1443': { first: '1973-01-01', last: '2026-12-23' },
+      'cdc:3987': { first: '1945-12-31', last: '2026-12-23' },
+      'cdc:7365': { first: '2009-01-01', last: '2026-11-30', reportingDays: 62 },
+      'cdc:9001': { first: '2015-01-01', last: '2026-12-23' },
+    });
   });
 });
 
@@ -434,6 +508,13 @@ describe('a series still reports', () => {
     // The test process runs 14 hours ahead of UTC, so its own date is the 25th from 10:00 UTC on.
     expect(isReporting(only('2026-12-14'), 'day', new Date('2026-12-24T23:59:59Z'))).toBe(true);
     expect(isReporting(only('2026-12-14'), 'day', new Date('2026-12-25T00:00:00Z'))).toBe(false);
+  });
+
+  it('honors span.reportingDays when set for monthly-updated daily sources', () => {
+    const jan2 = new Date('2027-01-02T09:00:00Z');
+    expect(isReporting({ last: '2026-11-30' }, 'day', jan2)).toBe(false);
+    expect(isReporting({ last: '2026-11-30', reportingDays: 62 }, 'day', jan2)).toBe(true);
+    expect(isReporting({ last: '2026-10-31', reportingDays: 62 }, 'day', jan2)).toBe(false);
   });
 });
 

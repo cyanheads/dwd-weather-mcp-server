@@ -13,6 +13,7 @@ import {
   ELEMENT_SPELLINGS,
   type ElementName,
   getClimateLayer,
+  getFindableClimateLayer,
   getWfsClimateLayer,
   meanOfExtremesNotice,
   SERIES_BY_PROPERTY,
@@ -30,6 +31,7 @@ const DESIGN: readonly (readonly [ElementName, string, ...(string | null)[]])[] 
   ['fresh_snow', 'cm', 'SH-N', 'SH-N', null, null],
   ['snow_water_equivalent', 'mm', 'WA-SH', null, null, null],
   ['sunshine', 'h', 'SD', 'SD_S', 'SD', 'SD'],
+  ['global_radiation', 'Wh/m²', 'archive', null, null, 'RAD-G'],
   ['wind_speed', 'km/h', 'F', null, 'F', 'F'],
   ['wind_gust_max', 'km/h', 'F_X', null, 'archive', 'F_X'],
   ['wind_force', 'Bft', null, 'F-K', null, null],
@@ -45,6 +47,10 @@ const DESIGN: readonly (readonly [ElementName, string, ...(string | null)[]])[] 
   ['soil_temperature_20cm', '°C', null, null, 'TE20CM', null],
   ['soil_temperature_50cm', '°C', null, null, 'TE50CM', null],
   ['soil_temperature_100cm', '°C', null, null, 'TE100CM', null],
+  ['soil_moisture', '% of usable field capacity', 'archive', null, null, null],
+  ['soil_moisture_sand', '% of usable field capacity', 'archive', null, null, null],
+  ['potential_evapotranspiration', 'mm', 'archive', null, null, null],
+  ['frost_depth', 'cm', 'archive', null, null, null],
 ];
 
 /** `CDC:OBS_DEU_…` layers in the capabilities of `https://cdc.dwd.de/geoserver/CDC/wfs`, 2026-12-23. */
@@ -113,6 +119,8 @@ describe('the element table', () => {
     ['sunshine', 'day', 'h'],
     ['sunshine', 'month', 'h'],
     ['sunshine', 'year', 'h'],
+    ['global_radiation', '10min', 'J/cm²'],
+    ['global_radiation', 'day', 'J/cm²'],
     ['wind_speed', '10min', 'm/s'],
     ['wind_speed', 'hour', 'm/s'],
     ['wind_speed', 'day', 'm/s'],
@@ -133,6 +141,10 @@ describe('the element table', () => {
     ['cloud_cover', 'hour', '1/8'],
     ['cloud_cover', 'year', '1/8'],
     ['soil_temperature_100cm', 'hour', '°C'],
+    ['soil_moisture', 'day', '% nFK'],
+    ['soil_moisture_sand', 'day', '% nFK'],
+    ['potential_evapotranspiration', 'day', 'mm'],
+    ['frost_depth', 'day', 'cm'],
   ] as const)('expects %s by %s in the unit DWD writes, %s', (name, interval, unit) => {
     expect(getClimateLayer(name, interval).sourceUnit).toBe(unit);
   });
@@ -173,12 +185,15 @@ describe('SERIES_BY_PROPERTY', () => {
     ['OBS_DEU_P1D_SH', { element: 'snow_depth', interval: 'day' }],
     ['OBS_DEU_P1D_SH-N', { element: 'fresh_snow', interval: 'day' }],
     ['OBS_DEU_P1M_SD_S', { element: 'sunshine', interval: 'month' }],
+    ['OBS_DEU_PT10M_RAD-G', { element: 'global_radiation', interval: '10min' }],
     ['OBS_DEU_PT10M_PP', { element: 'pressure_station', interval: '10min' }],
     ['OBS_DEU_PT1H_P', { element: 'pressure_sea_level', interval: 'hour' }],
     ['OBS_DEU_PT1H_P0', { element: 'pressure_station', interval: 'hour' }],
     // Series of the inventory that no element stands for.
     ['OBS_DEU_P1D_RR-F', undefined],
     ['OBS_DEU_PT10M_D_X', undefined],
+    ['OBS_DEU_PT10M_RAD-F', undefined],
+    ['OBS_DEU_PT10M_RAD-L', undefined],
     ['OBS_DEU_P1M_SD', undefined],
     ['OBS_DEU_P1Y_SH_S', undefined],
     ['OBS_DEU_PT1H_FF', undefined],
@@ -193,6 +208,16 @@ describe('getClimateLayer', () => {
     ['wind_force', 'day', ['month', 'year']],
     ['wind_speed', 'month', ['10min', 'hour', 'day']],
     ['snow_depth', 'year', ['day']],
+    ['global_radiation', 'hour', ['10min', 'day']],
+    ['global_radiation', 'month', ['10min', 'day']],
+    ['global_radiation', 'year', ['10min', 'day']],
+    ['soil_moisture', '10min', ['day']],
+    ['soil_moisture', 'hour', ['day']],
+    ['soil_moisture', 'month', ['day']],
+    ['soil_moisture', 'year', ['day']],
+    ['soil_moisture_sand', 'hour', ['day']],
+    ['potential_evapotranspiration', 'month', ['day']],
+    ['frost_depth', 'year', ['day']],
   ] as const)('refuses %s by %s and names the intervals it has', (name, interval, available) => {
     expect(thrownBy(() => getClimateLayer(name, interval))).toMatchObject({
       code: JsonRpcErrorCode.ValidationError,
@@ -227,6 +252,59 @@ describe('getClimateLayer', () => {
   it('getWfsClimateLayer returns WFS layers with their OBS_DEU_ property', () => {
     expect(getWfsClimateLayer('wind_gust_max', 'day').property).toBe('OBS_DEU_P1D_F_X');
     expect(getWfsClimateLayer('vapor_pressure', 'day').property).toBe('OBS_DEU_P1D_VP');
+    expect(getWfsClimateLayer('global_radiation', '10min').property).toBe('OBS_DEU_PT10M_RAD-G');
+  });
+
+  it('getFindableClimateLayer refuses observations-only soil elements at every interval', () => {
+    for (const element of [
+      'soil_moisture',
+      'soil_moisture_sand',
+      'potential_evapotranspiration',
+      'frost_depth',
+    ] as const) {
+      for (const interval of ['day', 'hour'] as const) {
+        expect(thrownBy(() => getFindableClimateLayer(element, interval))).toMatchObject({
+          code: JsonRpcErrorCode.ValidationError,
+          data: {
+            available: [],
+            element,
+            interval,
+            reason: 'element_not_in_interval',
+            recovery: { hint: 'Use dwd_get_observations for one station.' },
+          },
+        });
+      }
+    }
+    expect(getFindableClimateLayer('global_radiation', 'day').sourceUnit).toBe('J/cm²');
+  });
+
+  it('getWfsClimateLayer refuses per-station-only global_radiation and soil elements for multi-station and ranking tools', () => {
+    for (const input of [
+      { intervals: ['10min', 'hour', 'day', 'month', 'year'] as const, field: 'interval' as const },
+      { intervals: ['day', 'month', 'year'] as const, field: 'date' as const },
+      { intervals: ['day', 'month', 'year'] as const, field: 'period' as const },
+    ]) {
+      for (const element of [
+        'global_radiation',
+        'soil_moisture',
+        'soil_moisture_sand',
+        'potential_evapotranspiration',
+        'frost_depth',
+      ] as const) {
+        for (const interval of ['10min', 'day'] as const) {
+          expect(thrownBy(() => getWfsClimateLayer(element, interval, input))).toMatchObject({
+            code: JsonRpcErrorCode.ValidationError,
+            data: {
+              available: [],
+              element,
+              interval,
+              reason: 'element_not_in_interval',
+              recovery: { hint: 'Use dwd_get_observations for one station.' },
+            },
+          });
+        }
+      }
+    }
   });
 });
 
@@ -246,6 +324,12 @@ describe('convertValue', () => {
     ['sunshine', 'hour', 1, 0.02],
     ['sunshine', 'hour', 59, 0.98],
     ['sunshine', 'hour', 0, 0],
+    // J/cm² to Wh/m² via exact 10000 / 3600 (25 / 9), to 0.1.
+    ['global_radiation', 'day', 1595, 4430.6],
+    ['global_radiation', 'day', 1729, 4802.8],
+    ['global_radiation', 'day', 2815, 7819.4],
+    ['global_radiation', '10min', 18.7, 51.9],
+    ['global_radiation', '10min', 0, 0],
     // Everything else as DWD wrote it.
     ['sunshine', 'day', 1.267, 1.267],
     ['sunshine', '10min', 0.017, 0.017],
@@ -302,6 +386,7 @@ describe('the spellings', () => {
     ['fresh_snow', 'MO_NSH JA_NSH'],
     ['snow_water_equivalent', 'WASH_6'],
     ['sunshine', 'SDK SD_SO SD_10 MO_SD_S JA_SD_S'],
+    ['global_radiation', 'RAD-G GS_10 FG_STRAHL'],
     ['wind_speed', 'FM FF_10'],
     ['wind_gust_max', 'FXK FX FX_10 FX_911'],
     ['wind_force', 'FMK MO_FK JA_FK'],
@@ -316,6 +401,10 @@ describe('the spellings', () => {
     ['soil_temperature_20cm', 'V_TE020'],
     ['soil_temperature_50cm', 'V_TE050'],
     ['soil_temperature_100cm', 'V_TE100'],
+    ['soil_moisture', 'BFGL_AG BFGL Bodenfeuchte nFK'],
+    ['soil_moisture_sand', 'BFGS_AG BFGS'],
+    ['potential_evapotranspiration', 'VPGFAO PET ET0 Verdunstung'],
+    ['frost_depth', 'ZFUMI Frosttiefe'],
   ])('read DWD’s columns of %s', (element, columns) => {
     const found = columns.split(' ').map((column) => [column, find(column)]);
     expect(found).toEqual(columns.split(' ').map((column) => [column, element]));
@@ -339,7 +428,6 @@ describe('the spellings', () => {
     'WAAS_6',
     'RS_IND',
     'RSF',
-    'GS_10',
     'V_TE002',
     'V_VV',
   ])('leave out the column %s', (column) => {

@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { slotUpTo } from '@/services/climate/slots.js';
-import { describeGaps, type StationGap } from '@/services/climate/station-gaps.js';
+import { describeGaps, type GapOptions, type StationGap } from '@/services/climate/station-gaps.js';
 import type { SetSeries } from '@/services/climate/station-set.js';
 import { stepText, toStep } from '@/services/climate/time-steps.js';
 import { htmlPage } from '../../helpers/dwd-answers.js';
@@ -26,12 +26,15 @@ useFakeClock('2026-12-24T09:00:00Z');
 const dwd = useFakeDwd();
 
 const RAIN = { element: 'precipitation', interval: 'day' } as const;
+const RAIN_TEN_MIN = { element: 'precipitation', interval: '10min' } as const;
 const RAIN_HOURS = { element: 'precipitation', interval: 'hour' } as const;
 const SUNSHINE = { element: 'sunshine', interval: 'hour' } as const;
 
-/** A time of the period, or an hour in UTC written as `2021-07-14T05`. */
-const full = (time: string): string => (time.length === 13 ? `${time}:00:00Z` : time);
-const short = (time: string): string => time.replace(':00:00Z', '');
+/** A time of the period, or an hour in UTC written as `2021-07-14T05`, or a 10-min instant as `2021-07-14T05:20`. */
+const full = (time: string): string =>
+  time.length === 13 ? `${time}:00:00Z` : time.length === 16 ? `${time}:00Z` : time;
+const short = (time: string, interval: SetSeries['interval'] = 'hour'): string =>
+  interval === '10min' ? time.replace(':00Z', '') : time.replace(':00:00Z', '');
 
 interface Silent {
   /** First and last missing time inside the period, for each gap. */
@@ -45,11 +48,17 @@ async function describeAll(
   series: SetSeries,
   [from, to]: readonly [string, string],
   stations: Readonly<Record<string, Silent>>,
+  options?: GapOptions,
 ): Promise<{ failed: boolean; gaps: Record<string, string[]> }> {
   const { interval } = series;
   const step = (time: string) => toStep(full(time), interval);
   const slot = (time: string) => slotUpTo(step(time), series);
-  const always = interval === 'hour' ? ['1995-09-01T00', '2026-12-23T23'] : ['1941', '2026'];
+  const always =
+    interval === '10min'
+      ? ['2001-11-01T00:00', '2026-12-23T23:50']
+      : interval === 'hour'
+        ? ['1995-09-01T00', '2026-12-23T23']
+        : ['1941', '2026'];
   const { gapsOf, isSearchFailed } = await describeGaps(
     Object.entries(stations).map(([id, { gaps, span = always }]) => ({
       gaps: gaps.map(([first, last]) => ({ from: slot(first), to: slot(last) })),
@@ -59,9 +68,10 @@ async function describeAll(
     { from: step(from), to: step(to) },
     series,
     startCall().deadline,
+    options,
   );
   const toText = ({ from: first, missing, open, to: last }: StationGap) =>
-    [first && short(first), last && short(last), missing, open && 'open']
+    [first && short(first, interval), last && short(last, interval), missing, open && 'open']
       .map((part) => (part === undefined ? '?' : part))
       .filter((part) => part !== false)
       .join(' ');
@@ -80,6 +90,13 @@ function hoursFrom(first: string, last: string): string[] {
   const start = toStep(full(first), 'hour');
   const count = toStep(full(last), 'hour') - start + 1;
   return Array.from({ length: count }, (_, at) => short(stepText(start + at, 'hour')));
+}
+
+/** Every 10-minute step from one to another, as `YYYY-MM-DDTHH:MM:00Z`. */
+function tenMinutesFrom(first: string, last: string): string[] {
+  const start = toStep(full(first), '10min');
+  const count = toStep(full(last), '10min') - start + 1;
+  return Array.from({ length: count }, (_, at) => stepText(start + at, '10min'));
 }
 
 const serve = (layer: string, rows: readonly MeasuredRow[], count: number): void => {
@@ -424,5 +441,190 @@ describe('a search that DWD does not answer', () => {
     await pass(10);
     expect(call.status).toBe('rejected');
     expect(dwd.sent.map(({ request }) => request.signal.aborted)).toEqual([true, true]);
+  });
+});
+
+describe('a gap of 10-minute values', () => {
+  const WINDOW = ['2021-07-14T06:00', '2021-07-14T12:00'] as const;
+
+  it.each([
+    ['the very next 10-minute step (1 round)', '2021-07-14T12:10', '2021-07-14T12:00', 1],
+    ['40 minutes later (1 round)', '2021-07-14T12:40', '2021-07-14T12:30', 1],
+    ['5 hours 20 minutes later (2 rounds)', '2021-07-14T17:20', '2021-07-14T17:10', 2],
+    ['4 days 3 hours 20 minutes later (3 rounds)', '2021-07-18T15:20', '2021-07-18T15:10', 3],
+    ['45 days 5 hours 20 minutes later (3 rounds)', '2021-08-28T17:20', '2021-08-28T17:10', 3],
+  ])('ends %s', async (_, back, last, rounds) => {
+    const end = back.startsWith('2021-08') ? '2021-08-29T12:00' : '2021-07-19T12:00';
+    serve('PT10M_RR', rowsAt('1', tenMinutesFrom(back, end)), rounds);
+    const gaps = [['2021-07-14T11:30', '2021-07-14T12:00']] as const;
+    const found = await describeAll(RAIN_TEN_MIN, WINDOW, { 'cdc:1': { gaps } });
+    expect(found).toEqual({
+      failed: false,
+      gaps: { 'cdc:1': [`2021-07-14T11:30 ${last} 4`] },
+    });
+    expect(dwd.sent).toHaveLength(rounds);
+  });
+
+  it.each([
+    ['20 minutes before (1 round)', '2021-07-14T05:40', '2021-07-14T05:50', 1],
+    ['20 hours 40 minutes before (2 rounds)', '2021-07-13T09:20', '2021-07-13T09:30', 2],
+    ['6 days 7 hours 40 minutes before (3 rounds)', '2021-07-07T22:20', '2021-07-07T22:30', 3],
+    ['40 days before (3 rounds)', '2021-06-04T09:30', '2021-06-04T09:40', 3],
+  ])('began after the last value: %s', async (_, prev, first, rounds) => {
+    const start = prev.startsWith('2021-06') ? '2021-06-03T00:00' : '2021-07-07T00:00';
+    serve('PT10M_RR', rowsAt('1', tenMinutesFrom(start, prev)), rounds);
+    const gaps = [['2021-07-14T06:00', '2021-07-14T06:30']] as const;
+    const found = await describeAll(RAIN_TEN_MIN, WINDOW, { 'cdc:1': { gaps } });
+    expect(found).toEqual({
+      failed: false,
+      gaps: { 'cdc:1': [`${first} 2021-07-14T06:30 4`] },
+    });
+    expect(dwd.sent).toHaveLength(rounds);
+  });
+
+  it('uses sparse IN probes (never BETWEEN) and narrows mixed stations per round', async () => {
+    const rows = [
+      ...rowsAt('1', tenMinutesFrom('2021-07-14T12:30', '2021-07-14T13:00')), // Zone 1 (solved Round 1)
+      ...rowsAt('2', tenMinutesFrom('2021-07-14T16:40', '2021-07-14T19:00')), // Zone 2 (solved Round 2)
+      ...rowsAt('3', tenMinutesFrom('2021-08-03T02:20', '2021-08-04T12:00')), // Zone 4 (solved Round 3)
+    ];
+    serve('PT10M_RR', rows, 3);
+    const gaps = [['2021-07-14T11:30', '2021-07-14T12:00']] as const;
+    const found = await describeAll(RAIN_TEN_MIN, WINDOW, {
+      'cdc:1': { gaps },
+      'cdc:2': { gaps },
+      'cdc:3': { gaps },
+    });
+    expect(found.gaps).toEqual({
+      'cdc:1': ['2021-07-14T11:30 2021-07-14T12:20 4'],
+      'cdc:2': ['2021-07-14T11:30 2021-07-14T16:30 4'],
+      'cdc:3': ['2021-07-14T11:30 2021-08-03T02:10 4'],
+    });
+    const queries = await measurementQueries(dwd.sent);
+    expect(queries).toHaveLength(3);
+    for (const { filter } of queries) {
+      expect(filter).toContain('ZEITSTEMPEL IN (');
+      expect(filter).not.toContain('BETWEEN');
+    }
+    // Round 2 only asks for stations 2 & 3 (station 1 was solved in Round 1).
+    expect(queries[1]?.filter).toContain("IN ('2','3')");
+    // Round 3 only asks for station 3 (station 2 was solved in Round 2).
+    expect(queries[2]?.filter).toContain("IN ('3')");
+  });
+
+  it('stays open when no value follows within 400 days (1 sparse request)', async () => {
+    serve('PT10M_RR', rowsAt('1', ['2022-08-19T12:00']), 1);
+    const gaps = [['2021-07-14T11:30', '2021-07-14T12:00']] as const;
+    const found = await describeAll(RAIN_TEN_MIN, WINDOW, { 'cdc:1': { gaps } });
+    expect(found).toEqual({
+      failed: false,
+      gaps: { 'cdc:1': ['2021-07-14T11:30 ? 4 open'] },
+    });
+    expect(dwd.sent).toHaveLength(1);
+  });
+
+  it('finds non-noon record endpoints on both sides', async () => {
+    // Back since afternoon of 2026-12-23 (no noon among values).
+    serve('PT10M_RR', rowsAt('1', tenMinutesFrom('2026-12-23T14:20', '2026-12-23T23:50')), 3);
+    const dec = ['2026-12-01T00:00', '2026-12-01T06:00'] as const;
+    const after = await describeAll(RAIN_TEN_MIN, dec, {
+      'cdc:1': {
+        gaps: [['2026-12-01T05:30', '2026-12-01T06:00']],
+        span: ['2001-11-01T00:00', '2026-12-23T23:50'],
+      },
+    });
+    expect(after.gaps).toEqual({ 'cdc:1': ['2026-12-01T05:30 2026-12-23T14:10 4'] });
+
+    // Record whose only values before the period were 14:20..19:40 (no noon).
+    serve('PT10M_RR', rowsAt('1', tenMinutesFrom('2021-06-01T14:20', '2021-06-01T19:40')), 3);
+    const before = await describeAll(RAIN_TEN_MIN, WINDOW, {
+      'cdc:1': {
+        gaps: [['2021-07-14T06:00', '2021-07-14T06:30']],
+        span: ['2021-06-01T14:20', '2026-12-23T23:50'],
+      },
+    });
+    expect(before.gaps).toEqual({ 'cdc:1': ['2021-06-01T19:50 2021-07-14T06:30 4'] });
+  });
+
+  it('ignores stale inventory span.last for reporting 10-minute stations (searches both sides)', async () => {
+    // Fake clock is 2026-12-24T09:00:00Z. Inventory lags >28h at 2026-12-22T23:50:00Z (still reporting!).
+    const recent = ['2026-12-23T06:00', '2026-12-23T12:00'] as const;
+    const staleSpan = ['2001-11-01T00:00', '2026-12-22T23:50'] as const;
+    const rows = [
+      ...rowsAt('1', tenMinutesFrom('2026-12-23T00:00', '2026-12-23T05:30')),
+      ...rowsAt('1', tenMinutesFrom('2026-12-23T14:20', '2026-12-23T20:00')),
+    ];
+    serve('PT10M_RR', rows, 4);
+    const found = await describeAll(RAIN_TEN_MIN, recent, {
+      'cdc:1': { gaps: [['2026-12-23T06:00', '2026-12-23T12:00']], span: staleSpan },
+    });
+    // Must find true 05:40..14:10 gap, NOT fake 2026-12-23T00:00 open gap from stale span.last!
+    expect(found).toEqual({
+      failed: false,
+      gaps: { 'cdc:1': ['2026-12-23T05:40 2026-12-23T14:10 37'] },
+    });
+  });
+
+  it('never falls back to stale span.last on a reporting 10-minute station when DWD fails', async () => {
+    const recent = ['2026-12-23T06:00', '2026-12-23T12:00'] as const;
+    const staleSpan = ['2001-11-01T00:00', '2026-12-22T23:50'] as const;
+    dwd.answer(CLIMATE, htmlPage(504), htmlPage(504));
+    const found = await describeAll(RAIN_TEN_MIN, recent, {
+      'cdc:1': { gaps: [['2026-12-23T06:00', '2026-12-23T12:00']], span: staleSpan },
+    });
+    expect(found).toEqual({
+      failed: true,
+      gaps: { 'cdc:1': ['? ? 37'] },
+    });
+  });
+
+  it('skips after-period probes when options.latest already reached period.to', async () => {
+    const recent = ['2026-12-24T04:00', '2026-12-24T07:00'] as const;
+    const staleSpan = ['2001-11-01T00:00', '2026-12-22T23:50'] as const;
+    const found = await describeAll(
+      RAIN_TEN_MIN,
+      recent,
+      { 'cdc:1': { gaps: [['2026-12-24T06:30', '2026-12-24T07:00']], span: staleSpan } },
+      { latest: toStep('2026-12-24T07:00:00Z', '10min') },
+    );
+    expect(found).toEqual({
+      failed: false,
+      gaps: { 'cdc:1': ['2026-12-24T06:30 ? 4 open'] },
+    });
+    expect(dwd.sent).toEqual([]);
+  });
+
+  it('preserves span.last shortcut for genuinely ended historical 10-minute stations', async () => {
+    // Ended in 2021 — not reporting in Dec 2026 -> 0 upstream queries!
+    const found = await describeAll(RAIN_TEN_MIN, WINDOW, {
+      'cdc:1': {
+        gaps: [['2021-07-14T06:00', '2021-07-14T12:00']],
+        span: ['2001-11-01T00:00', '2021-07-10T23:50'],
+      },
+      'cdc:2': {
+        gaps: [['2021-07-14T09:10', '2021-07-14T12:00']],
+        span: ['2001-11-01T00:00', '2021-07-14T09:00'],
+      },
+    });
+    expect(found).toEqual({
+      failed: false,
+      gaps: {
+        'cdc:1': ['2021-07-11T00:00 ? 37 open'],
+        'cdc:2': ['2021-07-14T09:10 ? 18 open'],
+      },
+    });
+    expect(dwd.sent).toEqual([]);
+  });
+
+  it('leaves the end out without marking open when Round 2 or Round 3 fails', async () => {
+    const answer = measurementAnswer({
+      PT10M_RR: rowsAt('1', tenMinutesFrom('2021-07-18T15:20', '2021-07-19T12:00')),
+    });
+    dwd.answer(CLIMATE, answer, answer, htmlPage(504));
+    const gaps = [['2021-07-14T11:30', '2021-07-14T12:00']] as const;
+    expect(await describeAll(RAIN_TEN_MIN, WINDOW, { 'cdc:1': { gaps } })).toEqual({
+      failed: true,
+      gaps: { 'cdc:1': ['2021-07-14T11:30 ? 4'] },
+    });
   });
 });

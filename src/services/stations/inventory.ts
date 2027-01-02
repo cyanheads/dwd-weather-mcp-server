@@ -5,12 +5,18 @@
  */
 
 import {
+  getDailySolarStationList,
+  mergeDailySolarInventory,
+  mergeDailySolarSpan,
+} from '@/services/climate/daily-solar-index.js';
+import {
   CLIMATE_ELEMENTS,
   CLIMATE_INTERVALS,
   type ClimateInterval,
   type ClimateSeries,
   type ElementName,
   getClimateLayer,
+  getFindableClimateLayer,
   SERIES_BY_PROPERTY,
 } from '@/services/climate/elements.js';
 import {
@@ -36,6 +42,11 @@ import { climateStationId, stationCode } from './station-ids.js';
 export interface RecordSpan {
   readonly first: string;
   readonly last: string;
+  /**
+   * Days after `last` for which this span counts as still reporting when its source updates less
+   * often than the interval's default (e.g. monthly daily-solar files without 10-minute WFS).
+   */
+  readonly reportingDays?: number;
 }
 
 /** The series of one element and interval, by `cdc:` id. */
@@ -120,11 +131,18 @@ const inventories = new SharedLoad<Inventory>({
   source: 'inventory',
 });
 
-const ARCHIVE_ONLY_SERIES: readonly ClimateSeries[] = CLIMATE_ELEMENTS.flatMap(({ layers, name }) =>
-  CLIMATE_INTERVALS.flatMap((interval): ClimateSeries[] => {
-    const layer = layers[interval];
-    return layer && layer.property === undefined ? [{ element: name, interval }] : [];
-  }),
+const NON_WFS_SERIES: readonly ClimateSeries[] = CLIMATE_ELEMENTS.flatMap(
+  ({ layers, name, observationsOnly }) =>
+    observationsOnly
+      ? []
+      : CLIMATE_INTERVALS.flatMap((interval): ClimateSeries[] => {
+          const layer = layers[interval];
+          return layer && layer.property === undefined ? [{ element: name, interval }] : [];
+        }),
+);
+
+const HOURLY_ARCHIVE_SERIES: readonly ClimateSeries[] = NON_WFS_SERIES.filter(
+  ({ interval }) => interval === 'hour',
 );
 
 /** Fixed-width row of `{FX,TF}_Stundenwerte_Beschreibung_Stationen.txt`. Linear-time regex. */
@@ -202,7 +220,7 @@ const archiveInventories = new SharedLoad<Inventory>({
     ]);
     return parseArchiveStationList(text, zipStations, path);
   },
-  maxEntries: Math.max(1, ARCHIVE_ONLY_SERIES.length),
+  maxEntries: Math.max(1, HOURLY_ARCHIVE_SERIES.length),
   reportRefreshFailure: true,
   source: 'hourly_archive',
 });
@@ -216,8 +234,15 @@ export async function getInventory(
   interval: ClimateInterval,
   deadline: Deadline,
 ): Promise<Inventory> {
-  const { property } = getClimateLayer(element, interval);
+  const { property } = getFindableClimateLayer(element, interval);
   if (property === undefined) {
+    if (element === 'global_radiation' && interval === 'day') {
+      const [fileSpans, wfsSpans] = await Promise.all([
+        getDailySolarStationList(deadline),
+        getInventory('global_radiation', '10min', deadline),
+      ]);
+      return mergeDailySolarInventory(fileSpans, wfsSpans);
+    }
     const { value } = await archiveInventories.get(element, deadline);
     return value;
   }
@@ -227,18 +252,31 @@ export async function getInventory(
 
 /**
  * Everything the given stations measured of the elements this server knows, by `cdc:` id, in the order of the element
- * table. Read from DWD on every call, so ask for a few stations only. Archive-only hourly series are merged via
- * `ifReadable` when `includeArchive` is true (default), so an `opendata.dwd.de` failure never blocks WFS-only callers.
+ * table. Read from DWD on every call, so ask for a few stations only. File-backed non-WFS series (hourly archives and
+ * daily solar files) are merged via `ifReadable` when `includeArchive` is true (default), narrowed to `archiveIntervals`
+ * when given, so an `opendata.dwd.de` failure never blocks WFS-only callers.
  */
 export async function fetchStationInventories(
   ids: readonly string[],
   deadline: Deadline,
-  { includeArchive = true }: { readonly includeArchive?: boolean } = {},
+  {
+    archiveIntervals,
+    includeArchive = true,
+  }: {
+    readonly archiveIntervals?: readonly ClimateInterval[] | undefined;
+    readonly includeArchive?: boolean;
+  } = {},
 ): Promise<{
   stations: ReadonlyMap<string, readonly SeriesSpan[]>;
   unavailable: readonly ElementName[];
 }> {
-  const [wfsSpans, archiveMaps] = await Promise.all([
+  const wantedNonWfs = !includeArchive
+    ? []
+    : archiveIntervals === undefined
+      ? NON_WFS_SERIES
+      : NON_WFS_SERIES.filter((series) => archiveIntervals.includes(series.interval));
+
+  const [wfsSpans, nonWfsMaps] = await Promise.all([
     fetchRows(
       {
         columns: [...COLUMNS, 'OBSERVED_PROPERTY_CODE'],
@@ -258,19 +296,24 @@ export async function fetchStationInventories(
       },
       deadline,
     ),
-    includeArchive
-      ? Promise.all(
-          ARCHIVE_ONLY_SERIES.map(
-            async (series): Promise<[ElementName, Inventory | undefined]> => [
-              series.element,
-              await ifReadable(getInventory(series.element, series.interval, deadline)),
-            ],
+    Promise.all(
+      wantedNonWfs.map(
+        async (series): Promise<readonly [ClimateSeries, Inventory | undefined]> => [
+          series,
+          await ifReadable(
+            series.element === 'global_radiation' && series.interval === 'day'
+              ? getDailySolarStationList(deadline)
+              : getInventory(series.element, series.interval, deadline),
           ),
-        )
-      : [],
+        ],
+      ),
+    ),
   ]);
 
-  const archiveByElement = new Map(archiveMaps);
+  const nonWfsBySeries = new Map(
+    nonWfsMaps.map(([series, map]) => [`${series.element}:${series.interval}`, map]),
+  );
+  const radGProperty = getClimateLayer('global_radiation', '10min').property;
   const stations = new Map(
     [...wfsSpans].map(([id, ofStation]) => [
       id,
@@ -278,15 +321,28 @@ export async function fetchStationInventories(
         CLIMATE_INTERVALS.flatMap((interval): SeriesSpan[] => {
           const layer = layers[interval];
           if (!layer) return [];
-          const span = layer.property
-            ? ofStation.get(layer.property)
-            : archiveByElement.get(name)?.get(id);
+          let span: RecordSpan | undefined;
+          if (layer.property) {
+            span = ofStation.get(layer.property);
+          } else if (name === 'global_radiation' && interval === 'day') {
+            const fileMap = nonWfsBySeries.get(`${name}:${interval}`);
+            if (fileMap) {
+              span = mergeDailySolarSpan(
+                fileMap.get(id),
+                radGProperty ? ofStation.get(radGProperty) : undefined,
+              );
+            }
+          } else {
+            span = nonWfsBySeries.get(`${name}:${interval}`)?.get(id);
+          }
           return span ? [{ element: name, interval, ...span }] : [];
         }),
       ),
     ]),
   );
-  const unavailable = archiveMaps.flatMap(([name, map]) => (map ? [] : [name]));
+  const unavailable = [
+    ...new Set(nonWfsMaps.flatMap(([series, map]) => (map ? [] : [series.element]))),
+  ];
   return { stations, unavailable };
 }
 
@@ -325,12 +381,12 @@ const REPORTING_DAYS: Record<ClimateInterval, number> = {
 };
 
 export function isReporting(
-  span: Pick<RecordSpan, 'last'>,
+  span: Pick<RecordSpan, 'last' | 'reportingDays'>,
   interval: ClimateInterval,
   now: Date,
 ): boolean {
   const today = now.toISOString().slice(0, 10);
-  return addDays(lastDay(span), REPORTING_DAYS[interval]) >= today;
+  return addDays(lastDay(span), span.reportingDays ?? REPORTING_DAYS[interval]) >= today;
 }
 
 /**

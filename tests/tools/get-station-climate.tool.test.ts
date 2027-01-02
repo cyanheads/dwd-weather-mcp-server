@@ -325,14 +325,20 @@ describe('was 27 June 2026 a heat record for Freiburg?', () => {
     ]);
   });
 
-  it('discloses overlapping locations in the station history', async () => {
+  it('discloses overlapping locations in the station history with clipped dates', async () => {
     serve({
-      sites: [...STATIONS, ['1443', 'Freiburg', '1991-09-01', '1992-06-30', '7.85', '48', '269']],
+      sites: [
+        ...STATIONS,
+        ['1443', 'Freiburg', '1991-09-01', '1992-06-30', '7.85', '48', '269'],
+        ['1443', 'Freiburg', '2001-04-01', '2001-05-15', '7.851', '48.001', '269'],
+      ],
     });
     const { data, trailer } = await get(FREIBURG);
-    expect(data.relocations).toHaveLength(9);
-    expect(data.notice).toContain('overlap');
-    expect(trailer).toContain('overlap');
+    expect(data.relocations).toHaveLength(10);
+    for (const surface of [data.notice, trailer]) {
+      expect(surface).toContain('overlap');
+      expect(surface).toContain('1991-09-01 to 1992-06-30 and 2001-04-01 to 2001-05-15');
+    }
   });
 
   it('shows where the station has stood since the record began', async () => {
@@ -1861,6 +1867,18 @@ describe('a call that cannot be answered', () => {
       { ...FREIBURG, element: 'snow_depth', period: 'month' },
     ],
     ['an element without days', 'element_not_in_interval', { ...FREIBURG, element: 'dew_point' }],
+    ['soil_moisture', 'element_not_in_interval', { ...FREIBURG, element: 'soil_moisture' }],
+    [
+      'soil_moisture_sand',
+      'element_not_in_interval',
+      { ...FREIBURG, element: 'soil_moisture_sand' },
+    ],
+    [
+      'potential_evapotranspiration',
+      'element_not_in_interval',
+      { ...FREIBURG, element: 'potential_evapotranspiration' },
+    ],
+    ['frost_depth', 'element_not_in_interval', { ...FREIBURG, element: 'frost_depth' }],
     ['a day that does not exist', 'invalid_date', { ...FREIBURG, target: '2026-02-30' }],
     ['a word that is no date', 'invalid_date', { ...FREIBURG, target: 'gestern' }],
   ])('for %s is refused as %s, before DWD is asked', async (_, reason, input) => {

@@ -4,7 +4,12 @@
  * @module services/stations/climate-station-choice
  */
 
-import type { ClimateInterval, ElementName } from '@/services/climate/elements.js';
+import {
+  type ClimateInterval,
+  type ElementName,
+  getClimateLayer,
+} from '@/services/climate/elements.js';
+import { getSoilDailyStationList, isSoilElement } from '@/services/climate/soil-daily.js';
 import { INTERVAL_WORDS } from '@/services/climate/time-steps.js';
 import type { Deadline } from '@/services/dwd/deadline.js';
 import { locationOrStationMissing, noStationNearby } from '@/services/dwd/dwd-errors.js';
@@ -33,7 +38,8 @@ import {
 import { type ClimateStation, getClimateStations } from './station-index.js';
 
 /** One of the two is needed. With both the id decides, and the place gives the distance. */
-export interface ClimateStationRequest extends Omit<ClimateNeed, 'closureOf' | 'inventories'> {
+export interface ClimateStationRequest
+  extends Omit<ClimateNeed, 'activeStations' | 'closureOf' | 'inventories'> {
   /**
    * When true, a synoptic station named as the place whose own long record of the first element has ended is kept
    * directly unless `target` is after its last date. Default false.
@@ -44,6 +50,8 @@ export interface ClimateStationRequest extends Omit<ClimateNeed, 'closureOf' | '
 }
 
 export interface ChosenClimateStation {
+  /** Active station sets for dateless elements (modelled daily soil). Absent for an unread list on a requested station. */
+  readonly activeStations: ReadonlyMap<ElementName, ReadonlySet<string>>;
   readonly choice: StationChoice<ClimateStation>;
   /** By element. One that could not be read is missing, which happens only for a requested station. */
   readonly inventories: ReadonlyMap<ElementName, Inventory>;
@@ -63,18 +71,19 @@ export async function chooseClimateStation(
   const { elements, interval } = need;
   const now = new Date();
   if (stationId !== undefined) {
-    const [station, stations, inventories] = await Promise.all([
+    const [station, stations, { activeStations, inventories }] = await Promise.all([
       findClimateStation(stationId, deadline),
       getClimateStations(deadline),
-      readInventories(elements, interval, (load) => ifReadable(load), deadline),
+      readAvailability(elements, interval, (load) => ifReadable(load), deadline),
     ]);
     const rules = climateStationRules(
-      { ...need, closureOf: closureIn(stations), inventories },
+      { ...need, activeStations, closureOf: closureIn(stations), inventories },
       now,
     );
     const choice = keepRequested(station, place, stations.values(), rules);
     const pairedWith = forecastPointNamed(stationId, station.id);
     return {
+      activeStations,
       choice: pairedWith
         ? {
             ...choice,
@@ -86,17 +95,18 @@ export async function chooseClimateStation(
   }
   if (!place) throw locationOrStationMissing();
 
-  const [stations, inventories] = await Promise.all([
+  const [stations, { activeStations, inventories }] = await Promise.all([
     getClimateStations(deadline),
-    readInventories(elements, interval, (load) => load, deadline),
+    readAvailability(elements, interval, (load) => load, deadline),
   ]);
-  const fullNeed = { ...need, closureOf: closureIn(stations), inventories };
+  const fullNeed = { ...need, activeStations, closureOf: closureIn(stations), inventories };
   const rules = climateStationRules(fullNeed, now);
 
   if (allowEndedOwn) {
     const ended = chooseEndedOwnStation(place, stations, fullNeed, rules, now);
     if (ended) {
       return {
+        activeStations,
         choice: ended.choice,
         inventories,
         notices: [
@@ -115,6 +125,7 @@ export async function chooseClimateStation(
   }
   const passed = findPassedOverEndedStation(place, choice, stations, fullNeed, now);
   return {
+    activeStations,
     choice,
     inventories,
     ...(passed && {
@@ -139,23 +150,36 @@ const closureIn =
     return station && findClosure(station, date);
   };
 
-async function readInventories(
+async function readAvailability(
   elements: readonly ElementName[],
   interval: ClimateInterval,
-  settle: (load: Promise<Inventory>) => Promise<Inventory | undefined>,
+  settle: <T>(load: Promise<T>) => Promise<T | undefined>,
   deadline: Deadline,
-): Promise<ReadonlyMap<ElementName, Inventory>> {
-  const read = await Promise.all(
-    elements.map(async (element) => {
-      const inventory = await settle(getInventory(element, interval, deadline));
-      return inventory ? [[element, inventory] as const] : [];
-    }),
-  );
-  return new Map(read.flat());
+): Promise<{
+  readonly activeStations: ReadonlyMap<ElementName, ReadonlySet<string>>;
+  readonly inventories: ReadonlyMap<ElementName, Inventory>;
+}> {
+  for (const element of elements) getClimateLayer(element, interval);
+  const soilElements = elements.filter(isSoilElement);
+  const datedElements = elements.filter((element) => !isSoilElement(element));
+  const [dated, soilList] = await Promise.all([
+    Promise.all(
+      datedElements.map(async (element) => {
+        const inventory = await settle(getInventory(element, interval, deadline));
+        return inventory ? [[element, inventory] as const] : [];
+      }),
+    ),
+    soilElements.length > 0 ? settle(getSoilDailyStationList(deadline)) : undefined,
+  ]);
+  const activeStations = new Map<ElementName, ReadonlySet<string>>();
+  if (soilList) {
+    for (const element of soilElements) activeStations.set(element, soilList);
+  }
+  return { activeStations, inventories: new Map(dated.flat()) };
 }
 
-/** A station beside the one used, with its record of an element, in the field names of results. */
-export interface OtherStation {
+/** A station beside the one used, with required record dates (`dwd_get_station_climate`). */
+export interface DatedOtherStation {
   distance_km: number;
   elevation_m: number;
   first: string;
@@ -164,17 +188,43 @@ export interface OtherStation {
   name: string;
 }
 
+/** A station beside the one used, with optional record dates (`dwd_get_observations`, dateless for soil). */
+export interface OtherStation {
+  distance_km: number;
+  elevation_m: number;
+  first?: string;
+  id: string;
+  last?: string;
+  name: string;
+}
+
+export function toOtherStation(
+  station: ClimateStation,
+  km: number,
+  span: Pick<RecordSpan, 'first' | 'last'>,
+): DatedOtherStation;
+export function toOtherStation(
+  station: ClimateStation,
+  km: number,
+  span?: Pick<RecordSpan, 'first' | 'last'>,
+): OtherStation;
 export function toOtherStation(
   { elevationM, id, name }: ClimateStation,
   km: number,
-  span: RecordSpan,
+  span?: Pick<RecordSpan, 'first' | 'last'>,
 ): OtherStation {
-  return { id, name, distance_km: roundKm(km), elevation_m: elevationM, ...span };
+  return {
+    id,
+    name,
+    distance_km: roundKm(km),
+    elevation_m: elevationM,
+    ...(span && { first: span.first, last: span.last }),
+  };
 }
 
-/** The `station` block of a result, in its field names. */
+/** The `station` block of a result with dated alternatives (`dwd_get_station_climate`). */
 export interface StationBlock {
-  alternatives: OtherStation[];
+  alternatives: DatedOtherStation[];
   chosen_because: string;
   distance_km?: number;
   elevation_m: number;
@@ -186,38 +236,87 @@ export interface StationBlock {
   state?: string;
 }
 
+/** The `station` block of `dwd_get_observations`, where dateless soil lists omit `first`/`last`. */
+export interface ObservationStationBlock extends Omit<StationBlock, 'alternatives'> {
+  alternatives: OtherStation[];
+}
+
+function datedAlternatives(
+  alternatives: readonly StationChoice<ClimateStation>['alternatives'][number][],
+  inventory: Inventory,
+): DatedOtherStation[] {
+  return alternatives.flatMap((other) => {
+    const span = inventory.get(other.station.id);
+    return span ? [toOtherStation(other.station, other.distanceKm, span)] : [];
+  });
+}
+
+async function buildChoice<Alt extends OtherStation>(
+  { choice, notices: choiceNotices = [] }: ChosenClimateStation,
+  alternatives: Alt[] | undefined,
+  deadline: Deadline,
+): Promise<{
+  block: Omit<StationBlock, 'alternatives'> & { alternatives: Alt[] };
+  notices: string[];
+}> {
+  const { because, distanceKm, station } = choice;
+  const stateOf = await ifReadable(getStateLookup(deadline));
+  const state = stateOf?.(station)?.name;
+  return {
+    block: {
+      id: station.id,
+      name: station.name,
+      ...(state !== undefined && { state }),
+      ...station.point,
+      elevation_m: station.elevationM,
+      ...(distanceKm !== undefined && { distance_km: roundKm(distanceKm) }),
+      chosen_because: because,
+      alternatives: alternatives ?? [],
+    },
+    notices: [
+      ...choiceNotices,
+      ...(stateOf ? [] : [STATE_UNREAD]),
+      ...(alternatives
+        ? []
+        : ["No other stations are listed, because DWD's inventory could not be read."]),
+    ],
+  };
+}
+
 /**
- * Writes out a choice, and says what is left out of it because DWD could not be read. `element` is the one whose first
- * and last date the alternatives show.
+ * Writes out a choice for tools with dated inventories (`dwd_get_station_climate`), and says what
+ * is left out because DWD could not be read.
  */
-export async function describeChoice(
-  { choice, inventories, notices: choiceNotices = [] }: ChosenClimateStation,
+export function describeChoice(
+  chosen: ChosenClimateStation,
   element: ElementName,
   deadline: Deadline,
 ): Promise<{ block: StationBlock; notices: string[] }> {
-  const { alternatives, because, distanceKm, station } = choice;
-  const inventory = inventories.get(element);
-  const stateOf = await ifReadable(getStateLookup(deadline));
-  const state = stateOf?.(station)?.name;
-  const block = {
-    id: station.id,
-    name: station.name,
-    ...(state !== undefined && { state }),
-    ...station.point,
-    elevation_m: station.elevationM,
-    ...(distanceKm !== undefined && { distance_km: roundKm(distanceKm) }),
-    chosen_because: because,
-    alternatives: alternatives.flatMap((other) => {
-      const span = inventory?.get(other.station.id);
-      return span ? [toOtherStation(other.station, other.distanceKm, span)] : [];
-    }),
-  };
-  const notices = [
-    ...choiceNotices,
-    ...(stateOf ? [] : [STATE_UNREAD]),
-    ...(inventory
-      ? []
-      : ["No other stations are listed, because DWD's inventory could not be read."]),
-  ];
-  return { block, notices };
+  const inventory = chosen.inventories.get(element);
+  return buildChoice(
+    chosen,
+    inventory ? datedAlternatives(chosen.choice.alternatives, inventory) : undefined,
+    deadline,
+  );
+}
+
+/**
+ * Writes out a choice for `dwd_get_observations`, omitting `first` and `last` on alternatives when
+ * `element` comes from a dateless active station list (modelled daily soil).
+ */
+export function describeObservationChoice(
+  chosen: ChosenClimateStation,
+  element: ElementName,
+  deadline: Deadline,
+): Promise<{ block: ObservationStationBlock; notices: string[] }> {
+  const inventory = chosen.inventories.get(element);
+  const active = chosen.activeStations.get(element);
+  const alternatives: OtherStation[] | undefined = inventory
+    ? datedAlternatives(chosen.choice.alternatives, inventory)
+    : active
+      ? chosen.choice.alternatives.flatMap((other) =>
+          active.has(other.station.id) ? [toOtherStation(other.station, other.distanceKm)] : [],
+        )
+      : undefined;
+  return buildChoice(chosen, alternatives, deadline);
 }

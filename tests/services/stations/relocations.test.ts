@@ -6,7 +6,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { findRelocations } from '@/services/stations/relocations.js';
+import {
+  findRelocations,
+  overlapNotice,
+  summarizeRelocations,
+} from '@/services/stations/relocations.js';
 import type { ClimateStation, StationSite } from '@/services/stations/station-index.js';
 
 /** From, to, latitude, longitude, height. */
@@ -153,5 +157,127 @@ describe('a temporary site beside the main one', () => {
 
   it('does not count outside its period', () => {
     expect(datesOf(BROCKEN, '2000-01-01', '2026-12-22')).toEqual([]);
+  });
+});
+
+describe('summarising moves and overlaps in a period', () => {
+  const HERSFELD = stationWith(
+    ['1884-05-01', '1932-12-31', 50.8666, 9.7092, 215],
+    ['1933-01-01', '1961-06-22', 50.8616, 9.7007, 203],
+    ['1952-09-01', '1953-07-31', 50.8683, 9.7077, 215.81],
+    ['1961-06-23', '1994-12-20', 50.8716, 9.7159, 212],
+    ['1994-12-21', '2006-05-16', 50.8519, 9.7376, 272.2],
+    ['2006-05-17', '2027-12-31', 50.852, 9.7377, 272.2],
+  );
+  const WESTERHEVER = stationWith(
+    ['1920-01-01', '1956-04-30', 54.375, 8.64, 5],
+    ['1952-02-22', '1970-12-30', 54.377, 8.642, 6],
+  );
+
+  const summarize = (station: ClimateStation, first: string, last: string) =>
+    summarizeRelocations(findRelocations(station, { first, last }), { first, last });
+
+  it('counts real moves when there are no overlaps', () => {
+    expect(summarize(FREIBURG, '1868-01-01', '2026-12-31')).toEqual({ moves: 7, overlaps: [] });
+    expect(summarize(FREIBURG, '2010-01-01', '2020-12-31')).toEqual({ moves: 0, overlaps: [] });
+    expect(summarize(HERSFELD, '1960-01-01', '2025-12-31')).toEqual({ moves: 3, overlaps: [] });
+  });
+
+  it('separates contained temporary overlaps from real moves and clips overlaps to the period', () => {
+    expect(summarize(HERSFELD, '1950-01-01', '2025-12-31')).toEqual({
+      moves: 3,
+      overlaps: [{ from: '1952-09-01', to: '1953-07-31' }],
+    });
+    expect(summarize(HERSFELD, '1950-01-01', '1955-12-31')).toEqual({
+      moves: 0,
+      overlaps: [{ from: '1952-09-01', to: '1953-07-31' }],
+    });
+    expect(summarize(HERSFELD, '1953-01-01', '2025-12-31')).toEqual({
+      moves: 3,
+      overlaps: [{ from: '1953-01-01', to: '1953-07-31' }],
+    });
+    expect(summarize(HERSFELD, '1952-10-01', '1952-10-01')).toEqual({
+      moves: 0,
+      overlaps: [{ from: '1952-10-01', to: '1952-10-01' }],
+    });
+  });
+
+  it('finds multiple separate overlaps inside one longer site in chronological order', () => {
+    expect(summarize(BROCKEN, '1913-10-11', '2026-12-31')).toEqual({
+      moves: 1,
+      overlaps: [
+        { from: '1945-04-20', to: '1948-10-19' },
+        { from: '1997-06-04', to: '1997-10-15' },
+      ],
+    });
+    expect(summarize(BROCKEN, '1941-01-01', '2026-12-31')).toEqual({
+      moves: 0,
+      overlaps: [
+        { from: '1945-04-20', to: '1948-10-19' },
+        { from: '1997-06-04', to: '1997-10-15' },
+      ],
+    });
+  });
+
+  it('handles staggered partial overlaps, adjacent overlaps, gaps, and returns to an earlier spot', () => {
+    expect(summarize(WESTERHEVER, '1920-01-01', '1970-12-31')).toEqual({
+      moves: 1,
+      overlaps: [{ from: '1952-02-22', to: '1956-04-30' }],
+    });
+    expect(summarize(WESTERHEVER, '1953-01-01', '1960-12-31')).toEqual({
+      moves: 0,
+      overlaps: [{ from: '1953-01-01', to: '1956-04-30' }],
+    });
+
+    // Adjacent overlapping temporary sites merge into one continuous overlap range.
+    const touching = stationWith(
+      ['2000-01-01', '2000-12-31', 50, 8, 100],
+      ['2000-03-01', '2000-04-30', 50.1, 8, 100],
+      ['2000-05-01', '2000-06-30', 50.2, 8, 100],
+    );
+    expect(summarize(touching, '2000-01-01', '2000-12-31')).toEqual({
+      moves: 0,
+      overlaps: [{ from: '2000-03-01', to: '2000-06-30' }],
+    });
+
+    // Return to the first spot via a second spot counts 2 moves; a closure gap counts 1 move.
+    const backAndGap = stationWith(
+      ['2000-01-01', '2000-12-31', 50, 8, 100],
+      ['2002-01-01', '2002-12-31', 51, 9, 200],
+      ['2003-01-01', '2003-12-31', 50, 8, 100],
+    );
+    expect(summarize(backAndGap, '2000-01-01', '2003-12-31')).toEqual({ moves: 2, overlaps: [] });
+
+    // Non-adjacent duplicate coordinates overlapping the same base site do not fabricate an overlap.
+    const duplicateOverlap = stationWith(
+      ['2000-01-01', '2000-12-31', 50, 8, 100],
+      ['2000-03-01', '2000-04-30', 51, 9, 200],
+      ['2000-04-01', '2000-06-30', 50, 8, 100],
+    );
+    expect(summarize(duplicateOverlap, '2000-01-01', '2000-12-31')).toEqual({
+      moves: 0,
+      overlaps: [{ from: '2000-03-01', to: '2000-04-30' }],
+    });
+  });
+
+  it('formats single-day, single-range, and multi-range overlap notices', () => {
+    expect(overlapNotice([], 'Freiburg')).toBeUndefined();
+    expect(overlapNotice([{ from: '2026-12-21', to: '2026-12-21' }], 'Freiburg')).toBe(
+      'DWD lists overlapping locations for Freiburg: 2026-12-21. The site of a reading during the overlap is uncertain.',
+    );
+    expect(overlapNotice([{ from: '1952-09-01', to: '1953-07-31' }], 'Hersfeld, Bad')).toBe(
+      'DWD lists overlapping locations for Hersfeld, Bad: 1952-09-01 to 1953-07-31. The site of a reading during the overlap is uncertain.',
+    );
+    expect(
+      overlapNotice(
+        [
+          { from: '1945-04-20', to: '1948-10-19' },
+          { from: '1997-06-04', to: '1997-10-15' },
+        ],
+        'Brocken',
+      ),
+    ).toBe(
+      'DWD lists overlapping locations for Brocken: 1945-04-20 to 1948-10-19 and 1997-06-04 to 1997-10-15. The site of a reading during these overlaps is uncertain.',
+    );
   });
 });

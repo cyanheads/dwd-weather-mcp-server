@@ -10,7 +10,7 @@ import { ELEMENT_NAMES, type ElementName } from '@/services/climate/elements.js'
 import { cpuGrowth, IN_STEP } from '../../helpers/cpu-growth.js';
 import { publishedInput } from '../../helpers/published-schema.js';
 
-/** The 24 names of § Elements of the design. */
+/** The 29 station climate elements. */
 const NAMES = [
   'temperature',
   'temperature_max',
@@ -21,6 +21,7 @@ const NAMES = [
   'fresh_snow',
   'snow_water_equivalent',
   'sunshine',
+  'global_radiation',
   'wind_speed',
   'wind_gust_max',
   'wind_force',
@@ -36,6 +37,10 @@ const NAMES = [
   'soil_temperature_20cm',
   'soil_temperature_50cm',
   'soil_temperature_100cm',
+  'soil_moisture',
+  'soil_moisture_sand',
+  'potential_evapotranspiration',
+  'frost_depth',
 ];
 
 describe('elementInput', () => {
@@ -67,6 +72,10 @@ describe('elementInput', () => {
     ['fresh_snow', ['new snow', 'snowfall', 'Neuschnee', 'Neuschneehöhe']],
     ['snow_water_equivalent', ['SWE', 'Wasseräquivalent', 'Wasseraequivalent']],
     ['sunshine', ['sunshine duration', 'sun hours', 'Sonnenscheindauer', 'Sonnenstunden', 'Sonne']],
+    [
+      'global_radiation',
+      ['solar radiation', 'Globalstrahlung', 'RAD-G', 'GS_10', 'FG_STRAHL', 'Sonnenstrahlung'],
+    ],
     ['wind_speed', ['mean wind speed', 'Windgeschwindigkeit', 'mittlere Windgeschwindigkeit']],
     ['wind_gust_max', ['gust', 'gusts', 'max gust', 'wind gusts']],
     ['wind_gust_max', ['Böe', 'Bo\u0308en', 'Boeen', 'Windböen', 'Windspitze']],
@@ -81,6 +90,16 @@ describe('elementInput', () => {
     ['soil_temperature_5cm', ['soil temperature 5 cm', 'Bodentemperatur in 5 cm Tiefe', 'TE5CM']],
     ['soil_temperature_50cm', ['Erdbodentemperatur 50 cm', 'soil temperature at 50 cm']],
     ['soil_temperature_100cm', ['soil temperature 1 m', 'Erdbodentemperatur in 1 m Tiefe']],
+    [
+      'soil_moisture',
+      ['Bodenfeuchte', 'Bodenfeuchtigkeit', 'BFGL_AG', 'nFK', 'usable field capacity'],
+    ],
+    ['soil_moisture_sand', ['Bodenfeuchte Sand', 'sandy soil moisture', 'BFGS_AG']],
+    [
+      'potential_evapotranspiration',
+      ['evapotranspiration', 'PET', 'ET0', 'Verdunstung', 'potenzielle Verdunstung', 'VPGFAO'],
+    ],
+    ['frost_depth', ['Frosttiefe', 'soil frost depth', 'Bodenfrosttiefe', 'ZFUMI']],
   ])('reads %s from %j', (element, texts) => {
     const read = texts.map((text) => [text, elementInput.safeParse(text).data]);
     expect(read).toEqual(texts.map((text) => [text, element]));

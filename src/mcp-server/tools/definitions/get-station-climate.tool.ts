@@ -61,7 +61,11 @@ import {
   describeChoice,
 } from '@/services/stations/climate-station-choice.js';
 import { isReporting, type RecordSpan } from '@/services/stations/inventory.js';
-import { findRelocations, overlapNotice } from '@/services/stations/relocations.js';
+import {
+  findRelocations,
+  overlapNotice,
+  summarizeRelocations,
+} from '@/services/stations/relocations.js';
 import { monthName } from '@/services/time/calendar-date.js';
 import { parseDateInput } from '@/services/time/date-input.js';
 import {
@@ -571,10 +575,12 @@ export const getStationClimate = tool(NAME, {
           )
         : undefined;
 
-    const relocations = findRelocations(station, datesOfSteps(life, period));
+    const recordDates = datesOfSteps(life, period);
+    const relocations = findRelocations(station, recordDates);
+    const { overlaps } = summarizeRelocations(relocations, recordDates);
     addNotice(ctx, [
       ...refreshNotices(deadline),
-      overlapNotice(relocations, station.name),
+      overlapNotice(overlaps, station.name),
       ...(place?.notices ?? []),
       limit.notice?.(page.rows.length),
       offset > 0 && offset >= of

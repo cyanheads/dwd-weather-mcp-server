@@ -15,6 +15,7 @@ import {
   type MeasuredRow,
   type Measurements,
   measurementAnswer,
+  measurementQueries,
   valuesAnswer,
 } from '../helpers/measurement-server.js';
 import { type ReadBlock, readMarkdown } from '../helpers/read-markdown.js';
@@ -232,12 +233,15 @@ interface Result {
   readonly next_offset?: number;
   readonly notice?: string;
   readonly period: { end?: string; interval: string; month?: number; start?: string };
+  readonly provisional?: { as_of: string; is_day_over: boolean };
   readonly ranking: {
     date: string;
+    missing?: number;
     rank: number;
     station: { elevation_m?: number; id: string; name: string; state?: string };
     value: number;
   }[];
+  readonly stations_reporting?: number;
 }
 const read = async (input: Input) => (await rank(input)).structuredContent as unknown as Result;
 const idsOf = ({ ranking }: Result) => ranking.map(({ station }) => station.id.slice(4));
@@ -467,7 +471,16 @@ describe('the notice of a ranking', () => {
     `Values for ${date} are not published yet; the latest ${layer} is ${latest}.`;
 
   it.each([
-    ['today', { date: 'today' }, unpublished('2026-12-24', 'day', '2026-12-23')],
+    [
+      'today (empty 10-minute layer)',
+      { date: 'today', element: 'precipitation' },
+      `${unpublished('2026-12-24', 'day', '2026-12-23')} DWD has no 10-minute values for 2026-12-24 yet.`,
+    ],
+    [
+      'today (non-provisional element)',
+      { date: 'today', element: 'temperature' },
+      unpublished('2026-12-24', 'day', '2026-12-23'),
+    ],
     ['this month', { date: '2026-12' }, unpublished('2026-12', 'month', '2026-11')],
     ['this year', { date: '2026' }, unpublished('2026', 'year', '2025')],
     [
@@ -478,8 +491,14 @@ describe('the notice of a ranking', () => {
     ['a range that ends on the latest day', { end: '2026-12-23', start: '2026-12-20' }, undefined],
     ['a day before all records', { date: '1750-01-01' }, NOTHING],
   ])('about publication for %s', async (_, input, notice) => {
-    serve({ P1D_RR: [row(205, 9, '2026-12-22')], P1M_RR: [], P1Y_RR: [] });
-    expect((await read({ ...input, element: 'precipitation' })).notice).toBe(notice);
+    serve({
+      P1D_RR: [row(205, 9, '2026-12-22')],
+      P1D_T2M: [],
+      P1M_RR: [],
+      P1Y_RR: [],
+      PT10M_RR: [],
+    });
+    expect((await read({ element: 'precipitation', ...input })).notice).toBe(notice);
   });
 
   it('says that an offset is past the end, and how long the list is', async () => {
@@ -1004,11 +1023,17 @@ describe('a call that cannot be answered', () => {
   it.each([
     ['dew_point', 'dwd_compare_stations'],
     ['wind_force', 'YYYY-MM'],
+    ['global_radiation', 'dwd_get_observations'],
+    ['soil_moisture', 'dwd_get_observations'],
+    ['soil_moisture_sand', 'dwd_get_observations'],
+    ['potential_evapotranspiration', 'dwd_get_observations'],
+    ['frost_depth', 'dwd_get_observations'],
   ] as const)('offers a usable alternative to an all-time ranking of %s', async (element, hint) => {
     const error = await errorOf({ all_time: true, element });
     expect(error.data.reason).toBe('all_time_not_available');
     expect(error.data.recovery.hint).toContain(hint);
     expect(error.data.recovery.hint).not.toContain('start and end');
+    expect(dwd.sent).toEqual([]);
   });
 
   it.each(['Tirol', 'Freiburg', 'Bayernn', '?'])('names no German state: %s', async (state) => {
@@ -1035,6 +1060,12 @@ describe('a call that cannot be answered', () => {
       'dwd_compare_stations',
     ],
     [{ element: 'dew_point' }, [], 'dwd_compare_stations'],
+    [{ date: '2026-06-20', element: 'global_radiation' }, [], 'dwd_get_observations'],
+    [{ element: 'global_radiation' }, [], 'dwd_get_observations'],
+    [{ date: '2026-08-31', element: 'soil_moisture' }, [], 'dwd_get_observations'],
+    [{ element: 'soil_moisture_sand' }, [], 'dwd_get_observations'],
+    [{ date: '2026-08-31', element: 'potential_evapotranspiration' }, [], 'dwd_get_observations'],
+    [{ element: 'frost_depth' }, [], 'dwd_get_observations'],
   ] as const)(
     'asks for values that the element does not have: %o',
     async (input, available, hint) => {
@@ -1048,7 +1079,7 @@ describe('a call that cannot be answered', () => {
         },
       });
       expect(error.message).not.toMatch(/10min|hour/);
-      if (!available.length)
+      if (!available.length && hint !== 'dwd_get_observations')
         expect(error).toMatchObject({
           data: {
             recovery: {
@@ -1056,6 +1087,10 @@ describe('a call that cannot be answered', () => {
             },
           },
         });
+      if (hint === 'dwd_get_observations') {
+        expect(error.data.recovery.hint).not.toContain('dwd_compare_stations');
+      }
+      expect(dwd.sent).toEqual([]);
     },
   );
 
@@ -1221,6 +1256,7 @@ function toStructured(blocks: readonly ReadBlock[], unit: string) {
     };
     return present({
       date: cell('Date'),
+      missing: toNumber(cell('Missing')),
       quality_flag: toNumber(cell('Quality flag')),
       quality_level: toNumber(cell('Quality level')),
       rank: toNumber(cell('Rank')),
@@ -1239,6 +1275,7 @@ function toStructured(blocks: readonly ReadBlock[], unit: string) {
   };
   const next = blocks.find((block) => block.kind === 'paragraph' && block.label === 'Next offset');
   const end = wanted('Complete down to');
+  const provisionalAsOf = wanted('Provisional as of');
   return present({
     attribution: credits?.map(({ text }) => text),
     complete_down_to: end === undefined ? undefined : Number(end.replace(` ${unit}`, '')),
@@ -1255,6 +1292,10 @@ function toStructured(blocks: readonly ReadBlock[], unit: string) {
       month: toNumber(wanted('Only calendar month')),
       start: wanted('Start'),
     }),
+    provisional:
+      provisionalAsOf === undefined
+        ? undefined
+        : { as_of: provisionalAsOf, is_day_over: wanted('Day over') === 'true' },
     ranking: rowsOf(true),
     stations_reporting: toNumber(wanted('Stations reporting')),
     unit: wanted('Unit'),
@@ -1310,5 +1351,400 @@ describe('the text of a ranking', () => {
     const { blocks } = await readBack({ date: '2019-07-24', element: 'temperature_max' });
     expect(blocks).toContainEqual({ kind: 'paragraph', text: 'No value on this page.' });
     expect(blocks.some(({ kind }) => kind === 'table')).toBe(false);
+  });
+});
+
+describe('provisional rankings from 10-minute values', () => {
+  const FLAGS_NOTICE =
+    'DWD does not explain some quality flags of 10-minute values, so doubtful ones may not be picked out.';
+  const PROVISIONAL_SITES: readonly SiteRow[] = [
+    ...MORE_SITES,
+    ['7325', 'Schneefernerhaus', '2000-01-01', '2026-12-31', '10.9794', '47.4165', '2650'],
+    [
+      '14138',
+      'Falkenberg (Grenzschichtmessfeld)',
+      '2000-01-01',
+      '2026-12-31',
+      '14.1222',
+      '52.1665',
+      '73',
+    ],
+  ];
+  const PROVISIONAL_SERIES: readonly SeriesRow[] = [
+    ...LISTS.series!,
+    ['1346', 'P1D_T2M_X', '1945-01-01T00:00:00', '2026-12-23T00:00:00'],
+    ['1346', 'P1D_T2M_N', '1945-01-01T00:00:00', '2026-12-23T00:00:00'],
+    ['5792', 'P1D_T2M_X', '1900-08-01T00:00:00', '2026-12-23T00:00:00'],
+    ['5792', 'P1D_T2M_N', '1900-08-01T00:00:00', '2026-12-23T00:00:00'],
+    ['1443', 'P1D_F_X', '1950-01-01T00:00:00', '2026-12-23T00:00:00'],
+    ['1346', 'P1D_F_X', '1950-01-01T00:00:00', '2026-12-23T00:00:00'],
+    // Lagging 9 days -> kept by isReporting (LATE_DAYS = 10).
+    ['757', 'P1D_T2M_N', '1990-10-01T00:00:00', '2026-12-15T00:00:00'],
+    // Ended daily series -> excluded even when 10-minute values exist.
+    ['7325', 'P1D_T2M_N', '2000-01-01T00:00:00', '2015-12-29T00:00:00'],
+    ['14138', 'P1D_T2M_N', '2000-01-01T00:00:00', '2015-12-31T00:00:00'],
+  ];
+  const PROVISIONAL_LISTS: ClimateLists = {
+    series: PROVISIONAL_SERIES,
+    sites: PROVISIONAL_SITES,
+  };
+
+  it('leaves published, omitted-date, and non-provisional rankings without a provisional block', async () => {
+    serve(
+      {
+        P1D_T2M: [row(1443, 4.2, '2026-12-23')],
+        P1D_T2M_X: [row(1443, 8.1, '2026-12-23')],
+      },
+      PROVISIONAL_LISTS,
+    );
+    const omitted = await read({ element: 'temperature_max' });
+    expect(omitted).not.toHaveProperty('provisional');
+    expect(omitted.ranking).toHaveLength(1);
+    const publishedYesterday = await read({ date: 'yesterday', element: 'temperature_max' });
+    expect(publishedYesterday).not.toHaveProperty('provisional');
+    expect(publishedYesterday.ranking).toHaveLength(1);
+    const nonProvisionalToday = await read({ date: 'today', element: 'temperature' });
+    expect(nonProvisionalToday).not.toHaveProperty('provisional');
+    expect(nonProvisionalToday.ranking).toEqual([]);
+  });
+
+  it('ranks an explicit unpublished day from 10-minute values, excludes ended daily series, and keeps lagging daily gauges', async () => {
+    const stamps = Array.from({ length: 50 }, (_, slot) =>
+      new Date(Date.parse('2026-12-24T00:00:00Z') + slot * 600_000).toISOString().slice(0, 19),
+    );
+    serve(
+      {
+        PT10M_T2M_N: [
+          ...stamps.map((stamp, i) =>
+            row(5792, i === 10 ? -15.6 : -12, stamp, { flag: 1, level: 1 }),
+          ),
+          // Feldberg: missing 2 steps
+          ...stamps
+            .slice(0, 48)
+            .map((stamp, i) => row(1346, i === 5 ? -5.2 : -3, stamp, { flag: 1, level: 1 })),
+          // Buchenbach (lagging 9d in daily inventory -> kept)
+          ...stamps.map((stamp) => row(757, -2.0, stamp, { flag: 1, level: 1 })),
+          // Schneefernerhaus & Falkenberg (ended daily -> must be excluded)
+          ...stamps.map((stamp) => ({
+            ...row(7325, -12.4, stamp, { flag: 1, level: 1 }),
+            name: 'Schneefernerhaus',
+          })),
+          ...stamps.map((stamp) => ({
+            ...row(14138, -9.0, stamp, { flag: 1, level: 1 }),
+            name: 'Falkenberg (Grenzschichtmessfeld)',
+          })),
+        ],
+      },
+      PROVISIONAL_LISTS,
+    );
+    const { structuredContent, text } = await rank({
+      date: 'today',
+      element: 'TNK',
+      order: 'lowest',
+    });
+    expect(structuredContent).toMatchObject({
+      doubtful: [],
+      doubtful_count: 0,
+      element: 'temperature_min',
+      order: 'lowest',
+      period: { end: '2026-12-24', interval: 'day', start: '2026-12-24' },
+      provisional: { as_of: '2026-12-24T08:10:00Z', is_day_over: false },
+      ranking: [
+        { date: '2026-12-24', rank: 1, station: { id: 'cdc:5792', state: 'Bayern' }, value: -15.6 },
+        {
+          date: '2026-12-24',
+          missing: 2,
+          rank: 2,
+          station: { id: 'cdc:1346', state: 'Baden-Württemberg' },
+          value: -5.2,
+        },
+        { date: '2026-12-24', rank: 3, station: { id: 'cdc:757' }, value: -2 },
+      ],
+      stations_reporting: 3,
+      totalCount: 3,
+    });
+    const rows = (structuredContent as unknown as Result).ranking;
+    expect(rows[0]).not.toHaveProperty('missing');
+    expect(rows[0]).not.toHaveProperty('quality_flag');
+    expect(rows[0]).not.toHaveProperty('quality_level');
+    expect(rows.map((r) => r.station.id)).not.toContain('cdc:7325');
+    expect(rows.map((r) => r.station.id)).not.toContain('cdc:14138');
+    expect((structuredContent as unknown as Result).notice).toBe(
+      `Values for 2026-12-24 come from unchecked 10-minute data (the day is not over; values up to 2026-12-24T08:10:00Z); DWD publishes daily values the next morning. ${FLAGS_NOTICE} ${MOUNTAINS}`,
+    );
+    expect(text).toContain('**Provisional as of:** 2026-12-24T08:10:00Z');
+    expect(text).toContain('**Day over:** false');
+  });
+
+  it('ranks yesterday provisionally when daily values lag two days behind, and converts gusts to km/h', async () => {
+    const laggedSeries: readonly SeriesRow[] = [
+      ['5792', 'P1D_F_X', '1937-01-01T00:00:00', '2026-12-22T00:00:00'],
+      ['1346', 'P1D_F_X', '1950-01-01T00:00:00', '2026-12-22T00:00:00'],
+    ];
+    const all144 = Array.from({ length: 144 }, (_, slot) =>
+      new Date(Date.parse('2026-12-23T00:00:00Z') + slot * 600_000).toISOString().slice(0, 19),
+    );
+    serve(
+      {
+        PT10M_F_X: [
+          ...all144.map((stamp, i) =>
+            row(5792, i === 80 ? 21.3 : 10, stamp, { flag: 1, level: 1 }),
+          ),
+          ...all144
+            .slice(0, 140)
+            .map((stamp, i) => row(1346, i === 20 ? 15.0 : 8, stamp, { flag: 1, level: 1 })),
+        ],
+      },
+      { series: laggedSeries, sites: PROVISIONAL_SITES },
+    );
+    const result = await read({ date: '23.12.2026', element: 'wind_gust_max' });
+    expect(result.provisional).toEqual({ as_of: '2026-12-23T23:50:00Z', is_day_over: true });
+    expect(result.ranking).toMatchObject([
+      // 21.3 m/s -> 76.7 km/h, 0 missing (omitted)
+      { date: '2026-12-23', rank: 1, station: { id: 'cdc:5792' }, value: 76.7 },
+      // 15.0 m/s -> 54 km/h, 4 missing
+      { date: '2026-12-23', missing: 4, rank: 2, station: { id: 'cdc:1346' }, value: 54 },
+    ]);
+    expect(result.ranking[0]).not.toHaveProperty('missing');
+    expect(result.notice).toContain('unchecked 10-minute data (up to 2026-12-23T23:50:00Z)');
+    expect(result.notice).toContain(FLAGS_NOTICE);
+    expect(result.notice).toContain(MOUNTAINS);
+  });
+
+  it('adds precipitation window and manual-gauge notices and uses hundredths rounding', async () => {
+    serve(
+      {
+        PT10M_RR: [
+          row(205, 0.07, '2026-12-24T06:00:00', { flag: 1, level: 1 }),
+          row(205, 0.08, '2026-12-24T06:10:00', { flag: 1, level: 1 }),
+          row(205, 1.0, '2026-12-24T06:20:00', { flag: 1, level: 1 }),
+          row(1443, 0.5, '2026-12-24T06:00:00', { flag: 1, level: 1 }),
+        ],
+      },
+      PROVISIONAL_LISTS,
+    );
+    const result = await read({ date: 'today', element: 'RR' });
+    expect(result.provisional).toEqual({ as_of: '2026-12-24T06:20:00Z', is_day_over: false });
+    expect(result.ranking).toMatchObject([
+      { rank: 1, station: { id: 'cdc:205' }, value: 1.2 },
+      { missing: 2, rank: 2, station: { id: 'cdc:1443' }, value: 0.5 },
+    ]);
+    expect(result.notice).toContain(
+      '06:00 to 06:00 UTC, and daily-only manual gauges are not included.',
+    );
+    expect(result.notice).toContain(FLAGS_NOTICE);
+  });
+
+  it('omits provisional without wasting WFS calls when date is past dayUnderWay', async () => {
+    serve({ P1D_RR: [], P1D_T2M_X: [], PT10M_RR: [], PT10M_T2M_X: [] }, PROVISIONAL_LISTS);
+    // Tomorrow at 09:00Z
+    const tomorrow = await read({ date: 'tomorrow', element: 'temperature_max' });
+    expect(tomorrow).not.toHaveProperty('provisional');
+    expect(tomorrow).toMatchObject({ ranking: [], stations_reporting: 0 });
+    expect(tomorrow.notice).toBe(
+      'Values for 2026-12-25 are not published yet; the latest day is 2026-12-23. 2026-12-25 has not begun in UTC yet.',
+    );
+    expect(await measurementQueries(dwd.sent)).toEqual([]);
+
+    // Precipitation on "today" at 04:30 UTC (before the 06:00 UTC rain day starts)
+    vi.setSystemTime('2026-12-24T04:30:00Z');
+    const earlyRain = await read({ date: 'today', element: 'precipitation' });
+    expect(earlyRain).not.toHaveProperty('provisional');
+    expect(earlyRain).toMatchObject({ ranking: [], stations_reporting: 0 });
+    expect(earlyRain.notice).toContain('06:00 to 06:00 UTC, so 2026-12-24 has not begun yet.');
+    expect(await measurementQueries(dwd.sent)).toEqual([]);
+  });
+
+  it('omits provisional without wasting WFS calls at summer midnight CEST before 00:00 UTC', async () => {
+    vi.setSystemTime('2026-07-01T22:30:00Z');
+    const summerLists: ClimateLists = {
+      series: [['1443', 'P1D_T2M_X', '1874-01-01T00:00:00', '2026-06-30T00:00:00']],
+      sites: PROVISIONAL_SITES,
+    };
+    serve({ P1D_T2M_X: [], PT10M_T2M_X: [] }, summerLists);
+    const earlySummer = await read({ date: 'today', element: 'temperature_max' });
+    expect(earlySummer).not.toHaveProperty('provisional');
+    expect(earlySummer.period).toEqual({ end: '2026-07-02', interval: 'day', start: '2026-07-02' });
+    expect(earlySummer.notice).toContain('2026-07-02 has not begun in UTC yet.');
+    expect(await measurementQueries(dwd.sent)).toEqual([]);
+  });
+
+  it('degrades when sites/outlines fail without state, fails with state, and surfaces PT10M upstream errors', async () => {
+    serve(
+      { PT10M_T2M_X: [row(1443, 9.1, '2026-12-24T08:00:00', { flag: 1, level: 1 })] },
+      { ...PROVISIONAL_LISTS, down: ['sites'] },
+    );
+    const noState = await read({ date: 'today', element: 'temperature_max' });
+    expect(noState.provisional).toEqual({ as_of: '2026-12-24T08:00:00Z', is_day_over: false });
+    expect(noState.ranking[0]?.station).toEqual({ id: 'cdc:1443', name: 'Freiburg' });
+    expect(noState.notice).toContain('state and elevation_m are missing');
+    const withStateError = await errorOf({
+      date: 'today',
+      element: 'temperature_max',
+      state: 'BW',
+    });
+    expect(withStateError.data.reason).toBe('upstream_unavailable');
+  });
+
+  it('surfaces upstream_unavailable and upstream_changed when the 10-minute layer fails or changes layout', async () => {
+    const listsOnly = measurementAnswer({}, { ...LISTS, ...PROVISIONAL_LISTS });
+    dwd.answer(
+      CLIMATE,
+      ...times(10, (request) => {
+        const url = new URL(request.url);
+        if (listAsked(url)) return listsOnly(request);
+        return url.searchParams.get('typeNames') === 'CDC:OBS_DEU_PT10M_T2M_X'
+          ? htmlPage(504)
+          : valuesAnswer('PT10M_T2M_N', [row(1443, 270, '2026-12-24T08:00:00')], 'K');
+      }),
+    );
+    expect((await errorOf({ date: 'today', element: 'temperature_max' })).data.reason).toBe(
+      'upstream_unavailable',
+    );
+    expect((await errorOf({ date: 'today', element: 'temperature_min' })).data.reason).toBe(
+      'upstream_changed',
+    );
+  });
+
+  it('serves stale provisional data with a refresh notice when a 10-minute refresh fails', async () => {
+    let pt10mCalls = 0;
+    const base = measurementAnswer(
+      { PT10M_T2M_X: [row(1443, 9.2, '2026-12-24T08:00:00', { flag: 1, level: 1 })] },
+      { ...LISTS, ...PROVISIONAL_LISTS },
+    );
+    dwd.answer(
+      CLIMATE,
+      ...times(20, (request) => {
+        const typeNames = new URL(request.url).searchParams.get('typeNames');
+        if (typeNames === 'CDC:OBS_DEU_PT10M_T2M_X' && pt10mCalls++ > 0) return htmlPage(504);
+        return base(request);
+      }),
+    );
+    const fresh = await read({ date: 'today', element: 'temperature_max' });
+    expect(fresh.ranking[0]?.value).toBe(9.2);
+    expect(fresh.notice).not.toContain('refresh failed');
+
+    vi.advanceTimersByTime(11 * 60_000);
+    const stale = await read({ date: 'today', element: 'temperature_max' });
+    expect(stale.ranking[0]?.value).toBe(9.2);
+    expect(stale.notice).toContain('refresh failed');
+    expect(stale.notice).toContain('09:00:00Z');
+  });
+
+  it('starts the required PT10M fetch ahead of optional metadata on a cold provisional call', async () => {
+    const sentTypes: string[] = [];
+    const base = measurementAnswer(
+      { PT10M_T2M_X: [row(1443, 9.2, '2026-12-24T08:00:00', { flag: 1, level: 1 })] },
+      { ...LISTS, ...PROVISIONAL_LISTS },
+    );
+    dwd.answer(
+      CLIMATE,
+      ...times(10, (request) => {
+        sentTypes.push(new URL(request.url).searchParams.get('typeNames') ?? '');
+        return base(request);
+      }),
+    );
+    const result = await read({ date: 'today', element: 'temperature_max' });
+    expect(result.ranking).toHaveLength(1);
+    // Daily inventory runs first; then PT10M_T2M_X enters the host queue ahead of sites & outlines.
+    expect(sentTypes.slice(0, 2)).toEqual([
+      'CDC:WMDR_REPORT_RESULTSETS_I18N',
+      'CDC:OBS_DEU_PT10M_T2M_X',
+    ]);
+  });
+
+  it('falls back to published rankDate without reading PT10M when daily inventory is unreadable on a recent date', async () => {
+    serve(
+      {
+        P1D_T2M_X: [row(1443, 8.2, '2026-12-23')],
+        PT10M_T2M_X: [row(7325, 20, '2026-12-23T12:00:00', { flag: 1, level: 1 })],
+      },
+      { down: ['series'], sites: PROVISIONAL_SITES },
+    );
+    const yesterday = await read({ date: 'yesterday', element: 'temperature_max' });
+    expect(yesterday).not.toHaveProperty('provisional');
+    expect(yesterday.ranking).toMatchObject([{ rank: 1, station: { id: 'cdc:1443' }, value: 8.2 }]);
+    expect((await measurementQueries(dwd.sent)).map(({ layer }) => layer)).toEqual(['P1D_T2M_X']);
+    // Daily inventory was only tried once (never retried after 504).
+    const inventoryCalls = dwd.sent.filter(
+      ({ request }) => listAsked(new URL(request.url)) === 'series',
+    );
+    expect(inventoryCalls).toHaveLength(1);
+  });
+
+  it('handles state filter with empty matches, offset past end, limit clamping, and zero extra requests across queries', async () => {
+    serve(
+      {
+        PT10M_T2M_X: [
+          row(1443, 10.2, '2026-12-24T08:00:00', { flag: 1, level: 1 }),
+          row(1346, 6.4, '2026-12-24T08:00:00', { flag: 1, level: 1 }),
+          row(5792, 1.1, '2026-12-24T08:00:00', { flag: 1, level: 1 }),
+        ],
+      },
+      PROVISIONAL_LISTS,
+    );
+
+    const first = await read({ date: 'today', element: 'temperature_max', limit: 500 });
+    expect(first.ranking).toHaveLength(3);
+    expect(first.notice).toContain("limit 500 is above this tool's maximum of 100");
+
+    // Different state with 0 matching stations still reports nationwide provisional metadata + empty notice.
+    const emptyState = await read({ date: 'today', element: 'temperature_max', state: 'SN' });
+    expect(emptyState.provisional).toEqual({ as_of: '2026-12-24T08:00:00Z', is_day_over: false });
+    expect(emptyState).toMatchObject({ ranking: [], stations_reporting: 0 });
+    expect(emptyState.notice).toContain(NOTHING);
+
+    // Offset past end + reversed order + repeat_stations: all served from cache (1 PT10M request total).
+    const pastEnd = await read({
+      date: 'today',
+      element: 'temperature_max',
+      offset: 5,
+      order: 'lowest',
+      repeat_stations: true,
+    });
+    expect(pastEnd.ranking).toEqual([]);
+    expect(pastEnd.notice).toContain('offset 5 is past the end: the list has 3 rows.');
+    expect(await measurementQueries(dwd.sent)).toHaveLength(1);
+  });
+
+  it('keeps format() round-trip parity for provisional rankings with and without missing counts', async () => {
+    const stamps = ['2026-12-24T00:00:00', '2026-12-24T00:10:00', '2026-12-24T00:20:00'];
+    const all144 = Array.from({ length: 144 }, (_, slot) =>
+      new Date(Date.parse('2026-12-23T00:00:00Z') + slot * 600_000).toISOString().slice(0, 19),
+    );
+    const laggedSeries: readonly SeriesRow[] = [
+      ...PROVISIONAL_SERIES.filter(([, prop]) => prop !== 'P1D_F_X'),
+      ['5792', 'P1D_F_X', '1937-01-01T00:00:00', '2026-12-22T00:00:00'],
+    ];
+    serve(
+      {
+        PT10M_T2M_X: [
+          ...stamps.map((stamp) => row(1443, 10.5, stamp, { flag: 1, level: 1 })),
+          row(1346, 7.2, stamps[0]!, { flag: 1, level: 1 }),
+        ],
+        PT10M_F_X: all144.map((stamp) => row(5792, 20.0, stamp, { flag: 1, level: 1 })),
+        PT10M_RR: [],
+      },
+      { series: laggedSeries, sites: PROVISIONAL_SITES },
+    );
+
+    // 1. Provisional with mixed missing (0 omitted, 2 shown)
+    for (const input of [
+      { date: 'today', element: 'temperature_max' },
+      { date: 'yesterday', element: 'wind_gust_max' },
+      { date: 'today', element: 'precipitation' },
+      { date: 'today', element: 'temperature_max', state: 'SN' },
+    ] satisfies Input[]) {
+      const { blocks, counts, notice, structured } = await readBack(input);
+      const { cap, notice: told, shown, totalCount, truncated, ...rest } = structured;
+      expect(toStructured(blocks, String(rest.unit))).toEqual(rest);
+      expect(notice).toBe(told);
+      expect(counts).toEqual([
+        `**${totalCount} total**`,
+        ...(truncated
+          ? [`**truncated:** ${truncated}`, `**shown:** ${shown}`, `**cap:** ${cap}`]
+          : []),
+      ]);
+    }
   });
 });

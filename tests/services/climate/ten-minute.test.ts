@@ -63,6 +63,7 @@ describe('the values of the last hours', () => {
     ['wind_gust_max', 'extrema_wind', [11.2, 2.9, 6.6, 200], 40.3],
     ['precipitation', 'nieder', [10, 0.05, 1], 0.05],
     ['sunshine', 'SOLAR', [0, 0, 0.167, -999], 0.167],
+    ['global_radiation', 'SOLAR', [0, 18.7, 0.167, -999], 51.9],
   ] as const;
 
   it.each(COLUMNS)('of %s come from the file %s', async (element, group, fields, value) => {

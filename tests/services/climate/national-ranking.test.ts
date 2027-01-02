@@ -873,3 +873,231 @@ describe('the time of a whole record', () => {
     expect(dwd.sent).toHaveLength(3);
   });
 });
+
+describe('provisional rankings', () => {
+  const inventoryOf = (entries: readonly (readonly [string, string])[]) =>
+    new Map(entries.map(([id, last]) => [id, { first: '2000-01-01', last }]));
+
+  it('excludes ended daily stations, keeps gauges lagging up to 10 days, and computes missing against nationwide as_of', async () => {
+    const now = new Date('2026-12-24T09:00:00Z');
+    // Clock is 2026-12-24: last >= 2026-12-14 is active (LATE_DAYS = 10), 2026-12-13 is ended.
+    const inventory = inventoryOf([
+      ['cdc:5792', '2026-12-23'], // Zugspitze (active, full up to as_of)
+      ['cdc:1346', '2026-12-14'], // Feldberg (lagging 10 days -> kept)
+      ['cdc:1443', '2026-12-23'], // Freiburg (active, stopped reporting 2 steps early)
+      ['cdc:7325', '2015-12-29'], // Schneefernerhaus (ended daily -> excluded)
+      ['cdc:14138', '2026-12-13'], // Lagging 11 days -> excluded
+    ]);
+    const stamps = ['2026-12-24T00:00:00', '2026-12-24T00:10:00', '2026-12-24T00:20:00'];
+    const pt10m: MeasuredRow[] = [
+      // Zugspitze: all 3 steps -> missing 0 (omitted)
+      ...stamps.map((stamp, i) => ({ code: '5792', flag: 1, level: 1, stamp, value: -15.6 + i })),
+      // Feldberg: 2 of 3 steps -> missing 1
+      { code: '1346', flag: 1, level: 1, stamp: stamps[0]!, value: -5.2 },
+      { code: '1346', flag: 1, level: 1, stamp: stamps[2]!, value: -4.9 },
+      // Freiburg: only first step (lagging 2 steps behind nationwide as_of) -> missing 2
+      { code: '1443', flag: 1, level: 1, stamp: stamps[0]!, value: -1.1 },
+      // Schneefernerhaus (ended daily) & 14138 (11d stale) & 99999 (absent from daily inventory)
+      ...stamps.map((stamp) => ({ code: '7325', flag: 1, level: 1, stamp, value: -12.4 })),
+      ...stamps.map((stamp) => ({ code: '14138', flag: 1, level: 1, stamp, value: -10.0 })),
+      // Even if an excluded station has a later stamp, it must not shift nationwide as_of.
+      { code: '99999', flag: 1, level: 1, stamp: '2026-12-24T08:00:00', value: -20.0 },
+    ];
+    serve({ PT10M_T2M_N: pt10m });
+
+    const result = await national.rankProvisional(
+      {
+        date: '2026-12-24',
+        element: 'temperature_min',
+        inventory,
+        limit: 10,
+        now,
+        offset: 0,
+        order: 'lowest',
+        repeatStations: false,
+      },
+      startCall(LIMITS).deadline,
+    );
+    expect(result.provisional).toEqual({ asOf: '2026-12-24T00:20:00Z', isDayOver: false });
+    expect(result.stationsReporting).toBe(3);
+    expect(result.total).toBe(3);
+    expect(result.doubtful).toEqual([]);
+    expect(result.page).toEqual([
+      {
+        date: '2026-12-24',
+        rank: 1,
+        stationId: 'cdc:5792',
+        stationName: 'Station 5792',
+        value: -15.6,
+      },
+      {
+        date: '2026-12-24',
+        missing: 1,
+        rank: 2,
+        stationId: 'cdc:1346',
+        stationName: 'Station 1346',
+        value: -5.2,
+      },
+      {
+        date: '2026-12-24',
+        missing: 2,
+        rank: 3,
+        stationId: 'cdc:1443',
+        stationName: 'Station 1443',
+        value: -1.1,
+      },
+    ]);
+
+    // Subsequent queries (different order, state, pagination) reuse the cached aggregate with 0 extra PT10M requests.
+    const bw = await national.rankProvisional(
+      {
+        date: '2026-12-24',
+        element: 'temperature_min',
+        inventory,
+        limit: 1,
+        now,
+        offset: 0,
+        order: 'highest',
+        repeatStations: false,
+        state: regions.findState('BW'),
+      },
+      startCall(LIMITS).deadline,
+    );
+    expect(bw.provisional).toEqual({ asOf: '2026-12-24T00:20:00Z', isDayOver: false });
+    expect(bw.stationsReporting).toBe(2);
+    expect(bw.hasMore).toBe(true);
+    expect(bw.page).toMatchObject([{ missing: 2, rank: 1, stationId: 'cdc:1443', value: -1.1 }]);
+    expect(await measurementQueries(dwd.sent)).toHaveLength(1);
+  });
+
+  it('recomputes is_day_over and missing from request-time now without refetching cache', async () => {
+    vi.setSystemTime('2026-12-24T23:45:00Z');
+    const inventory = inventoryOf([['cdc:1443', '2026-12-23']]);
+    // 143 steps from 00:00 to 23:40 (missing 23:50).
+    const rows: MeasuredRow[] = Array.from({ length: 143 }, (_, slot) => {
+      const stamp = new Date(Date.parse('2026-12-24T00:00:00Z') + slot * 600_000)
+        .toISOString()
+        .slice(0, 19);
+      return { code: '1443', flag: 1, level: 1, stamp, value: 5 + slot / 100 };
+    });
+    serve({ PT10M_T2M_X: rows });
+
+    const beforeEnd = await national.rankProvisional(
+      {
+        date: '2026-12-24',
+        element: 'temperature_max',
+        inventory,
+        limit: 10,
+        now: new Date('2026-12-24T23:45:00Z'),
+        offset: 0,
+        order: 'highest',
+        repeatStations: false,
+      },
+      startCall(LIMITS).deadline,
+    );
+    expect(beforeEnd.provisional).toEqual({ asOf: '2026-12-24T23:40:00Z', isDayOver: false });
+    expect(beforeEnd.page[0]).not.toHaveProperty('missing');
+
+    // Six minutes later (still within 10-min TTL): day is now over, expected becomes 144, missing becomes 1.
+    vi.setSystemTime('2026-12-24T23:51:00Z');
+    const afterEnd = await national.rankProvisional(
+      {
+        date: '2026-12-24',
+        element: 'temperature_max',
+        inventory,
+        limit: 10,
+        now: new Date('2026-12-24T23:51:00Z'),
+        offset: 0,
+        order: 'highest',
+        repeatStations: false,
+      },
+      startCall(LIMITS).deadline,
+    );
+    expect(afterEnd.provisional).toEqual({ asOf: '2026-12-24T23:40:00Z', isDayOver: true });
+    expect(afterEnd.page[0]?.missing).toBe(1);
+    expect(await measurementQueries(dwd.sent)).toHaveLength(1);
+  });
+
+  it('omits provisional when WFS is empty or only ended stations reported', async () => {
+    const now = new Date('2026-12-24T09:00:00Z');
+    const inventory = inventoryOf([
+      ['cdc:1443', '2026-12-23'],
+      ['cdc:7325', '2015-12-29'],
+    ]);
+    serve({
+      PT10M_T2M_X: [],
+      PT10M_T2M_N: [{ code: '7325', flag: 1, level: 1, stamp: '2026-12-24T08:00:00', value: -12 }],
+    });
+
+    const empty = await national.rankProvisional(
+      {
+        date: '2026-12-24',
+        element: 'temperature_max',
+        inventory,
+        limit: 10,
+        now,
+        offset: 0,
+        order: 'highest',
+        repeatStations: false,
+      },
+      startCall(LIMITS).deadline,
+    );
+    expect(empty).toEqual({
+      computedAt: now,
+      doubtful: [],
+      hasMore: false,
+      page: [],
+      stationsReporting: 0,
+      total: 0,
+    });
+
+    const endedOnly = await national.rankProvisional(
+      {
+        date: '2026-12-24',
+        element: 'temperature_min',
+        inventory,
+        limit: 10,
+        now,
+        offset: 0,
+        order: 'lowest',
+        repeatStations: false,
+      },
+      startCall(LIMITS).deadline,
+    );
+    expect(endedOnly.provisional).toBeUndefined();
+    expect(endedOnly.page).toEqual([]);
+    expect(endedOnly.stationsReporting).toBe(0);
+  });
+
+  it('starts the required PT10M fetch before station and state metadata in host queue', async () => {
+    const orderSent: string[] = [];
+    const base = measurementAnswer({
+      PT10M_T2M_X: [{ code: '1443', flag: 1, level: 1, stamp: '2026-12-24T08:00:00', value: 8.5 }],
+    });
+    dwd.answer(
+      CLIMATE,
+      ...times(10, (request) => {
+        const typeNames = new URL(request.url).searchParams.get('typeNames') ?? '';
+        orderSent.push(typeNames);
+        return base(request);
+      }),
+    );
+
+    const result = await national.rankProvisional(
+      {
+        date: '2026-12-24',
+        element: 'temperature_max',
+        inventory: inventoryOf([['cdc:1443', '2026-12-23']]),
+        limit: 10,
+        now: new Date('2026-12-24T09:00:00Z'),
+        offset: 0,
+        order: 'highest',
+        repeatStations: false,
+        state: regions.findState('BW'),
+      },
+      startCall(LIMITS).deadline,
+    );
+    expect(result.page).toHaveLength(1);
+    expect(orderSent[0]).toBe('CDC:OBS_DEU_PT10M_T2M_X');
+  });
+});

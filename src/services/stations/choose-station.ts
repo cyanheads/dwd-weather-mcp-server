@@ -127,6 +127,8 @@ const VALUE_DAYS: Record<ClimateInterval, number> = {
 };
 
 export interface ClimateNeed {
+  /** Active station sets for dateless elements (modelled daily soil), by element. */
+  readonly activeStations?: ReadonlyMap<ElementName, ReadonlySet<string>> | undefined;
   /** When a station, by its id, was closed around a date. */
   readonly closureOf: (id: string, date: string) => Closure | undefined;
   /** Several are looked for at one station. When none has them all, the first one decides. */
@@ -144,10 +146,13 @@ export interface ClimateNeed {
 
 /** For climate stations, by what the inventory says about their series. */
 export function climateStationRules(need: ClimateNeed, now: Date = new Date()): ChoiceRules {
-  const { closureOf, elements, interval, inventories, period, target } = need;
+  const { activeStations, closureOf, elements, interval, inventories, period, target } = need;
   const [first, ...others] = elements;
 
-  /** A rule that every one of the elements has to meet. */
+  const isDateless = (element: ElementName) =>
+    !inventories.has(element) && activeStations?.has(element) === true;
+
+  /** A rule that every one of the elements has to meet (dated span via `test`, dateless via active set). */
   const rule = (
     wanted: readonly ElementName[],
     test: (span: RecordSpan, element: ElementName, id: string) => boolean,
@@ -157,7 +162,8 @@ export function climateStationRules(need: ClimateNeed, now: Date = new Date()): 
     fits: (id) =>
       wanted.every((element) => {
         const span = inventories.get(element)?.get(id);
-        return span !== undefined && test(span, element, id);
+        if (span !== undefined) return test(span, element, id);
+        return activeStations?.get(element)?.has(id) ?? false;
       }),
   });
   const series = (wanted: readonly ElementName[]) => `${INTERVAL_WORDS[interval]} ${list(wanted)}`;
@@ -170,6 +176,11 @@ export function climateStationRules(need: ClimateNeed, now: Date = new Date()): 
   );
   const covering = (wanted: readonly ElementName[]): ChoiceRule[] => {
     if (!period) return [];
+    const dated = wanted.filter((element) => !isDateless(element));
+    const dateless = wanted.filter(isDateless);
+    // Without dated elements we cannot verify period span; fall through to active reporting rules.
+    const [leadDated] = dated;
+    if (!leadDated) return [];
     const { from, to } = period;
     const today = now.toISOString().slice(0, 10);
     const daysLate = (element: ElementName, id: string) => {
@@ -197,53 +208,69 @@ export function climateStationRules(need: ClimateNeed, now: Date = new Date()): 
         !closureOf(id, to ?? today)
       );
     };
-    const most = to === undefined ? mostDaysLate(first) : 0;
+    const most = to === undefined ? mostDaysLate(leadDated) : 0;
     const lateDays = most < VALUE_DAYS[interval] ? 0 : Math.min(LATE_DAYS, most);
     const late =
       lateDays > 0 ? `, delays of up to ${lateDays} day${lateDays === 1 ? '' : 's'} aside` : '';
     const end =
-      to !== undefined && to <= (newest.get(first) ?? to) ? to : `the newest date published${late}`;
+      to !== undefined && to <= (newest.get(leadDated) ?? to)
+        ? to
+        : `the newest date published${late}`;
+    const datelessClause = dateless.length > 0 ? ` and still reports ${series(dateless)}` : '';
     return [
       rule(wanted, covers, {
         maxKm: NEAR_KM,
         // Only the ends are checked. A gap in between is shown with the values.
-        that: `has a ${series(wanted)} record spanning ${from} to ${end}`,
+        that: `has a ${series(dated)} record spanning ${from} to ${end}${datelessClause}`,
         ...(to === undefined && {
-          daysLate: (id) => Math.max(...wanted.map((element) => daysLate(element, id))),
+          daysLate: (id) => Math.max(...dated.map((element) => daysLate(element, id))),
         }),
       }),
     ];
   };
-  const longRecord = (wanted: readonly ElementName[], date?: string): ChoiceRule =>
-    rule(
-      wanted,
-      (span, _element, id) =>
-        isReporting(span, interval, now) &&
-        hasYears(span, LONG_RECORD_YEARS) &&
-        (date === undefined || (firstDay(span) <= date && !closureOf(id, date))),
-      {
-        maxKm: NEAR_KM,
-        that: `still reports ${series(wanted)} and has at least ${LONG_RECORD_YEARS} years of ${wanted.length > 1 ? 'each' : 'it'}${date === undefined ? '' : `, back to ${date} or earlier`}`,
-      },
-    );
-  const reporting = (rest: Pick<ChoiceRule, 'anyHeight' | 'maxKm'>): ChoiceRule =>
-    rule([first], (span) => isReporting(span, interval, now), {
+  const longRecord = (wanted: readonly ElementName[], date?: string): ChoiceRule[] => {
+    const dated = wanted.filter((element) => !isDateless(element));
+    const dateless = wanted.filter(isDateless);
+    if (dated.length === 0) return [];
+    const datelessClause = dateless.length > 0 ? ` and still reports ${series(dateless)}` : '';
+    return [
+      rule(
+        wanted,
+        (span, _element, id) =>
+          isReporting(span, interval, now) &&
+          hasYears(span, LONG_RECORD_YEARS) &&
+          (date === undefined || (firstDay(span) <= date && !closureOf(id, date))),
+        {
+          maxKm: NEAR_KM,
+          that: `still reports ${series(dated)} and has at least ${LONG_RECORD_YEARS} years of ${dated.length > 1 ? 'each' : 'it'}${date === undefined ? '' : `, back to ${date} or earlier`}${datelessClause}`,
+        },
+      ),
+    ];
+  };
+  const reporting = (
+    wanted: readonly ElementName[],
+    rest: Pick<ChoiceRule, 'anyHeight' | 'maxKm'>,
+  ): ChoiceRule =>
+    rule(wanted, (span) => isReporting(span, interval, now), {
       ...rest,
-      that: `still reports ${series([first])}`,
+      that: `still reports ${series(wanted)}`,
     });
 
   const wantedInTurn = others.length > 0 ? [elements, [first]] : [elements];
+  const hasDateless = elements.some(isDateless);
   return {
     mostMetresAbove: MOST_METRES_ABOVE,
     noun: 'station',
     rules: [
       ...wantedInTurn.flatMap(covering),
-      ...(target === undefined ? [] : wantedInTurn.map((wanted) => longRecord(wanted, target))),
+      ...(target === undefined ? [] : wantedInTurn.flatMap((wanted) => longRecord(wanted, target))),
       // No 10-minute record is that long: the first ones began in November 2001.
-      ...(interval === '10min' ? [] : wantedInTurn.map((wanted) => longRecord(wanted))),
+      ...(interval === '10min' ? [] : wantedInTurn.flatMap((wanted) => longRecord(wanted))),
+      // For mixed or dateless multi-element requests, prefer a shared active station within 30 km before falling back to `first`.
+      ...(hasDateless && others.length > 0 ? [reporting(elements, { maxKm: NEAR_KM })] : []),
       // A short record in the valley comes before a long one on the summit.
-      reporting({ maxKm: NEAR_KM }),
-      reporting({ anyHeight: true, maxKm: FAR_KM }),
+      reporting([first], { maxKm: NEAR_KM }),
+      reporting([first], { anyHeight: true, maxKm: FAR_KM }),
     ],
   };
 }

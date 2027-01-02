@@ -25,6 +25,7 @@ export const ELEMENT_NAMES = [
   'fresh_snow',
   'snow_water_equivalent',
   'sunshine',
+  'global_radiation',
   'wind_speed',
   'wind_gust_max',
   'wind_force',
@@ -40,6 +41,10 @@ export const ELEMENT_NAMES = [
   'soil_temperature_20cm',
   'soil_temperature_50cm',
   'soil_temperature_100cm',
+  'soil_moisture',
+  'soil_moisture_sand',
+  'potential_evapotranspiration',
+  'frost_depth',
 ] as const;
 export type ElementName = (typeof ELEMENT_NAMES)[number];
 
@@ -53,7 +58,7 @@ export interface ClimateLayer {
   meaning: string;
   /**
    * DWD's name of the series, as in the WFS inventory. The WFS layer is `CDC:` followed by it.
-   * Absent when the series exists only in DWD's hourly archive files.
+   * Absent when the series exists only in files on DWD's open data server.
    */
   property?: `OBS_DEU_${string}`;
   /** The label expected in the column `EINHEIT`. Another one means that the layer has changed. */
@@ -72,6 +77,10 @@ export interface ClimateElement {
   /** The intervals the element exists in. */
   layers: Partial<Record<ClimateInterval, ClimateLayer>>;
   name: ElementName;
+  /** True when the element is served only in `dwd_get_observations` (excluded from `dwd_find_stations` as well). */
+  observationsOnly?: true;
+  /** True when the element is served only per station (`dwd_get_observations`), never in multi-station comparisons or rankings. */
+  perStationOnly?: true;
   /** Accepted names beside `name` and the two labels, compared through {@link spellingKey}. */
   spellings: readonly string[];
   /** Unit of the served values. */
@@ -93,10 +102,12 @@ const UNITS = {
   mm: { factor: 1, sourceUnit: 'mm' },
   cm: { factor: 1, sourceUnit: 'cm' },
   h: { factor: 1, sourceUnit: 'h' },
+  'Wh/m²': { decimals: 1, factor: 10_000 / 3_600, sourceUnit: 'J/cm²' },
   'km/h': { decimals: 1, factor: 3.6, sourceUnit: 'm/s' },
   Bft: { factor: 1, sourceUnit: 'Bft' },
   '°': { factor: 1, sourceUnit: 'Grad' },
   '%': { factor: 1, sourceUnit: '%' },
+  '% of usable field capacity': { factor: 1, sourceUnit: '% nFK' },
   hPa: { factor: 1, sourceUnit: 'hPa' },
   eighths: { factor: 1, sourceUnit: '1/8' },
 } as const satisfies Record<string, Omit<ClimateLayer, 'meaning' | 'property'>>;
@@ -463,6 +474,38 @@ const ROWS: Record<ElementName, ElementRow> = {
       'JA_SD_S',
     ],
   },
+  global_radiation: {
+    label: 'Global radiation',
+    labelDe: 'Globalstrahlung',
+    description: 'Solar radiation reaching a horizontal surface, direct and diffuse together.',
+    unit: 'Wh/m²',
+    perStationOnly: true,
+    layers: {
+      '10min': {
+        code: 'RAD-G',
+        meaning: 'global radiation in the 10 minutes before the time given',
+      },
+      day: {
+        meaning: 'global radiation of the UTC day',
+      },
+    },
+    spellings: [
+      'solar radiation',
+      'global solar radiation',
+      'solar irradiance',
+      'irradiance',
+      'shortwave radiation',
+      'insolation',
+      'solar energy',
+      'Sonnenstrahlung',
+      'Sonneneinstrahlung',
+      'Einstrahlung',
+      'kurzwellige Strahlung',
+      'RAD-G',
+      'GS_10',
+      'FG_STRAHL',
+    ],
+  },
   wind_speed: {
     label: 'Mean wind speed',
     labelDe: 'Mittlere Windgeschwindigkeit',
@@ -746,6 +789,111 @@ const ROWS: Record<ElementName, ElementRow> = {
     'Erdbodentemperatur in 1 m Tiefe',
     'Bodentemperatur 1 m',
   ]),
+  soil_moisture: {
+    label: 'Soil moisture',
+    labelDe: 'Bodenfeuchte',
+    description:
+      'Modelled soil moisture under grass (0–60 cm) in standard loamy silt, not measured. Computed daily by DWD (AMBETI); values above 100 % are possible.',
+    unit: '% of usable field capacity',
+    observationsOnly: true,
+    perStationOnly: true,
+    layers: {
+      day: {
+        meaning:
+          'modelled soil moisture in standard loamy silt under grass (0–60 cm), computed by DWD (AMBETI) rather than measured; values above 100 % are possible',
+      },
+    },
+    spellings: [
+      'loamy soil moisture',
+      'soil moisture loam',
+      'soil moisture loamy silt',
+      'soil water',
+      'usable field capacity',
+      'nFK',
+      'Bodenfeuchte Lehm',
+      'Bodenfeuchte schluffiger Lehm',
+      'Bodenfeuchtigkeit',
+      'nutzbare Feldkapazität',
+      'BFGL_AG',
+      'BFGL',
+    ],
+  },
+  soil_moisture_sand: {
+    label: 'Soil moisture, sandy soil',
+    labelDe: 'Bodenfeuchte, Sandboden',
+    description:
+      'Modelled soil moisture under grass (0–60 cm) in standard sandy soil, not measured. Computed daily by DWD (AMBETI); values above 100 % are possible.',
+    unit: '% of usable field capacity',
+    observationsOnly: true,
+    perStationOnly: true,
+    layers: {
+      day: {
+        meaning:
+          'modelled soil moisture in standard sandy soil under grass (0–60 cm), computed by DWD (AMBETI) rather than measured; values above 100 % are possible',
+      },
+    },
+    spellings: [
+      'sandy soil moisture',
+      'soil moisture sandy',
+      'soil moisture in sand',
+      'Bodenfeuchte Sand',
+      'Bodenfeuchtigkeit Sand',
+      'BFGS_AG',
+      'BFGS',
+    ],
+  },
+  potential_evapotranspiration: {
+    label: 'Potential evapotranspiration',
+    labelDe: 'Potenzielle Evapotranspiration',
+    description:
+      'Modelled daily potential evapotranspiration over FAO reference grass (AMBETI), not measured.',
+    unit: 'mm',
+    observationsOnly: true,
+    perStationOnly: true,
+    layers: {
+      day: {
+        meaning:
+          'modelled daily potential evapotranspiration over FAO reference grass, computed by DWD (AMBETI) rather than measured',
+      },
+    },
+    spellings: [
+      'evapotranspiration',
+      'pet',
+      'et0',
+      'etp',
+      'fao evapotranspiration',
+      'reference evapotranspiration',
+      'grass reference evapotranspiration',
+      'Verdunstung',
+      'potenzielle Verdunstung',
+      'potentielle Verdunstung',
+      'potentielle Evapotranspiration',
+      'Grasreferenzverdunstung',
+      'VPGFAO',
+    ],
+  },
+  frost_depth: {
+    label: 'Frost depth',
+    labelDe: 'Frosttiefe',
+    description: 'Modelled frost depth in bare soil at noon (AMBETI), not measured.',
+    unit: 'cm',
+    observationsOnly: true,
+    perStationOnly: true,
+    layers: {
+      day: {
+        meaning:
+          'modelled frost depth in bare soil at noon, computed by DWD (AMBETI) rather than measured',
+      },
+    },
+    spellings: [
+      'soil frost depth',
+      'ground frost depth',
+      'soil frost',
+      'Bodenfrosttiefe',
+      'Eindringtiefe Frost',
+      'ZFUMI',
+    ],
+  },
 };
 
 /** An element with its series. */
@@ -796,6 +944,25 @@ export const SERIES_BY_PROPERTY: ReadonlyMap<string, ClimateSeries> = new Map(
 );
 
 /**
+ * The series of an element in an interval for station-search tools (`dwd_find_stations` and dated
+ * inventory lookups). Refuses `observationsOnly` elements whose station lists carry no dates.
+ * @throws ValidationError `element_not_in_interval`
+ */
+export function getFindableClimateLayer(
+  name: ElementName,
+  interval: ClimateInterval,
+): ClimateLayer {
+  if (getClimateElement(name).observationsOnly) {
+    throw elementNotInInterval(
+      `This tool has no values of ${name}.`,
+      { available: [], element: name, interval },
+      'Use dwd_get_observations for one station.',
+    );
+  }
+  return getClimateLayer(name, interval);
+}
+
+/**
  * The series of an element in an interval.
  * @throws ValidationError `element_not_in_interval` when this server has none.
  */
@@ -815,7 +982,13 @@ type WfsInput =
   | { intervals: readonly ('day' | 'month' | 'year')[]; field: 'period' | 'date' };
 
 /** Choices that work for the element on the calling tool, including alternatives to a daily ranking. */
-export function wfsChoices({ layers }: ClimateElement, input?: WfsInput) {
+export function wfsChoices({ layers, perStationOnly }: ClimateElement, input?: WfsInput) {
+  if (perStationOnly) {
+    return {
+      available: [] as ClimateInterval[],
+      hint: 'Use dwd_get_observations for one station.',
+    };
+  }
   const intervals: readonly ClimateInterval[] = input?.intervals ?? CLIMATE_INTERVALS;
   const available = CLIMATE_INTERVALS.filter(
     (other) => layers[other]?.property !== undefined && intervals.includes(other),
@@ -842,7 +1015,7 @@ export function wfsChoices({ layers }: ClimateElement, input?: WfsInput) {
 /**
  * The WFS series of an element in an interval.
  * @throws ValidationError `element_not_in_interval` when this server has no WFS series for the pair
- * (including archive-only hourly series, which are served only per station).
+ * (including archive-only or per-station-only series, which are served only per station).
  */
 export function getWfsClimateLayer(
   name: ElementName,
@@ -851,7 +1024,9 @@ export function getWfsClimateLayer(
 ): WfsClimateLayer {
   const element = getClimateElement(name);
   const layer = element.layers[interval];
-  if (layer?.property !== undefined) return { ...layer, property: layer.property };
+  if (layer?.property !== undefined && !(input && element.perStationOnly)) {
+    return { ...layer, property: layer.property };
+  }
   const { available, hint } = wfsChoices(element, input);
   const data = { available, element: name, interval };
   if (!available.length) {
@@ -870,7 +1045,13 @@ export function convertValue(value: number, { decimals, factor }: ClimateLayer):
   return decimals === undefined ? value : Number((value * factor).toFixed(decimals));
 }
 
-const SUMMED: ReadonlySet<ElementName> = new Set(['precipitation', 'sunshine', 'fresh_snow']);
+const SUMMED: ReadonlySet<ElementName> = new Set([
+  'precipitation',
+  'sunshine',
+  'fresh_snow',
+  'global_radiation',
+  'potential_evapotranspiration',
+]);
 
 /** Whether the values of an element add up over time. */
 export const isSummed = (name: ElementName): boolean => SUMMED.has(name);

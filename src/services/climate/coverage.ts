@@ -93,7 +93,11 @@ export function describeCoverage(request: CoverageRequest): SeriesCoverage {
   if (period.to < life.from) {
     return { coverage: nothing, notices: [startNotice], status: 'before_record_start' };
   }
-  const stillReports = isReporting({ last }, interval, now);
+  const stillReports = isReporting(
+    span.reportingDays !== undefined ? { last, reportingDays: span.reportingDays } : { last },
+    interval,
+    now,
+  );
   const endNotice = stillReports
     ? newestValueNotice(request, last)
     : `The record ended on ${last}.`;
@@ -127,10 +131,13 @@ export function describeCoverage(request: CoverageRequest): SeriesCoverage {
 }
 
 function newestValueNotice(
-  { element, interval, now, period }: CoverageRequest,
+  { element, interval, now, period, span }: CoverageRequest,
   last: string,
 ): string {
   const newest = `The newest value is ${last}`;
+  if (element === 'global_radiation' && span?.reportingDays !== undefined) {
+    return `${newest}; DWD updates daily global radiation files once a month.`;
+  }
   switch (interval) {
     case 'day':
     case 'hour': {

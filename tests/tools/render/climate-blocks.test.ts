@@ -126,6 +126,21 @@ describe('renderStation', () => {
     });
   });
 
+  it('omits First and Last columns when alternatives come from a dateless station list', () => {
+    const dateless = {
+      ...STATION,
+      alternatives: STATION.alternatives.map(({ first: _f, last: _l, ...rest }) => rest),
+    };
+    expect(read(renderStation(dateless)).at(-1)).toEqual({
+      header: ['Id', 'Name', 'Distance (km)', 'Elevation (m)'],
+      kind: 'table',
+      rows: [
+        ['cdc:1444', 'Freiburg|Herdern *alt*', '1.9', '279'],
+        ['cdc:1346', 'Feldberg/Schwarzwald <Gipfel>', '0', '-1.5'],
+      ],
+    });
+  });
+
   // § Output rules: absent values render as `not available`. The lines are left out instead.
   it('says that the state and the distance are not available', () => {
     const { distance_km: _distance, state: _state, ...sparse } = STATION;

@@ -107,6 +107,39 @@ describe('the figures of a period', () => {
     expect(summarize('precipitation', month, ['2026-07', '2026-07'], 'month')).toMatchObject({
       total: 31.5,
     });
+    expect(
+      summarize(
+        'global_radiation',
+        [
+          ['2026-06-20', 4430.6],
+          ['2026-06-21', 4802.8],
+        ],
+        ['2026-06-20', '2026-06-21'],
+      ),
+    ).toMatchObject({ mean: 4616.7, total: 9233.4 });
+    expect(
+      summarize(
+        'potential_evapotranspiration',
+        [
+          ['2026-08-01', 4.1],
+          ['2026-08-02', 3.9],
+        ],
+        ['2026-08-01', '2026-08-02'],
+      ),
+    ).toMatchObject({ mean: 4, total: 8 });
+    for (const element of ['soil_moisture', 'soil_moisture_sand', 'frost_depth'] as const) {
+      const soil = summarize(
+        element,
+        [
+          ['2026-08-01', 59],
+          ['2026-08-02', 61],
+        ],
+        ['2026-08-01', '2026-08-02'],
+      );
+      expect(soil).toMatchObject({ mean: 60 });
+      expect(soil).not.toHaveProperty('total');
+      expect(soil).not.toHaveProperty('day_counts');
+    }
     expect(summarize('humidity', [['2026-07-01', 80]], WEEK)).not.toHaveProperty('day_counts');
   });
 

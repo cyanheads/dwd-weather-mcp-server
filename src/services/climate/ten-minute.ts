@@ -57,7 +57,14 @@ const GROUPS: readonly NowGroup[] = [
     columns: new Map([['wind_gust_max', 'FX_10']]),
   },
   { folder: 'precipitation', code: 'nieder', columns: new Map([['precipitation', 'RWS_10']]) },
-  { folder: 'solar', code: 'SOLAR', columns: new Map([['sunshine', 'SD_10']]) },
+  {
+    folder: 'solar',
+    code: 'SOLAR',
+    columns: new Map([
+      ['sunshine', 'SD_10'],
+      ['global_radiation', 'GS_10'],
+    ]),
+  },
 ];
 
 const ROOT = '/climate_environment/CDC/observations_germany/climate/10_minutes';

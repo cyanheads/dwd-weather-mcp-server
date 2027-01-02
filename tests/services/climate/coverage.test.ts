@@ -384,6 +384,32 @@ describe('a series that still reports', () => {
       status: 'complete',
     });
   });
+
+  it.each([
+    ['within 10 days of monthly release', '2026-12-05T09:00:00Z', 'not_published_yet'],
+    ['35 days after monthly release', '2027-01-04T09:00:00Z', 'not_published_yet'],
+    ['past 62-day monthly window', '2027-02-05T09:00:00Z', 'record_ended'],
+  ] as const)(
+    'uses monthly daily-solar notice for reportingDays span (%s)',
+    (_label, nowIso, expectedStatus) => {
+      const result = describeCoverage({
+        element: 'global_radiation',
+        interval: 'day',
+        now: new Date(nowIso),
+        period: rangeOf('2026-12-01', '2026-12-04', 'day'),
+        record: recordOf('day', [['2026-11-01', '2026-11-30']]),
+        span: { first: '2026-11-01', last: '2026-11-30', reportingDays: 62 },
+      });
+      expect(result.status).toBe(expectedStatus);
+      if (expectedStatus === 'not_published_yet') {
+        expect(result.notices).toEqual([
+          'The newest value is 2026-11-30; DWD updates daily global radiation files once a month.',
+        ]);
+      } else {
+        expect(result.notices).toEqual(['The record ended on 2026-11-30.']);
+      }
+    },
+  );
 });
 
 const hourOf = (time: string) => Number(time.slice(11, 13));

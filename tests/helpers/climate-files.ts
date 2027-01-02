@@ -4,11 +4,14 @@
  * @module tests/helpers/climate-files
  */
 
+import { gzipSync } from 'node:zlib';
 import { crlf, directoryListing } from './dwd-answers.js';
 import { zipFile } from './zip-file.js';
 
 const HOST = 'opendata.dwd.de';
+const DAILY_SOLAR = '/climate_environment/CDC/observations_germany/climate/daily/solar';
 const HOURLY = '/climate_environment/CDC/observations_germany/climate/hourly';
+const SOIL_DAILY = '/climate_environment/CDC/derived_germany/soil/daily';
 const TEN_MINUTES = '/climate_environment/CDC/observations_germany/climate/10_minutes';
 
 /** Folder of each hourly group, with the header of its values. */
@@ -233,6 +236,175 @@ export function nowArchive({
 
 export const zipAnswer = (bytes: Uint8Array<ArrayBuffer>): Response =>
   new Response(bytes, { headers: { 'Content-Type': 'application/zip' } });
+
+/** One row of `daily/solar/ST_Tageswerte_Beschreibung_Stationen.txt` (no `Abgabe` column). */
+export type DailySolarStationRow = readonly [
+  station: string,
+  from: string,
+  to: string,
+  name: string,
+  state: string,
+];
+
+const DAILY_SOLAR_LIST_HEADER = [
+  'Stations_id von_datum bis_datum Stationshoehe geoBreite geoLaenge Stationsname Bundesland',
+  '----------- --------- --------- ------------- --------- --------- ----------------------------------------- ----------',
+];
+
+export const dailySolarStationListFile = (): string =>
+  `${HOST}${DAILY_SOLAR}/ST_Tageswerte_Beschreibung_Stationen.txt`;
+
+/** Builds a Latin-1 `ST_Tageswerte_Beschreibung_Stationen.txt` response in DWD's fixed-width layout. */
+export const dailySolarStationListAnswer = (
+  rows: readonly DailySolarStationRow[],
+  header: readonly string[] = DAILY_SOLAR_LIST_HEADER,
+): Response => {
+  const lines = rows.map(([station, from, to, name, state]) =>
+    `${padded(station)} ${from} ${to}             81     52.3812   13.0622 ${name.padEnd(40)} ${state}`.padEnd(
+      900,
+    ),
+  );
+  return new Response(Buffer.from(crlf(...header, ...lines), 'latin1'), {
+    headers: { 'Content-Type': 'text/plain' },
+  });
+};
+
+export const dailySolarFile = (station: string): string =>
+  `${HOST}${DAILY_SOLAR}/tageswerte_ST_${padded(station)}_row.zip`;
+
+/**
+ * Builds a `tageswerte_ST_{00000}_row.zip` archive. Rows are `[MESS_DATUM, QN_592, FG_STRAHL]` (or
+ * full `[MESS_DATUM, QN_592, ATMO, FD, FG, SD]`).
+ */
+export function dailySolarArchive({
+  header = 'STATIONS_ID;MESS_DATUM;QN_592;ATMO_STRAHL;FD_STRAHL;FG_STRAHL;SD_STRAHL;eor',
+  name,
+  rows,
+  station,
+  stationInRows = station,
+}: {
+  readonly header?: string;
+  readonly name?: string;
+  readonly rows: readonly (readonly (number | string)[])[];
+  readonly station: string;
+  readonly stationInRows?: string;
+}): Uint8Array<ArrayBuffer> {
+  const lines = rows.map(([stamp, qn, ...values]) => {
+    const rest = values.length === 1 ? [-999, -999, values[0], -999] : values;
+    return `${stationInRows.padStart(11)};${stamp};${String(qn).padStart(5)};${rest.map((value) => String(value).padStart(9)).join(';')};eor`;
+  });
+  return zipFile([
+    {
+      content: Buffer.from(crlf(header, ...lines), 'latin1'),
+      name: name ?? `produkt_st_tag_19451231_20261130_${padded(station)}.txt`,
+    },
+  ]);
+}
+
+/** One row of `derived_germany_soil_daily_recent_stations_list.txt` (Latin-1, `;`-delimited, no dates). */
+export type SoilStationRow = readonly [
+  station: string,
+  elevation: number | string,
+  latitude: number | string,
+  longitude: number | string,
+  name: string,
+  state: string,
+];
+
+const SOIL_LIST_HEADER =
+  'Stationsindex; Höhe in m;Breite   ;Länge    ;Name                                                                            ;Bundesland                                                                ';
+
+export const soilStationListFile = (): string =>
+  `${HOST}${SOIL_DAILY}/recent/derived_germany_soil_daily_recent_stations_list.txt`;
+
+export const soilStationListAnswer = (
+  rows: readonly SoilStationRow[],
+  header = SOIL_LIST_HEADER,
+): Response => {
+  const lines = rows.map(
+    ([station, elevation, lat, lon, name, state]) =>
+      `${String(station).padStart(13)};${String(elevation).padStart(10)};${String(lat).padStart(9)};${String(lon).padStart(9)};${name.padEnd(80)};${state.padEnd(74)}`,
+  );
+  return new Response(Buffer.from(crlf(header, ...lines), 'latin1'), {
+    headers: { 'Content-Type': 'text/plain' },
+  });
+};
+
+/** Unpadded station id (`1443`, `131`), as DWD names `soil/daily` `.txt.gz` files. */
+export const soilRecentFile = (station: string): string =>
+  `${HOST}${SOIL_DAILY}/recent/derived_germany_soil_daily_recent_v2_${Number(station)}.txt.gz`;
+
+export const soilHistoricalFile = (station: string): string =>
+  `${HOST}${SOIL_DAILY}/historical/derived_germany_soil_daily_historical_v2_${Number(station)}.txt.gz`;
+
+const SOIL_DAILY_HEADER =
+  'Stationsindex;Datum;TS05;TS10;TS20;TS50;TS100;TSLS05;TSSL05;ZFUMI;ZTKMI;ZTUMI;BFGL01_AG;BFGL02_AG;BFGL03_AG;BFGL04_AG;BFGL05_AG;BFGL06_AG;BFGS_AG;BFGL_AG;BFWS_AG;BFWL_AG;BFMS_AG;BFML_AG;VPGFAO;VPGH;VRGS_AG;VRGL_AG;VRWS_AG;VRWL_AG;VRMS_AG;VRML_AG;eor';
+
+/** Row of a daily soil `.txt.gz` file: `[Datum (YYYYMMDD), BFGL_AG, BFGS_AG, VPGFAO, ZFUMI]`. */
+export type SoilDailyRow = readonly [
+  date: string,
+  bfgl: number | string,
+  bfgs: number | string,
+  vpgfao: number | string,
+  zfumi: number | string,
+];
+
+/** Builds raw gzipped bytes (`application/octet-stream`) matching DWD's 33-column AMBETI layout. */
+export function soilDailyGzip({
+  header = SOIL_DAILY_HEADER,
+  rows,
+  station,
+  stationInRows = station,
+}: {
+  readonly header?: string;
+  readonly rows: readonly SoilDailyRow[];
+  readonly station: string;
+  readonly stationInRows?: string;
+}): Uint8Array<ArrayBuffer> {
+  const lines = rows.map(([date, bfgl, bfgs, vpgfao, zfumi]) => {
+    const cells = [
+      String(stationInRows).padStart(13),
+      date,
+      '    5.2',
+      '    5.5',
+      '    6.0',
+      '    6.9',
+      '    8.1',
+      '    5.4',
+      '    5.2',
+      String(zfumi).padStart(5),
+      '    0',
+      '    0',
+      '      100',
+      '      100',
+      '      100',
+      '      100',
+      '      100',
+      '      100',
+      String(bfgs).padStart(7),
+      String(bfgl).padStart(7),
+      '    100',
+      '    100',
+      '    100',
+      '    100',
+      String(vpgfao).padStart(9),
+      '    0.5',
+      '    1.0',
+      '    1.0',
+      '    0.4',
+      '    0.4',
+      '    0.3',
+      '    0.3',
+      'eor                          ',
+    ];
+    return cells.join(';');
+  });
+  const gz = gzipSync(Buffer.from(crlf(header, ...lines), 'utf-8'));
+  return new Uint8Array(gz.buffer.slice(gz.byteOffset, gz.byteOffset + gz.byteLength));
+}
+
+export const soilGzipAnswer = (bytes: Uint8Array<ArrayBuffer>): Response =>
+  new Response(bytes, { headers: { 'Content-Type': 'application/octet-stream' } });
 
 export const notFound = (): Response =>
   new Response('<html>\r\n<head><title>404 Not Found</title></head>\r\n</html>\r\n', {

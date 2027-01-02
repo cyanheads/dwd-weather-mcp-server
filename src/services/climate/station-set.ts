@@ -5,7 +5,7 @@
  */
 
 import type { Deadline } from '@/services/dwd/deadline.js';
-import { nextClimateUpdate, SharedLoad } from '@/services/dwd/shared-load.js';
+import { freshFor, nextClimateUpdate, SharedLoad } from '@/services/dwd/shared-load.js';
 import { allOf, between, fetchRows, oneOf, type WfsFilter } from '@/services/dwd/wfs.js';
 import { distanceKm, type GeoPoint } from '@/services/places/geo-point.js';
 import type { GermanState } from '@/services/places/regions.js';
@@ -23,10 +23,17 @@ import { addDays } from '@/services/time/calendar-date.js';
 import { type ClimateSeries, getWfsClimateLayer, SERIES_BY_PROPERTY } from './elements.js';
 import { emptyRecord, RecordBuilder, type SeriesRecord } from './series-record.js';
 import { toRecordValue, VALUE_COLUMNS } from './station-record.js';
-import { countSteps, datesOfSteps, type StepRange, stepText, toStep } from './time-steps.js';
+import {
+  countSteps,
+  datesOfSteps,
+  type StepRange,
+  stepInstant,
+  stepText,
+  toStep,
+} from './time-steps.js';
 
 /** The intervals in which stations can be compared. */
-export const SET_INTERVALS = ['day', 'hour', 'month', 'year'] as const;
+export const SET_INTERVALS = ['10min', 'hour', 'day', 'month', 'year'] as const;
 export type SetInterval = (typeof SET_INTERVALS)[number];
 
 /** The element and interval that all stations of a set are read for. */
@@ -199,23 +206,32 @@ export function selectStations(
 
 /**
  * Rows whose time lies in a range. Hours are listed one by one: DWD answers that about four times as fast as a range of
- * them. A day may carry any clock time, so the other intervals need a range.
+ * them. 10-minute periods use exact UTC instants so midnight is kept and whole days are not over-fetched. A day may carry
+ * any clock time, so the longer intervals need a whole-day range.
  */
 export function timesIn(steps: StepRange, interval: ClimateSeries['interval']): WfsFilter {
   if (interval === 'hour') {
     return atHours(Array.from({ length: countSteps(steps) }, (_, at) => steps.from + at));
   }
+  if (interval === '10min') {
+    return between('ZEITSTEMPEL', stepInstant(steps.from, '10min'), stepInstant(steps.to, '10min'));
+  }
   const { first, last } = datesOfSteps(steps, interval);
   return between('ZEITSTEMPEL', new Date(`${first}T00:00:00Z`), new Date(`${last}T23:59:59Z`));
 }
 
-/** Rows of single hours. `hours` must not be empty. */
-export function atHours(hours: readonly number[]): WfsFilter {
+/** Rows of single hours or 10-minute steps. `steps` must not be empty. */
+export function atClockSteps(steps: readonly number[], interval: '10min' | 'hour'): WfsFilter {
   // In the form of the column itself, so that every row is checked against the list.
   return oneOf(
     'ZEITSTEMPEL',
-    hours.map((hour) => stepText(hour, 'hour').replace('Z', '')),
+    steps.map((step) => stepText(step, interval).replaceAll('Z', '')),
   );
+}
+
+/** Rows of single hours. `hours` must not be empty. */
+export function atHours(hours: readonly number[]): WfsFilter {
+  return atClockSteps(hours, 'hour');
 }
 
 /** The rows of these stations. */
@@ -257,11 +273,29 @@ export function fetchStationValues(
 const MOST_SETS = 10;
 
 /**
+ * Recent 10-minute windows (ending within 48 hours of load time) stay fresh for 10 minutes so lagged WFS updates are
+ * not frozen until the next daily climate update; older historical windows share the daily update schedule.
+ */
+const RECENT_TEN_MINUTE_WINDOW_MS = 48 * 60 * 60 * 1000;
+const recentTenMinuteFresh = freshFor(10 * 60 * 1000);
+
+function setFreshUntil(loadedAt: Date, key: string): Date {
+  const [property = '', , to = ''] = key.split(' ');
+  if (SERIES_BY_PROPERTY.get(property)?.interval === '10min') {
+    const endMs = Date.parse(to);
+    if (!Number.isNaN(endMs) && loadedAt.getTime() - endMs <= RECENT_TEN_MINUTE_WINDOW_MS) {
+      return recentTenMinuteFresh(loadedAt);
+    }
+  }
+  return nextClimateUpdate(loadedAt);
+}
+
+/**
  * Kept so that the next page, or a call repeated after its time ran out, finds the values. A key is the series name, the
  * two ends of the period and the numbers of the stations, with spaces between them.
  */
 const sets = new SharedLoad<ReadonlyMap<string, SeriesRecord>>({
-  freshUntil: nextClimateUpdate,
+  freshUntil: setFreshUntil,
   keepOldForMs: 0,
   load: (key, deadline) => {
     const [property = '', from = '', to = '', codes = ''] = key.split(' ');
@@ -287,8 +321,11 @@ export async function readStationSet(
   period: StepRange,
   deadline: Deadline,
 ): Promise<ReadonlyMap<string, SeriesRecord>> {
+  const { property } = getWfsClimateLayer(element, interval, {
+    intervals: SET_INTERVALS,
+    field: 'interval',
+  });
   if (stationIds.length === 0) return new Map();
-  const { property } = getWfsClimateLayer(element, interval);
   const ends = `${stepText(period.from, interval)} ${stepText(period.to, interval)}`;
   // Sorted, so that the order in which a caller lists the stations makes no difference.
   const key = `${property} ${ends} ${stationIds.map(stationCode).sort().join(',')}`;

@@ -22,14 +22,18 @@ import {
   type RankingPeriod,
   type RankingRequest,
   rankNationally,
+  rankProvisional,
   spanOfAll,
 } from '@/services/climate/national-ranking.js';
+import { dayUnderWay, hasProvisional } from '@/services/climate/provisional.js';
+import { TEN_MINUTE_FLAGS_NOTICE } from '@/services/climate/quality.js';
 import {
   RANK_ORDERS,
   RANKING_LAYERS,
   type RankingLayer,
   type StationValue,
 } from '@/services/climate/ranking-parts.js';
+import { dateToStep } from '@/services/climate/time-steps.js';
 import { findRankingWithdrawals } from '@/services/climate/withdrawals.js';
 import { startDeadline } from '@/services/dwd/deadline.js';
 import { upstreamChanged } from '@/services/dwd/dwd-errors.js';
@@ -99,13 +103,13 @@ const STATION_COLUMNS: readonly Column<{ station: RankedStation }>[] = [
 
 export const rankStations = tool(NAME, {
   description:
-    'List the highest or lowest values across all DWD stations in Germany or one state: the hottest, coldest, wettest or windiest place on a day, in a month or year, over a period of up to 366 days, or in the whole record, also for one calendar month such as every January. Each station appears once, with its best value, unless repeat_stations is set. Use it for where questions; for how unusual a value is at one station use dwd_get_station_climate.',
+    'List the highest or lowest values across all DWD stations in Germany or one state: the hottest, coldest, wettest or windiest place on a day, in a month or year, over a period of up to 366 days, or in the whole record, also for one calendar month such as every January. Unpublished recent days such as today rank provisionally from 10-minute values for temperature_max, temperature_min, wind_gust_max and precipitation. Each station appears once, with its best value, unless repeat_stations is set. Use it for where questions; for how unusual a value is at one station use dwd_get_station_climate.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
     element: elementInput,
     date: optionalText.describe(
-      'One day, month or year: YYYY-MM-DD, YYYY-MM or YYYY. A month or year ranks its monthly or yearly values, so precipitation is the total and temperature_max the mean of the daily maxima. Default: the latest day with values.',
+      'One day, month or year: YYYY-MM-DD, YYYY-MM or YYYY (or today/yesterday). An explicit unpublished day ranks provisionally from unchecked 10-minute values for temperature_max, temperature_min, wind_gust_max and precipitation. A month or year ranks its monthly or yearly values, so precipitation is the total and temperature_max the mean of the daily maxima. Default: the latest day with values.',
     ),
     start: optionalText.describe(
       `First day of a period of up to ${MOST_DAYS} days, ranked by daily values: YYYY-MM-DD, or a month or year for its first day. Needs end.`,
@@ -182,11 +186,36 @@ export const rankStations = tool(NAME, {
             station: rankedStation,
             date: z.string().describe('Day, month or year of the value.'),
             value: z.number().describe('The value.'),
+            missing: z
+              .number()
+              .int()
+              .positive()
+              .optional()
+              .describe(
+                'Number of 10-minute values missing for this station relative to provisional.as_of (or 144 once the day is over). Only on provisional rankings when positive.',
+              ),
             ...rankedQualityFields,
           })
           .describe('One value in the ranking.'),
       )
       .describe('Best first. When it is empty, notice says why.'),
+    provisional: z
+      .object({
+        as_of: z
+          .string()
+          .describe(
+            'End of the newest 10-minute value included across active reporting stations, ISO 8601 in UTC.',
+          ),
+        is_day_over: z
+          .boolean()
+          .describe(
+            'True once the last 10-minute step of the climate day has ended (23:50 UTC, or 05:50 UTC the next day for precipitation).',
+          ),
+      })
+      .optional()
+      .describe(
+        'Present when an unpublished day is ranked from unchecked 10-minute values. Absent for published rankings.',
+      ),
     stations_reporting: z
       .number()
       .optional()
@@ -342,7 +371,9 @@ export const rankStations = tool(NAME, {
         {
           element,
           order,
-          ...(!climate.layers.day && { recovery: { hint: wfsChoices(climate, DATE_INPUT).hint } }),
+          ...(!climate.layers.day?.property && {
+            recovery: { hint: wfsChoices(climate, DATE_INPUT).hint },
+          }),
         },
       );
     }
@@ -378,25 +409,98 @@ export const rankStations = tool(NAME, {
     const readInventory = () => ifReadable(getInventory(element, layer, deadline));
     const needsSpan =
       period.kind === 'all_time' || period.to >= addDays(berlinDate(now), -DAYS_UNTIL_PUBLISHED);
-    const [ranking, stations, stateOf, knownInventory] = await Promise.all([
-      rankNationally(
-        {
-          element,
-          limit: limit.value,
-          offset,
-          order,
-          period,
-          repeatStations: input.repeat_stations,
-          state,
-        },
-        deadline,
-      ),
-      ifReadable(getClimateStations(deadline)),
-      ifReadable(getStateLookup(deadline)),
-      needsSpan ? readInventory() : undefined,
-    ]);
+
+    const provisionalCandidate =
+      date !== undefined &&
+      period.kind === 'date' &&
+      layer === 'day' &&
+      needsSpan &&
+      hasProvisional(element)
+        ? { date: period.from, element }
+        : undefined;
+
+    let inventoryChecked = false;
+    let preInventory: Awaited<ReturnType<typeof readInventory>>;
+    if (provisionalCandidate) {
+      preInventory = await readInventory();
+      inventoryChecked = true;
+    }
+    const preLatest = preInventory && spanOfAll(preInventory.values())?.last;
+    const provisionalTarget =
+      provisionalCandidate &&
+      preInventory &&
+      preLatest !== undefined &&
+      provisionalCandidate.date > preLatest
+        ? { ...provisionalCandidate, inventory: preInventory }
+        : undefined;
+    const isUnstartedDay =
+      provisionalTarget !== undefined &&
+      dateToStep(provisionalTarget.date, 'day') > dayUnderWay(provisionalTarget.element, now);
+
+    let ranking: NationalRanking;
+    let stations: Awaited<ReturnType<typeof getClimateStations>> | undefined;
+    let stateOf: Awaited<ReturnType<typeof getStateLookup>> | undefined;
+    let knownInventory = preInventory;
+    let metadataSkipped = false;
+
+    if (isUnstartedDay) {
+      ranking = {
+        computedAt: now,
+        doubtful: [],
+        hasMore: false,
+        page: [],
+        stationsReporting: 0,
+        total: 0,
+      };
+      metadataSkipped = true;
+    } else if (provisionalTarget) {
+      // Required provisional SharedLoad goes first so optional metadata cannot claim both host slots.
+      [ranking, stations, stateOf] = await Promise.all([
+        rankProvisional(
+          {
+            date: provisionalTarget.date,
+            element: provisionalTarget.element,
+            inventory: provisionalTarget.inventory,
+            limit: limit.value,
+            now,
+            offset,
+            order,
+            repeatStations: input.repeat_stations,
+            state,
+          },
+          deadline,
+        ),
+        ifReadable(getClimateStations(deadline)),
+        ifReadable(getStateLookup(deadline)),
+      ]);
+    } else {
+      let loadedInventory: Awaited<ReturnType<typeof readInventory>>;
+      [ranking, stations, stateOf, loadedInventory] = await Promise.all([
+        rankNationally(
+          {
+            element,
+            limit: limit.value,
+            offset,
+            order,
+            period,
+            repeatStations: input.repeat_stations,
+            state,
+          },
+          deadline,
+        ),
+        ifReadable(getClimateStations(deadline)),
+        ifReadable(getStateLookup(deadline)),
+        needsSpan && !inventoryChecked ? readInventory() : undefined,
+      ]);
+      if (needsSpan && !inventoryChecked) {
+        knownInventory = loadedInventory;
+        inventoryChecked = true;
+      }
+    }
     const { end, hasMore, page } = ranking;
-    const inventory = knownInventory ?? (page.length === 0 ? await readInventory() : undefined);
+    const inventory =
+      knownInventory ??
+      (!inventoryChecked && page.length === 0 ? await readInventory() : undefined);
 
     const stateOfStation = (id: string): GermanState | undefined => {
       const station = stations?.get(id);
@@ -421,6 +525,7 @@ export const rankStations = tool(NAME, {
     const rows = page.map((row) => ({
       rank: row.rank,
       ...toRow(row),
+      ...(row.missing !== undefined && { missing: row.missing }),
       ...(row.flag !== undefined && { quality_flag: row.flag }),
     }));
     const doubtful = ranking.doubtful
@@ -445,13 +550,21 @@ export const rankStations = tool(NAME, {
       latest !== undefined &&
       span !== undefined &&
       span.last > latest;
+    const provisional = ranking.provisional;
     addNotice(ctx, [
       ...refreshNotices(deadline),
       limit.notice?.(rows.length),
-      isUnpublished
-        ? `Values for ${span.last} are not published yet; the latest ${layer} is ${latest}.`
-        : undefined,
-      page.length === 0 && offset === 0 && !end && !isUnpublished
+      ...publicationNotices({
+        element,
+        isProvisionalDay: provisionalTarget !== undefined,
+        isUnpublished,
+        isUnstartedDay,
+        latest,
+        layer,
+        provisional,
+        spanLast: span?.last,
+      }),
+      page.length === 0 && offset === 0 && !end && (!isUnpublished || provisional !== undefined)
         ? 'No station has a value to rank for this request.'
         : undefined,
       ...listNotices(ranking, { offset, order, repeats: input.repeat_stations, series, unit }),
@@ -460,10 +573,10 @@ export const rankStations = tool(NAME, {
         ? 'Mountain stations are included; elevation_m shows them.'
         : undefined,
       meanOfExtremesNotice(element, layer),
-      stations
+      metadataSkipped || stations
         ? undefined
         : "state and elevation_m are missing, because DWD's list of stations could not be read.",
-      stations && !stateOf ? STATE_UNREAD : undefined,
+      !metadataSkipped && stations && !stateOf ? STATE_UNREAD : undefined,
       span
         ? undefined
         : "The start and end of the record are missing, because DWD's inventory could not be read.",
@@ -494,6 +607,9 @@ export const rankStations = tool(NAME, {
       meaning: series.meaning,
       order,
       ranking: rows,
+      ...(provisional && {
+        provisional: { as_of: provisional.asOf, is_day_over: provisional.isDayOver },
+      }),
       ...(ranking.stationsReporting !== undefined && {
         stations_reporting: ranking.stationsReporting,
       }),
@@ -507,7 +623,8 @@ export const rankStations = tool(NAME, {
   },
 
   format(result) {
-    const { complete_down_to, doubtful, period, ranking, stations_reporting, unit } = result;
+    const { complete_down_to, doubtful, period, provisional, ranking, stations_reporting, unit } =
+      result;
     const text = joinBlocks([
       '## Ranking of stations',
       factList([
@@ -526,6 +643,12 @@ export const rankStations = tool(NAME, {
           ? undefined
           : fact('Complete down to', complete_down_to, unit),
         fact('Computed at', result.computed_at),
+        ...(provisional
+          ? [
+              fact('Provisional as of', provisional.as_of),
+              fact('Day over', provisional.is_day_over),
+            ]
+          : []),
       ]),
       ranking.length === 0
         ? 'No value on this page.'
@@ -534,8 +657,30 @@ export const rankStations = tool(NAME, {
             ...STATION_COLUMNS,
             { heading: 'Date', show: ({ date }) => date },
             { heading: `Value (${unit})`, show: ({ value }) => value },
-            { heading: 'Quality flag', show: ({ quality_flag }) => quality_flag },
-            { heading: 'Quality level', show: ({ quality_level }) => quality_level },
+            ...(ranking.some(({ missing }) => missing !== undefined)
+              ? [
+                  {
+                    heading: 'Missing',
+                    show: ({ missing }: (typeof ranking)[number]) => missing ?? '',
+                  },
+                ]
+              : []),
+            ...(!provisional ||
+            ranking.some(
+              ({ quality_flag, quality_level }) =>
+                quality_flag !== undefined || quality_level !== undefined,
+            )
+              ? [
+                  {
+                    heading: 'Quality flag',
+                    show: ({ quality_flag }: (typeof ranking)[number]) => quality_flag,
+                  },
+                  {
+                    heading: 'Quality level',
+                    show: ({ quality_level }: (typeof ranking)[number]) => quality_level,
+                  },
+                ]
+              : []),
           ]),
       renderDoubtful(doubtful, { columns: STATION_COLUMNS, count: result.doubtful_count, unit }),
       renderNextOffset(result.next_offset),
@@ -544,6 +689,52 @@ export const rankStations = tool(NAME, {
     return [{ type: 'text', text }];
   },
 });
+
+function publicationNotices({
+  element,
+  isProvisionalDay,
+  isUnpublished,
+  isUnstartedDay,
+  latest,
+  layer,
+  provisional,
+  spanLast,
+}: {
+  element: ElementName;
+  isProvisionalDay: boolean;
+  isUnpublished: boolean;
+  isUnstartedDay: boolean;
+  latest: string | undefined;
+  layer: RankingLayer;
+  provisional: NationalRanking['provisional'];
+  spanLast: string | undefined;
+}): (string | undefined)[] {
+  if (provisional && spanLast !== undefined) {
+    const status = provisional.isDayOver
+      ? `up to ${provisional.asOf}`
+      : `the day is not over; values up to ${provisional.asOf}`;
+    return [
+      `Values for ${spanLast} come from unchecked 10-minute data (${status}); DWD publishes daily values the next morning.`,
+      element === 'precipitation'
+        ? 'For precipitation, a day runs from 06:00 to 06:00 UTC, and daily-only manual gauges are not included.'
+        : undefined,
+      TEN_MINUTE_FLAGS_NOTICE,
+    ];
+  }
+  if (!isUnpublished || spanLast === undefined || latest === undefined) return [];
+  const base = `Values for ${spanLast} are not published yet; the latest ${layer} is ${latest}.`;
+  if (isUnstartedDay) {
+    const reason =
+      element === 'precipitation'
+        ? `A precipitation day runs from 06:00 to 06:00 UTC, so ${spanLast} has not begun yet.`
+        : `${spanLast} has not begun in UTC yet.`;
+    return [base, reason];
+  }
+  if (isProvisionalDay) {
+    return [base, `DWD has no 10-minute values for ${spanLast} yet.`];
+  }
+  return [base];
+}
 
 /** The days from the start of `start` to the end of `end`, when both were sent. */
 function readRange(

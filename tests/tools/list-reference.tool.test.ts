@@ -24,8 +24,8 @@ const dwd = useFakeDwd();
 /** With the number of entries each one has. */
 const TOPICS = {
   attribution: 4,
-  data_status: 27,
-  elements: 31,
+  data_status: 32,
+  elements: 36,
   identifiers: 3,
   quality: 17,
   regions: 71,

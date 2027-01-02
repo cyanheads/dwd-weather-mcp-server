@@ -8,10 +8,12 @@ import { type Deadline, noteFallback } from '@/services/dwd/deadline.js';
 import { upstreamUnavailable } from '@/services/dwd/dwd-errors.js';
 import { ifReadable } from '@/services/dwd/if-readable.js';
 import { nextTurn } from '@/services/dwd/turns.js';
-import { isReporting, type RecordSpan } from '@/services/stations/inventory.js';
+import { getInventory, isReporting, type RecordSpan } from '@/services/stations/inventory.js';
+import { readDailySolar } from './daily-solar.js';
 import { type ClimateInterval, type ElementName, getClimateLayer } from './elements.js';
 import { readHourlyArchive } from './hourly-archive.js';
 import { emptyRecord, RecordBuilder, type SeriesRecord, sliceRecord } from './series-record.js';
+import { isSoilElement, readSoilDaily } from './soil-daily.js';
 import { getStationPeriod, getStationRecord } from './station-record.js';
 import { getNewestTenMinutes } from './ten-minute.js';
 import { countSteps, currentStep, intersectSteps, type StepRange, toStep } from './time-steps.js';
@@ -39,9 +41,13 @@ export interface SeriesReading {
   readonly outsideRecord?: number;
   /** From this step on, values come from the file of the last hours, which DWD has not checked. */
   readonly preliminaryFrom?: number;
+  /** First day of `recent` when only DWD's recent soil file was read (earlier historical values may exist). */
+  readonly recentOnlyFirst?: string;
   /** For days, months and years the whole record, otherwise the period. */
   readonly record: SeriesRecord;
   readonly source: SeriesSource;
+  /** Authoritative span read directly from the file when the element has no dated inventory (modelled soil). */
+  readonly span?: RecordSpan;
 }
 
 /** The map server takes 14 s for a year of hours. The hour more is that of a year with an odd clock change. */
@@ -56,6 +62,9 @@ export async function readSeries(
   deadline: Deadline,
 ): Promise<SeriesReading> {
   const isArchiveOnly = getClimateLayer(element, interval).property === undefined;
+  if (isSoilElement(element)) {
+    return readSoilDaily({ element, period, stationId }, deadline);
+  }
   const defaultSource: SeriesSource = isArchiveOnly ? 'files' : 'wfs';
   // Without the inventory it is not known whether the station still reports.
   const stillReports = span !== undefined && isReporting(span, interval, now);
@@ -72,6 +81,16 @@ export async function readSeries(
   if (interval === '10min') {
     const request = { element, now, period: reached, stationId, stillReports };
     return readTenMinutes(request, deadline);
+  }
+  if (element === 'global_radiation' && interval === 'day') {
+    return readDailySolar(
+      {
+        getWfsInventory: () => ifReadable(getInventory('global_radiation', '10min', deadline)),
+        period: reached,
+        stationId,
+      },
+      deadline,
+    );
   }
   if (interval !== 'hour') {
     const record = await getStationRecord({ element, interval, stationId }, deadline);

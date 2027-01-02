@@ -1,5 +1,5 @@
 /**
- * @fileoverview `dwd_compare_stations`: one measured element at every station of an area over the same days, with the
+ * @fileoverview `dwd_compare_stations`: one measured element at every station of an area over the same period, with the
  * values that are missing and how long each station was silent.
  * @module mcp-server/tools/definitions/compare-stations.tool
  */
@@ -18,7 +18,7 @@ import {
   isSummed,
   meanOfExtremesNotice,
 } from '@/services/climate/elements.js';
-import { isDoubtful } from '@/services/climate/quality.js';
+import { isDoubtful, TEN_MINUTE_FLAGS_NOTICE } from '@/services/climate/quality.js';
 import {
   emptyRecord,
   readValues,
@@ -45,6 +45,7 @@ import {
 import { roundTotal } from '@/services/climate/summarize-record.js';
 import {
   countSteps,
+  currentStep,
   datesOfSteps,
   INTERVAL_WORDS,
   isClockTime,
@@ -62,7 +63,11 @@ import { resolvePoint } from '@/services/places/resolve-location.js';
 import { roundKm } from '@/services/stations/choose-station.js';
 import { findClimateStations } from '@/services/stations/find-station.js';
 import { getInventory, type Inventory } from '@/services/stations/inventory.js';
-import { findRelocations, overlapNotice } from '@/services/stations/relocations.js';
+import {
+  findRelocations,
+  overlapNotice,
+  summarizeRelocations,
+} from '@/services/stations/relocations.js';
 import { getStateLookup, STATE_UNREAD } from '@/services/stations/state-outlines.js';
 import { getClimateStations } from '@/services/stations/station-index.js';
 import { describeUnplaced } from '@/services/stations/unplaced-stations.js';
@@ -107,13 +112,17 @@ const NAME = 'dwd_compare_stations';
 const MOST_STATIONS = 100;
 const MOST_KM = 150;
 
-/** The longest period by interval. Seven days have an hour more when clocks go back in October. */
+/** The longest period by interval. Seven days and 24 hours have an hour more when clocks go back in October. */
 const LONGEST: Record<SetInterval, { readonly steps: number; readonly words: string }> = {
+  '10min': { steps: 25 * 6, words: '24 hours' },
   day: { steps: 92, words: '92 days' },
   hour: { steps: 7 * 24 + 1, words: '7 days' },
   month: { steps: 120, words: '120 months' },
   year: { steps: 150, words: '150 years' },
 };
+
+/** 10-minute periods ending within 48 hours of `now` can still hold unchecked values and lag behind `now` files. */
+const RECENT_TEN_MINUTE_STEPS = 48 * 6;
 
 const gapOutput = z
   .object({
@@ -202,7 +211,7 @@ const sharedDefinitionsOutput = z
 
 export const compareStations = tool(NAME, {
   description:
-    "Compare one measured element across several DWD stations over the same days: all stations within a radius of a place, all in a state, or the ones you list. Returns a table of station by time with coordinates and elevation, marks doubtful values, and names every station with missing values and how long it was silent, so a failed gauge is never read as a dry one. For one station's long series use dwd_get_observations; for the highest values in Germany use dwd_rank_stations.",
+    "Compare one measured element across several DWD stations over the same period (10-minute, hourly, daily, monthly or yearly): all stations within a radius of a place, all in a state, or the ones you list. Returns a table of station by time with coordinates and elevation, marks doubtful values, and names every station with missing values and how long it was silent, so a failed gauge is never read as a dry one. For one station's long series or the newest 10-minute readings use dwd_get_observations; for the highest values in Germany use dwd_rank_stations.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -229,13 +238,13 @@ export const compareStations = tool(NAME, {
     interval: z
       .preprocess(enumText(SET_INTERVALS), z.enum(SET_INTERVALS).default('day'))
       .describe(
-        'Length of the step between two values. For hourly wind_gust_max and vapor_pressure use dwd_get_observations per station. DWD publishes those hours only in archive files.',
+        'Length of the step between two values: 10min (up to 24 hours), hour (up to 7 days), day (up to 92 days), month or year. For hourly wind_gust_max and vapor_pressure, global_radiation, or modelled daily soil elements, use dwd_get_observations per station.',
       ),
     start: z
       .string()
       .max(200)
       .describe(
-        'First day, month or year: YYYY-MM-DD, yesterday, YYYY-MM or YYYY, for hours also a time. With end it may span at most 92 days, 7 days of hours, 120 months or 150 years.',
+        'First day, month or year: YYYY-MM-DD, yesterday, YYYY-MM or YYYY, for hours and 10 minutes also a time. With end it may span at most 24 hours of 10-minute values, 7 days of hours, 92 days, 120 months or 150 years.',
       ),
     end: z.string().max(200).describe('Last day, month or year, in the same forms as start.'),
     quality: z
@@ -265,7 +274,11 @@ export const compareStations = tool(NAME, {
     interval: z.enum(SET_INTERVALS).describe('Length of the step between two values.'),
     day_definitions: sharedDefinitionsOutput,
     times: z
-      .array(z.string().describe('A day, month or year, or the end of an hour in UTC.'))
+      .array(
+        z
+          .string()
+          .describe('A day, month or year, or the end of an hour or 10-minute interval in UTC.'),
+      )
       .describe(
         'The times compared, oldest first. They end at the newest value published when the period reaches beyond it.',
       ),
@@ -380,7 +393,7 @@ export const compareStations = tool(NAME, {
       code: JsonRpcErrorCode.ValidationError,
       when: 'DWD does not have the element in this interval, or serves it only in per-station archive files.',
       recovery:
-        'Choose an interval listed for comparison. For hourly wind_gust_max and vapor_pressure use dwd_get_observations per station.',
+        'Choose an interval listed for comparison. For hourly wind_gust_max and vapor_pressure, global_radiation, or modelled daily soil elements use dwd_get_observations per station.',
       thrownBy: 'service',
     },
     {
@@ -513,6 +526,10 @@ export const compareStations = tool(NAME, {
       period,
       series,
       deadline,
+      {
+        now,
+        ...(asked.to > newest && asked.to >= currentStep(now, interval) && { latest: newest }),
+      },
     );
     const rows = pageStations.map((one) => {
       const stateName = stateOf?.(one.site)?.name;
@@ -546,6 +563,19 @@ export const compareStations = tool(NAME, {
         rows[at]?.total !== undefined && readValues(record).some(({ flag }) => isDoubtful(flag)),
     );
 
+    const newestReturned =
+      interval === '10min'
+        ? compared.reduce(
+            (latest, { record }) => Math.max(latest, record.steps.at(-1) ?? -Infinity),
+            -Infinity,
+          )
+        : -Infinity;
+    const isRecentTenMinutes =
+      interval === '10min' &&
+      isPublished &&
+      compared.length > 0 &&
+      period.to >= currentStep(now, '10min') - RECENT_TEN_MINUTE_STEPS;
+
     addNotice(ctx, [
       ...refreshNotices(deadline),
       ...(place?.notices ?? []),
@@ -558,7 +588,11 @@ export const compareStations = tool(NAME, {
         : undefined,
       asked.to > newest
         ? describeUnpublished(stepText(newest, interval), interval, isPublished)
-        : undefined,
+        : isRecentTenMinutes
+          ? describeRecentTenMinutes(
+              newestReturned > -Infinity ? stepText(newestReturned, '10min') : undefined,
+            )
+          : undefined,
       isPublished && selected.listed.length === 0
         ? describeNone(selection, selected.nearest, element)
         : undefined,
@@ -566,15 +600,22 @@ export const compareStations = tool(NAME, {
       isPublished ? describeUnplaced(selected.unplaced ?? []) : undefined,
       ...rows.flatMap((row, index) => {
         if (!row.relocations) return [];
-        const history =
-          overlapNotice(row.relocations, ofStation(row)) ??
-          `${ofStation(row)} moved during this period.`;
+        const { moves, overlaps } = summarizeRelocations(row.relocations, dates);
+        const stationLabel = ofStation(row);
+        const parts = [
+          moves > 0 ? `${stationLabel} moved during this period.` : undefined,
+          overlapNotice(overlaps, stationLabel),
+        ].filter((part) => part !== undefined);
         const outside = pageStations[index]?.outside;
-        if (!outside) return history;
-        const when = listInWords(
-          outside.map(({ from, to }) => (from === to ? from : `${from} to ${to}`)),
-        );
-        return `${history} It stood outside the selected area on these dates (${when}). All values are included.`;
+        if (outside) {
+          const when = listInWords(
+            outside.map(({ from, to }) => (from === to ? from : `${from} to ${to}`)),
+          );
+          parts.push(
+            `It stood outside the selected area on these dates (${when}). All values are included.`,
+          );
+        }
+        return parts.length > 0 ? [parts.join(' ')] : [];
       }),
       withMissing > 0
         ? `${withMissing} of ${compared.length} stations ${withMissing === 1 ? 'has' : 'have'} missing values in this period; missing is not zero.`
@@ -601,6 +642,10 @@ export const compareStations = tool(NAME, {
       definitions
         ? undefined
         : "day_definitions is empty, because DWD's definitions could not be read.",
+      interval === '10min' && element === 'precipitation'
+        ? 'Gauges read once a day (daily-only) have no 10-minute values and are not included.'
+        : undefined,
+      interval === '10min' ? TEN_MINUTE_FLAGS_NOTICE : undefined,
       meanOfExtremesNotice(element, interval),
       stateOf ? undefined : STATE_UNREAD,
       staged && !staged.isStaged ? staged.notice : undefined,
@@ -773,7 +818,14 @@ function toStageRequest(
     columns: [
       ...STATION_COLUMNS,
       isClockTime(interval)
-        ? { name: 'time', type: 'TIMESTAMP', description: 'End of the hour, in UTC.' }
+        ? {
+            name: 'time',
+            type: 'TIMESTAMP',
+            description:
+              interval === '10min'
+                ? 'End of the 10-minute interval, in UTC.'
+                : 'End of the hour, in UTC.',
+          }
         : {
             name: 'time',
             type: 'DATE',
@@ -808,13 +860,15 @@ const STATION_COLUMNS: readonly StagedColumn[] = [
     name: 'latitude',
     type: 'DOUBLE',
     unit: '°',
-    description: 'Latitude on the row date, using the start of an hour in UTC. NULL if unknown.',
+    description:
+      'Latitude on the row date, using the start of an hour or 10-minute interval in UTC. NULL if unknown.',
   },
   {
     name: 'longitude',
     type: 'DOUBLE',
     unit: '°',
-    description: 'Longitude on the row date, using the start of an hour in UTC. NULL if unknown.',
+    description:
+      'Longitude on the row date, using the start of an hour or 10-minute interval in UTC. NULL if unknown.',
   },
   {
     name: 'elevation_m',
@@ -869,6 +923,11 @@ function* toSqlRows(
 
 /** @param isPublished whether part of the period has values. If not, `newest` comes from the inventory alone. */
 function describeUnpublished(newest: string, interval: SetInterval, isPublished: boolean): string {
+  if (interval === '10min') {
+    return isPublished
+      ? `The newest 10-minute value on DWD's map server is ${newest}, and later times are left out; the newest values are unchecked and lag behind real time, and dwd_get_observations with interval 10min has newer values for a single station.`
+      : `No 10-minute value is published on DWD's map server for this period yet; DWD's inventory, which can be more than a day old, ends at ${newest}. For a single station, dwd_get_observations with interval 10min has newer unchecked values.`;
+  }
   const adds =
     interval === 'day' || interval === 'hour'
       ? `DWD adds ${INTERVAL_WORDS[interval]} values between about 08:45 and 10:00 UTC`
@@ -876,6 +935,11 @@ function describeUnpublished(newest: string, interval: SetInterval, isPublished:
   return isPublished
     ? `The newest value is ${newest}, and later times are left out; ${adds}.`
     : `No value is published for this period yet; DWD's inventory, which can be some hours old, ends at ${newest}. ${adds}.`;
+}
+
+function describeRecentTenMinutes(latestReturned: string | undefined): string {
+  const reach = latestReturned ? ` (values here reach ${latestReturned})` : '';
+  return `The newest 10-minute values are unchecked${reach} and DWD's map server lags behind real time; dwd_get_observations with interval 10min has newer values for a single station.`;
 }
 
 /** Why the list is empty. `undefined` for listed stations, which are named one by one. */

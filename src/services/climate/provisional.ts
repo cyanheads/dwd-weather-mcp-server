@@ -7,18 +7,18 @@
 import type { Deadline } from '@/services/dwd/deadline.js';
 import { upstreamUnavailable } from '@/services/dwd/dwd-errors.js';
 import { getInventory } from '@/services/stations/inventory.js';
-import type { ElementName } from './elements.js';
 import { isDoubtful } from './quality.js';
 import { readSeries } from './read-series.js';
 import { readValues } from './series-record.js';
-import { currentStep, dateToStep, stepText } from './time-steps.js';
+import { currentStep, dateToStep, type StepRange, stepText } from './time-steps.js';
 
-type ProvisionalElement = 'precipitation' | 'temperature_max' | 'temperature_min' | 'wind_gust_max';
+export type ProvisionalElement =
+  'precipitation' | 'temperature_max' | 'temperature_min' | 'wind_gust_max';
 
 interface DayRule {
   /** The time stamped on the first 10 minutes of the day, counted in 10 minutes from 00:00 UTC. */
   readonly firstStep: number;
-  readonly summarize: (values: readonly number[]) => number;
+  readonly summarize: (values: Iterable<number>) => number;
 }
 
 /**
@@ -27,25 +27,55 @@ interface DayRule {
  */
 const DAY_RULES: Record<ProvisionalElement, DayRule> = {
   precipitation: { firstStep: 36, summarize: addMillimetres },
-  temperature_max: { firstStep: 0, summarize: (values) => Math.max(...values) },
-  temperature_min: { firstStep: 0, summarize: (values) => Math.min(...values) },
-  wind_gust_max: { firstStep: 0, summarize: (values) => Math.max(...values) },
+  temperature_max: { firstStep: 0, summarize: (values) => extremeOf(values, Math.max) },
+  temperature_min: { firstStep: 0, summarize: (values) => extremeOf(values, Math.min) },
+  wind_gust_max: { firstStep: 0, summarize: (values) => extremeOf(values, Math.max) },
 };
-const STEPS_PER_DAY = 144;
+
+/** Ten-minute steps in one climate day. */
+export const STEPS_PER_DAY = 144;
 
 /** To 0.1 mm, as daily values are given. 10-minute values have hundredths, which are added as whole numbers. */
-function addMillimetres(values: readonly number[]): number {
-  const hundredths = values.reduce((sum, value) => sum + Math.round(value * 100), 0);
-  return Math.round(hundredths / 10) / 10;
+function addMillimetres(values: Iterable<number>): number {
+  let hundredths = 0;
+  for (const value of values) hundredths += Math.round(value * 100);
+  const rounded = Math.round(hundredths / 10) / 10;
+  return rounded === 0 ? 0 : rounded;
 }
 
-export function hasProvisional(element: ElementName): element is ProvisionalElement {
+function extremeOf(values: Iterable<number>, pick: (a: number, b: number) => number): number {
+  let best: number | undefined;
+  for (const value of values) best = best === undefined ? value : pick(best, value);
+  if (best === undefined) throw new Error('Cannot summarize an empty list of provisional values.');
+  return best === 0 ? 0 : best;
+}
+
+export function hasProvisional(element: string): element is ProvisionalElement {
   return Object.hasOwn(DAY_RULES, element);
 }
 
 /** The step of the climate day that is under way. For precipitation that is the day before until 06:00 UTC. */
 export function dayUnderWay(element: ProvisionalElement, now: Date): number {
   return Math.floor((currentStep(now, '10min') - DAY_RULES[element].firstStep) / STEPS_PER_DAY);
+}
+
+/** The 144 ten-minute steps covering `date` (`YYYY-MM-DD`), both ends included. */
+export function provisionalDayPeriod(element: ProvisionalElement, date: string): StepRange {
+  const from = dateToStep(date, 'day') * STEPS_PER_DAY + DAY_RULES[element].firstStep;
+  return { from, to: from + STEPS_PER_DAY - 1 };
+}
+
+/** True once the last 10-minute step of `period` has ended at `now`. */
+export function isProvisionalDayOver(period: StepRange, now: Date): boolean {
+  return currentStep(now, '10min') >= period.to;
+}
+
+/** Aggregates one or more usable 10-minute values into a daily provisional value. */
+export function summarizeProvisional(
+  element: ProvisionalElement,
+  values: Iterable<number>,
+): number {
+  return DAY_RULES[element].summarize(values);
 }
 
 export interface ProvisionalValue {
@@ -79,9 +109,7 @@ export async function readProvisional(
   const span = (await getInventory(element, interval, deadline)).get(stationId);
   if (!span) return 'no_values';
 
-  const { firstStep, summarize } = DAY_RULES[element];
-  const from = dateToStep(date, 'day') * STEPS_PER_DAY + firstStep;
-  const period = { from, to: from + STEPS_PER_DAY - 1 };
+  const period = provisionalDayPeriod(element, date);
   const { newestUnreadable = false, record } = await readSeries(
     { element, interval, now, period, span, stationId },
     deadline,
@@ -94,7 +122,7 @@ export async function readProvisional(
     }
     return 'no_values';
   }
-  const isDayOver = currentStep(now, interval) >= period.to;
+  const isDayOver = isProvisionalDayOver(period, now);
   const expected = isDayOver ? STEPS_PER_DAY : last.step - period.from + 1;
   return {
     asOf: stepText(last.step, interval),
@@ -102,6 +130,9 @@ export async function readProvisional(
     isDayOver,
     missing: expected - usable.length,
     newestUnreadable,
-    value: summarize(usable.map(({ value }) => value)),
+    value: summarizeProvisional(
+      element,
+      usable.map(({ value }) => value),
+    ),
   };
 }

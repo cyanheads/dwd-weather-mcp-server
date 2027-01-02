@@ -27,30 +27,69 @@ export const rankedQualityFields = {
     ),
 };
 
+const baseAlternativeFields = {
+  id: z.string().describe('Station id with its prefix.'),
+  name: z.string().describe('Station name as DWD writes it.'),
+  distance_km: z.number().describe('Distance in kilometres.'),
+  elevation_m: elevation,
+};
+
+const baseStationFields = {
+  id: z.string().describe('Station id with its prefix, such as cdc:1443.'),
+  name: z.string().describe('Station name as DWD writes it.'),
+  state: z.string().optional().describe('Federal state, in German.'),
+  latitude,
+  longitude,
+  elevation_m: elevation,
+  distance_km: z
+    .number()
+    .optional()
+    .describe('Distance from the place or coordinates sent, in kilometres.'),
+  chosen_because: z.string().describe('Why this station was used.'),
+};
+
 /** The station the values come from. */
 export const stationOutput = z
   .object({
-    id: z.string().describe('Station id with its prefix, such as cdc:1443.'),
-    name: z.string().describe('Station name as DWD writes it.'),
-    state: z.string().optional().describe('Federal state, in German.'),
-    latitude,
-    longitude,
-    elevation_m: elevation,
-    distance_km: z
-      .number()
-      .optional()
-      .describe('Distance from the place or coordinates sent, in kilometres.'),
-    chosen_because: z.string().describe('Why this station was used.'),
+    ...baseStationFields,
     alternatives: z
       .array(
         z
           .object({
-            id: z.string().describe('Station id with its prefix.'),
-            name: z.string().describe('Station name as DWD writes it.'),
-            distance_km: z.number().describe('Distance in kilometres.'),
-            elevation_m: elevation,
+            ...baseAlternativeFields,
             first: z.string().describe('First date of its record of the element.'),
             last: z.string().describe('Last date of its record of the element.'),
+          })
+          .describe('Another station that has the element.'),
+      )
+      .describe('Other stations to pass as station_id, empty when none.'),
+  })
+  .describe('The station used, and others that could serve instead.');
+
+/**
+ * The station block for `dwd_get_observations`, where dateless station lists (modelled daily soil)
+ * omit `first` and `last` on alternatives.
+ */
+export const observationStationOutput = z
+  .object({
+    ...baseStationFields,
+    alternatives: z
+      .array(
+        z
+          .object({
+            ...baseAlternativeFields,
+            first: z
+              .string()
+              .optional()
+              .describe(
+                'First date of its record of the element. Absent when DWD lists stations without dates.',
+              ),
+            last: z
+              .string()
+              .optional()
+              .describe(
+                'Last date of its record of the element. Absent when DWD lists stations without dates.',
+              ),
           })
           .describe('Another station that has the element.'),
       )

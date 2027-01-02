@@ -65,7 +65,7 @@ const SPECIAL_TEXTS: Readonly<Record<string, readonly string[]>> = {
 const intervalAdvice = new Map([
   [
     'dwd_compare_stations',
-    'Choose an interval listed for comparison. For hourly wind_gust_max and vapor_pressure use dwd_get_observations per station.',
+    'Choose an interval listed for comparison. For hourly wind_gust_max and vapor_pressure, global_radiation, or modelled daily soil elements use dwd_get_observations per station.',
   ],
   [
     'dwd_get_station_climate',
