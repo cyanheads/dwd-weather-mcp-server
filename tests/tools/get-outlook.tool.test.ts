@@ -683,6 +683,74 @@ describe('the age of the other texts', () => {
     serveState('Berlin');
     expect((await ask({ place: 'Berlin' })).notice).toBe(notice);
   });
+
+  it('corrects New Year ISO week-year dates on state outlooks with no false expiry or age notice', async () => {
+    vi.setSystemTime(new Date('2027-01-02T04:37:00Z'));
+    serveState(
+      'Berlin',
+      {
+        issued: '2026-01-02T02:58:46Z',
+        sections: [
+          {
+            from: '2026-01-02T02:58:46Z',
+            id: 'HEADER',
+            text: 'Regional Windböen. ',
+            to: '2026-01-03T02:58:46Z',
+          },
+          {
+            from: '2026-01-02T02:58:46Z',
+            id: 'WARND1',
+            text: 'WIND: Böen.',
+            to: '2027-01-04T02:58:46Z',
+          },
+        ],
+        validFrom: '2026-01-02T02:00:00Z',
+        validTo: '2026-01-03T02:00:00Z',
+      },
+      { lastModified: 'Sat, 02 Jan 2027 03:00:48 GMT' },
+    );
+    const jan2 = await ask({ place: 'Berlin', sections: ['headline', 'hazards'] });
+    expect(jan2.notice).toBeUndefined();
+    expect(jan2.outlooks[0]).toMatchObject({
+      issued_at: '2027-01-02T03:58:46+01:00',
+      valid_from: '2027-01-02T03:00:00+01:00',
+      valid_to: '2027-01-03T03:00:00+01:00',
+      sections: [
+        {
+          from: '2027-01-02T03:58:46+01:00',
+          id: 'headline',
+          text: 'Regional Windböen. ',
+          to: '2027-01-03T03:58:46+01:00',
+        },
+        {
+          from: '2027-01-02T03:58:46+01:00',
+          id: 'hazards',
+          text: 'WIND: Böen.',
+          to: '2027-01-04T03:58:46+01:00',
+        },
+      ],
+    });
+
+    vi.resetModules();
+    tool = (await import('@/mcp-server/tools/definitions/get-outlook.tool.js')).getOutlook;
+    vi.setSystemTime(new Date('2026-12-31T03:00:00Z'));
+    serveState(
+      'Berlin',
+      {
+        issued: '2026-12-31T02:32:54Z',
+        sections: [{ from: '2026-12-31T02:32:54Z', id: 'HEADER', to: '2026-01-01T02:32:54Z' }],
+        validFrom: '2026-12-31T02:00:00Z',
+        validTo: '2026-01-01T02:00:00Z',
+      },
+      { lastModified: 'Thu, 31 Dec 2026 02:33:00 GMT' },
+    );
+    const dec31 = await ask({ place: 'Berlin', sections: ['headline'] });
+    expect(dec31.notice).toBeUndefined();
+    expect(dec31.outlooks[0]).toMatchObject({
+      issued_at: '2026-12-31T03:32:54+01:00',
+      valid_to: '2027-01-01T03:00:00+01:00',
+    });
+  });
 });
 
 describe('Bavaria', () => {

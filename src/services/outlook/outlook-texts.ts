@@ -11,6 +11,7 @@ import { upstreamChanged } from '@/services/dwd/dwd-errors.js';
 import { ifReadable } from '@/services/dwd/if-readable.js';
 import { freshFor, SharedLoad } from '@/services/dwd/shared-load.js';
 import { GERMANY, type GermanState } from '@/services/places/regions.js';
+import { daysInMonth } from '@/services/time/calendar-date.js';
 
 export const OUTLOOK_SCOPES = [
   'state',
@@ -86,7 +87,7 @@ const stateReports = new SharedLoad<TextFile<StateReport>>({
   load: (region, deadline, previous) =>
     readFile(
       {
-        parse: (body) => stateReportSchema.parse(JSON.parse(body.utf8())),
+        parse: (body) => parseStateReport(JSON.parse(body.utf8()), body.lastModified ?? new Date()),
         path: `/weather/text_forecasts/json/VHDL01_${region}_latest.json`,
       },
       previous?.value,
@@ -171,7 +172,7 @@ async function readStateOutlook(
   };
 }
 
-const instant = z.iso.datetime({ offset: true }).transform((text) => new Date(text));
+const isoInstant = z.iso.datetime({ offset: true });
 
 const reportSectionSchema = z.object({
   area: z.array(
@@ -181,21 +182,80 @@ const reportSectionSchema = z.object({
     }),
   ),
   id: z.string(),
-  timeRange: z.object({ from: instant, to: instant }),
+  timeRange: z.object({ from: isoInstant, to: isoInstant }),
   title: z.string().optional(),
 });
-type ReportSection = z.infer<typeof reportSectionSchema>;
 
 /** The parts used of DWD's schema `DWDBerichte.V1.1`, which leaves `office` and the titles optional. */
 const stateReportSchema = z.object({
-  issued: instant,
+  issued: isoInstant,
   language: z.string(),
   office: z.string().optional(),
   sections: z.array(reportSectionSchema).nonempty(),
-  validFrom: instant,
-  validTo: instant,
+  validFrom: isoInstant,
+  validTo: isoInstant,
 });
-type StateReport = z.infer<typeof stateReportSchema>;
+
+interface ReportSection {
+  readonly area: z.infer<typeof reportSectionSchema>['area'];
+  readonly id: string;
+  readonly timeRange: { readonly from: Date; readonly to: Date };
+  readonly title?: string | undefined;
+}
+
+interface StateReport {
+  readonly issued: Date;
+  readonly language: string;
+  readonly office?: string | undefined;
+  readonly sections: readonly ReportSection[];
+  readonly validFrom: Date;
+  readonly validTo: Date;
+}
+
+/**
+ * DWD's state outlook JSON writes ISO week-numbering years around New Year (1–3 January in the previous year, or late
+ * December in the next). Picks the valid calendar date in `{year - 1, year, year + 1}` nearest to `near`, keeping the
+ * original time and offset.
+ */
+function nearestYear(iso: string, near: Date): Date {
+  const year = Number(iso.slice(0, 4));
+  const month = Number(iso.slice(5, 7));
+  const day = Number(iso.slice(8, 10));
+  const rest = iso.slice(4);
+  const target = near.getTime();
+  let best = new Date(iso);
+  let bestDistance = Math.abs(best.getTime() - target);
+  for (const offset of [-1, 1] as const) {
+    const candidateYear = year + offset;
+    if (candidateYear < 0 || candidateYear > 9999 || day > daysInMonth(candidateYear, month)) {
+      continue;
+    }
+    const candidate = new Date(`${String(candidateYear).padStart(4, '0')}${rest}`);
+    const distance = Math.abs(candidate.getTime() - target);
+    if (distance < bestDistance) {
+      best = candidate;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+function parseStateReport(json: unknown, near: Date): StateReport {
+  const raw = stateReportSchema.parse(json);
+  return {
+    ...raw,
+    issued: nearestYear(raw.issued, near),
+    validFrom: nearestYear(raw.validFrom, near),
+    validTo: nearestYear(raw.validTo, near),
+    sections: raw.sections.map((section) => ({
+      ...section,
+      timeRange: {
+        from: nearestYear(section.timeRange.from, near),
+        to: nearestYear(section.timeRange.to, near),
+      },
+    })),
+  };
+}
 
 /** How DWD's section ids begin, such as `WARND1` and `FORECASTD0`, and the kind of section each one is. */
 const KINDS_BY_PREFIX: readonly (readonly [prefix: string, kind: SectionId])[] = [

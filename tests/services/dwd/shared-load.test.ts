@@ -444,14 +444,38 @@ const OLD = { loadedAt: at('09:00:00'), stale: true, value: 'old' };
 
 describe('an old value whose callers wait for the new one', () => {
   it('keeps refreshing for another caller after one waiter leaves with the old copy', async () => {
-    const files = await withOldValue({}, delayed(4000, text('new')));
+    const files = await withOldValue({ reportRefreshFailure: true }, delayed(4000, text('new')));
     const early = files.ask('a', { requestMs: 1000, totalMs: 1000 });
     const patient = files.ask();
     await pass(1000);
-    expect(early.call.value).toEqual(OLD);
+    expect(early.call.value).toEqual({ ...OLD, refreshFailed: true });
+    expect([...early.deadline.fallbacks]).toEqual([['hourly_archive', at('09:00:00')]]);
     expect(patient.call.status).toBe('pending');
     await pass(3000);
     expect(patient.call.value).toEqual({ loadedAt: at('09:15:00'), stale: false, value: 'new' });
+    expect(patient.deadline.fallbacks.size).toBe(0);
+    expect(dwd.sent).toHaveLength(2);
+  });
+
+  it('reports a hanging refresh to each timed-out caller without marking the copy for a waiter that succeeds', async () => {
+    const files = await withOldValue(
+      { mostLoadMs: 60_000, reportRefreshFailure: true },
+      delayed(40_000, text('new')),
+    );
+    const first = files.ask('a', { requestMs: 15_000, totalMs: 15_000 });
+    await pass(15_000);
+    expect(first.call.value).toEqual({ ...OLD, refreshFailed: true });
+    expect([...first.deadline.fallbacks]).toEqual([['hourly_archive', at('09:00:00')]]);
+
+    const second = files.ask('a', { requestMs: 15_000, totalMs: 15_000 });
+    await pass(15_000);
+    expect(second.call.value).toEqual({ ...OLD, refreshFailed: true });
+    expect([...second.deadline.fallbacks]).toEqual([['hourly_archive', at('09:00:00')]]);
+
+    const third = files.ask('a', { requestMs: 20_000, totalMs: 20_000 });
+    await pass(10_000);
+    expect(third.call.value).toEqual({ loadedAt: at('09:15:00'), stale: false, value: 'new' });
+    expect(third.deadline.fallbacks.size).toBe(0);
     expect(dwd.sent).toHaveLength(2);
   });
 
@@ -485,7 +509,10 @@ describe('an old value whose callers wait for the new one', () => {
     const files = await withOldValue({}, delayed(20_000, text('new')));
     const { call } = files.ask();
     await pass(15_000);
-    expect(call).toMatchObject({ settledAtMs: NOW_MS + 15_000, value: OLD });
+    expect(call).toMatchObject({
+      settledAtMs: NOW_MS + 15_000,
+      value: { ...OLD, refreshFailed: true },
+    });
     await pass(5000);
     const next = files.ask();
     await pass(0);
@@ -636,6 +663,29 @@ describe('an old value that is refreshed in the background', () => {
     const next = files.ask();
     await pass(0);
     expect(next.call.value).toMatchObject({ stale: false, value: 'new' });
+  });
+
+  it('stays quiet while a background refresh hangs, and notes failure only after the load times out', async () => {
+    const files = await withOldValue(
+      { ...background, reportRefreshFailure: true },
+      never,
+      never,
+      never,
+    );
+    const first = files.ask();
+    await pass(30_000);
+    const second = files.ask();
+    await pass(0);
+    expect(first.call.value).toEqual(OLD);
+    expect(first.deadline.fallbacks.size).toBe(0);
+    expect(second.call.value).toEqual(OLD);
+    expect(second.deadline.fallbacks.size).toBe(0);
+
+    await pass(30_000);
+    const afterTimeout = files.ask();
+    await pass(0);
+    expect(afterTimeout.call.value).toEqual({ ...OLD, refreshFailed: true });
+    expect([...afterTimeout.deadline.fallbacks]).toEqual([['hourly_archive', at('09:00:00')]]);
   });
 
   it('stays, marked as old, when the refresh fails, and the next caller sets off another', async () => {

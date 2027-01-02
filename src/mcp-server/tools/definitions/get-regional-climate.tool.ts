@@ -96,7 +96,7 @@ type Comparison = RegionResult['references'][number];
 
 export const getRegionalClimate = tool(NAME, {
   description:
-    "Get DWD's area average for Germany, one federal state or all of them side by side, for a year, season or month since 1881 (sunshine and counts of days since 1951), with its rank and its difference from one or more reference periods. For the running year it compares the months that are over with the same months of every year. Covers mean temperature, precipitation and sunshine, and for years the number of ice, frost, summer and hot days, tropical nights and wet days. Berlin is published together with Brandenburg, and Hamburg and Bremen with Lower Saxony.",
+    "Get DWD's area average for Germany, one federal state or all of them side by side, for a year, season or month since 1881 (sunshine and counts of days since 1951), with its rank and its difference from one or more reference periods. For a year without a yearly value yet it compares January to the last completed month with the same months of every year. Covers mean temperature, precipitation and sunshine, and for years the number of ice, frost, summer and hot days, tropical nights and wet days. Berlin is published together with Brandenburg, and Hamburg and Bremen with Lower Saxony.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -114,7 +114,7 @@ export const getRegionalClimate = tool(NAME, {
     period: z
       .preprocess(enumText(PERIOD_KINDS, PERIOD_SPELLINGS), z.enum(PERIOD_KINDS).optional())
       .describe(
-        'year, season, month or year_so_far, which is January to the last month that is over, compared with the same months of every year. Without it: season when season is sent, month when month is sent, year_so_far when only year is sent and that year is not over, otherwise year.',
+        'year, season, month or year_so_far, which is January to the last month that is over, compared with the same months of every year. Without it: season when season is sent, month when month is sent, year_so_far when only year is sent and DWD has no yearly value for it yet, otherwise year.',
       ),
     season: z
       .preprocess(enumText(SEASONS), z.enum(SEASONS).optional())
@@ -331,7 +331,7 @@ export const getRegionalClimate = tool(NAME, {
     const method = describeMethod(element, period);
     addNotice(ctx, [
       period.kind === 'year_so_far' && asked.period.kind === 'year'
-        ? `${year} is not over, so the values are for ${periodWord(period)} of each year.`
+        ? `DWD has no yearly value for ${year} yet, so the values are for ${periodWord(period)} of each year.`
         : undefined,
       ranked && limit.notice?.(ranking.length),
       ranked && offset >= ranked.length
@@ -432,8 +432,8 @@ type AskedPeriod =
   PublishedPeriod | { readonly kind: 'year_so_far'; readonly month?: number | undefined };
 
 /**
- * The averages of the period asked for. A year that is not over has no yearly average, so when only the year was sent,
- * its months so far answer for it.
+ * The averages of the period asked for. When DWD has no yearly value for the year yet and only the year was sent, its
+ * published months so far answer for it.
  */
 async function readAverages(
   {

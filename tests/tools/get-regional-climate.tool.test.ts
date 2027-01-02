@@ -601,7 +601,9 @@ describe('a year so far', () => {
   it('answers for the running year when only that is sent, ranked among the same months', async () => {
     serve(YEARLY_TEMPERATURE);
     serveNovember();
-    const { data } = await get({ limit: 5, year: 2026 });
+    const { data, trailer } = await get({ limit: 5, year: 2026 });
+    const expectedNotice =
+      'DWD has no yearly value for 2026 yet, so the values are for January to November of each year.';
     // The eleven values of 2026 add up to 120.08, those of 2024 to 127.70, of 2023 to 123.49 and of 2018 to 121.51.
     // 29 years with 5 and one with 11.05 have the mean 156.05 / 30.
     expect(data).toMatchObject({
@@ -611,7 +613,7 @@ describe('a year so far', () => {
       method:
         "DWD publishes no value for a year so far. This server computed those for January to November of every year, each the plain mean of the 11 monthly values that DWD publishes, as DWD's own yearly values follow from all twelve.",
       month: 11,
-      notice: '2026 is not over, so the values are for January to November of each year.',
+      notice: expectedNotice,
       period: 'year_so_far',
       ranking: [
         { rank: 1, value: 11.61, year: 2024 },
@@ -639,6 +641,29 @@ describe('a year so far', () => {
       ],
       year: 2026,
     });
+    expect(trailer).toContain(expectedNotice);
+  });
+
+  it('uses the same notice in early January and for January alone, and updates the period description', async () => {
+    expect(tool.input.shape.period.description).toContain(
+      'year_so_far when only year is sent and DWD has no yearly value for it yet',
+    );
+    vi.setSystemTime(new Date('2027-01-02T09:00:00Z'));
+    serve(YEARLY_TEMPERATURE);
+    serveMonths(12, (month) => ({
+      last: month === 1 ? 2026 : 2025,
+      valueAt: () => 2,
+    }));
+    const { data, trailer } = await get({ year: 2026 });
+    const expectedNotice =
+      'DWD has no yearly value for 2026 yet, so the values are for January of each year.';
+    expect(data).toMatchObject({
+      month: 1,
+      notice: expectedNotice,
+      period: 'year_so_far',
+      year: 2026,
+    });
+    expect(trailer).toContain(expectedNotice);
   });
 
   it.each(['year_so_far', 'Year to date', 'YTD'])(

@@ -19,7 +19,7 @@ export interface Loaded<T> {
 }
 
 export interface SharedValue<T> extends Loaded<T> {
-  /** Present only after the load itself failed, never just because a waiter ran out of time. */
+  /** Present when this caller received the old copy because its refresh failed or timed out. */
   readonly refreshFailed?: true;
   /** The value is out of date, because its refresh failed or has not finished. */
   readonly stale: boolean;
@@ -96,17 +96,17 @@ export class SharedLoad<T> {
     try {
       return this.#serve(await this.#wait(key, running, deadline), false, deadline);
     } catch (error) {
-      if (kept && isUpstreamFailure(error)) return this.#serve(kept, true, deadline);
+      if (kept && isUpstreamFailure(error)) return this.#serve(kept, true, deadline, true);
       throw error;
     }
   }
 
-  #serve(copy: Kept<T>, stale: boolean, deadline: Deadline): SharedValue<T> {
+  #serve(copy: Kept<T>, stale: boolean, deadline: Deadline, fallback = false): SharedValue<T> {
     const { dependencies, loadedAt, value } = copy;
     if (dependencies) {
       for (const [source, readAt] of dependencies) noteFallback(deadline, source, readAt);
     }
-    if (stale && copy.refreshFailed) {
+    if (stale && (fallback || copy.refreshFailed)) {
       if (this.#options.reportRefreshFailure)
         noteFallback(deadline, this.#options.source, loadedAt);
       return { loadedAt, value, stale, refreshFailed: true };

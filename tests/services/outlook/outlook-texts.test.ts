@@ -499,12 +499,138 @@ describe("a state's outlook", () => {
     ['no time of issue', { ...stateReport(), issued: undefined }],
     ['a time of issue without its offset', stateReport({ issued: '2026-12-24T07:13:34' })],
     ['a date that does not exist', stateReport({ issued: '2026-02-30T07:13:34Z' })],
+    ['a non-leap 29 February', stateReport({ issued: '2027-02-29T07:13:34Z' })],
     ['no end of validity', { ...stateReport(), validTo: undefined }],
   ])('is refused as changed with %s', async (_what, report) => {
     dwd.answer(stateFile('Berlin'), reportAnswer(report));
     await expect(readStates('BE')).rejects.toMatchObject({
       data: { reason: 'upstream_changed', retryable: false },
     });
+  });
+
+  it('resolves New Year ISO week-year timestamps nearest to Last-Modified across all fields', async () => {
+    const readWith = async (report: StateReportInput, facts: FileFacts) => {
+      vi.resetModules();
+      texts = await import('@/services/outlook/outlook-texts.js');
+      dwd.answer(stateFile('Berlin'), reportAnswer(stateReport(report), facts));
+      const { outlooks } = await readStates('BE');
+      const [outlook] = outlooks;
+      if (!outlook) throw new Error('No outlook came back.');
+      return outlook;
+    };
+
+    // Live 2 January 2027 pattern: 1-3 Jan written with 2026, 4-6 Jan written with 2027.
+    const jan2 = await readWith(
+      {
+        issued: '2026-01-02T02:58:46Z',
+        sections: [
+          { from: '2026-01-02T02:58:46Z', id: 'WARND1', to: '2027-01-04T02:58:46Z' },
+          { from: '2026-01-03T06:00:00Z', id: 'FORECASTD1', to: '2027-01-04T05:59:59Z' },
+          { from: '2027-01-04T06:00:00Z', id: 'FORECASTD2', to: '2027-01-05T05:59:59Z' },
+        ],
+        validFrom: '2026-01-02T02:00:00Z',
+        validTo: '2026-01-03T02:00:00Z',
+      },
+      { lastModified: 'Sat, 02 Jan 2027 03:00:48 GMT' },
+    );
+    expect(jan2.issuedAt.toISOString()).toBe('2027-01-02T02:58:46.000Z');
+    expect(jan2.validFrom?.toISOString()).toBe('2027-01-02T02:00:00.000Z');
+    expect(jan2.validTo?.toISOString()).toBe('2027-01-03T02:00:00.000Z');
+    expect(jan2.sections.map(({ from, to }) => [from?.toISOString(), to?.toISOString()])).toEqual([
+      ['2027-01-02T02:58:46.000Z', '2027-01-04T02:58:46.000Z'],
+      ['2027-01-03T06:00:00.000Z', '2027-01-04T05:59:59.000Z'],
+      ['2027-01-04T06:00:00.000Z', '2027-01-05T05:59:59.000Z'],
+    ]);
+
+    // 31 December 2026: validTo 2026-01-01 resolves to 2027-01-01.
+    const dec31 = await readWith(
+      {
+        issued: '2026-12-31T02:32:54Z',
+        sections: [{ from: '2026-12-31T02:32:54Z', id: 'HEADER', to: '2026-01-01T02:32:54Z' }],
+        validFrom: '2026-12-31T02:00:00Z',
+        validTo: '2026-01-01T02:00:00Z',
+      },
+      { lastModified: 'Thu, 31 Dec 2026 02:33:00 GMT' },
+    );
+    expect(dec31.issuedAt.toISOString()).toBe('2026-12-31T02:32:54.000Z');
+    expect(dec31.validTo?.toISOString()).toBe('2027-01-01T02:00:00.000Z');
+    expect(dec31.sections[0]?.to?.toISOString()).toBe('2027-01-01T02:32:54.000Z');
+
+    // Late-December ISO week 1 (31 Dec 2029 written as 2030-12-31).
+    const dec2029 = await readWith(
+      {
+        issued: '2030-12-31T06:00:00Z',
+        sections: [{ from: '2030-12-31T06:00:00Z', id: 'HEADER', to: '2030-01-01T06:00:00Z' }],
+        validFrom: '2030-12-31T06:00:00Z',
+        validTo: '2030-01-01T06:00:00Z',
+      },
+      { lastModified: 'Mon, 31 Dec 2029 06:05:00 GMT' },
+    );
+    expect(dec2029.issuedAt.toISOString()).toBe('2029-12-31T06:00:00.000Z');
+    expect(dec2029.validTo?.toISOString()).toBe('2030-01-01T06:00:00.000Z');
+
+    // Non-Z offset (+01:00) crossing UTC midnight on Dec 31 / Jan 1.
+    const cetMidnight = await readWith(
+      {
+        issued: '2026-01-01T00:30:00+01:00',
+        sections: [
+          { from: '2026-01-01T00:30:00+01:00', id: 'HEADER', to: '2026-01-02T00:30:00+01:00' },
+        ],
+        validFrom: '2026-01-01T00:30:00+01:00',
+        validTo: '2026-01-02T00:30:00+01:00',
+      },
+      { lastModified: 'Thu, 31 Dec 2026 23:35:00 GMT' },
+    );
+    expect(cetMidnight.issuedAt.toISOString()).toBe('2026-12-31T23:30:00.000Z');
+    expect(cetMidnight.validTo?.toISOString()).toBe('2027-01-01T23:30:00.000Z');
+
+    // Leap day 2028-02-29 stays unchanged and never rolls over into 2029-03-01.
+    const leap = await readWith(
+      {
+        issued: '2028-02-29T06:00:00Z',
+        sections: [{ from: '2028-02-29T06:00:00Z', id: 'HEADER', to: '2028-03-01T06:00:00Z' }],
+        validFrom: '2028-02-29T06:00:00Z',
+        validTo: '2028-03-01T06:00:00Z',
+      },
+      { lastModified: 'Tue, 29 Feb 2028 06:05:00 GMT' },
+    );
+    expect(leap.issuedAt.toISOString()).toBe('2028-02-29T06:00:00.000Z');
+    const leapLater = await readWith(
+      {
+        issued: '2028-02-29T06:00:00Z',
+        sections: [{ from: '2028-02-29T06:00:00Z', id: 'HEADER', to: '2028-03-01T06:00:00Z' }],
+        validFrom: '2028-02-29T06:00:00Z',
+        validTo: '2028-03-01T06:00:00Z',
+      },
+      { lastModified: 'Thu, 01 Mar 2029 06:05:00 GMT' },
+    );
+    expect(leapLater.issuedAt.toISOString()).toBe('2028-02-29T06:00:00.000Z');
+
+    // Missing Last-Modified falls back to now.
+    vi.setSystemTime(new Date('2027-01-02T04:00:00Z'));
+    const noHeader = await readWith(
+      {
+        issued: '2026-01-02T02:58:46Z',
+        sections: [{ from: '2026-01-02T02:58:46Z', id: 'HEADER', to: '2026-01-03T02:58:46Z' }],
+        validFrom: '2026-01-02T02:00:00Z',
+        validTo: '2026-01-03T02:00:00Z',
+      },
+      { lastModified: null },
+    );
+    expect(noHeader.issuedAt.toISOString()).toBe('2027-01-02T02:58:46.000Z');
+    expect(noHeader.validTo?.toISOString()).toBe('2027-01-03T02:00:00.000Z');
+
+    // Stale file with Last-Modified stays at its true old date, not pulled forward to now.
+    const staleOld = await readWith(
+      {
+        issued: '2026-05-01T07:00:00Z',
+        sections: [{ from: '2026-05-01T07:00:00Z', id: 'HEADER', to: '2026-05-02T07:00:00Z' }],
+        validFrom: '2026-05-01T07:00:00Z',
+        validTo: '2026-05-02T07:00:00Z',
+      },
+      { lastModified: 'Fri, 01 May 2026 07:05:00 GMT' },
+    );
+    expect(staleOld.issuedAt.toISOString()).toBe('2026-05-01T07:00:00.000Z');
   });
 });
 

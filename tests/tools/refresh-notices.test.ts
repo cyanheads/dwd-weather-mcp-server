@@ -5,7 +5,7 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compareStations } from '@/mcp-server/tools/definitions/compare-stations.tool.js';
 import { findStations } from '@/mcp-server/tools/definitions/find-stations.tool.js';
 import { getHealthForecast } from '@/mcp-server/tools/definitions/get-health-forecast.tool.js';
@@ -13,10 +13,9 @@ import { getObservations } from '@/mcp-server/tools/definitions/get-observations
 import { getStationClimate } from '@/mcp-server/tools/definitions/get-station-climate.tool.js';
 import { getWeather } from '@/mcp-server/tools/definitions/get-weather.tool.js';
 import { rankStations } from '@/mcp-server/tools/definitions/rank-stations.tool.js';
-import { getPlaceIndex } from '@/services/places/place-index.js';
 import { nowArchive, nowFile, zipAnswer } from '../helpers/climate-files.js';
 import { htmlPage } from '../helpers/dwd-answers.js';
-import { useFakeDwd } from '../helpers/fake-dwd.js';
+import { never, useFakeDwd } from '../helpers/fake-dwd.js';
 import { cellsAnswer, MAPS } from '../helpers/fake-map.js';
 import { forecastAddress, forecastAnswer, hourly } from '../helpers/forecast-file.js';
 import {
@@ -28,6 +27,7 @@ import {
   stressFile,
   uvFile,
 } from '../helpers/health-server.js';
+import { keepPlaceIndex } from '../helpers/keep-place-index.js';
 import { measurementAnswer } from '../helpers/measurement-server.js';
 import { NORMALS, normalsAnswer, normalsFile } from '../helpers/normals-files.js';
 import { readMarkdown } from '../helpers/read-markdown.js';
@@ -45,13 +45,13 @@ import {
   SERIES,
   times,
 } from '../helpers/station-server.js';
-import { pass, useFakeClock } from '../helpers/tracked-call.js';
+import { pass, track, useFakeClock } from '../helpers/tracked-call.js';
 import { WARNINGS, warningsAnswer } from '../helpers/warning-file.js';
 
 useFakeClock();
 const dwd = useFakeDwd();
 
-await getPlaceIndex();
+await keepPlaceIndex();
 
 const resultSchema = z.looseObject({ notice: z.string().optional() });
 const withNotice = resultSchema.required();
@@ -228,4 +228,88 @@ it('reports only failed sources used by each climate tool, including an empty pa
   const beyond = await rank();
   expect(beyond.structuredContent).toMatchObject({ ranking: [] });
   checkNotices(beyond, 'Station measurements', inventory);
+});
+
+describe('hanging refreshes', () => {
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  afterEach(async () => {
+    const { abortSharedLoads } = await import('@/services/dwd/shared-load.js');
+    await abortSharedLoads();
+    await pass(0);
+  });
+
+  it('reports hanging refreshes on dwd_get_health_forecast on the first timed-out call', async () => {
+    const { getHealthForecast: freshHealth } = await import(
+      '@/mcp-server/tools/definitions/get-health-forecast.tool.js'
+    );
+    dwd.answer(MAPS, ...times(4, healthMapAnswer({})));
+    dwd.answer(STATION_LIST, stationListAnswer());
+    dwd.answer(HEALTH_FILES.pollen, fileAnswer(pollenFile()), never, never);
+    dwd.answer(HEALTH_FILES.thermal_stress, fileAnswer(stressFile()), never, never);
+    dwd.answer(HEALTH_FILES.uv, fileAnswer(uvFile()), never, never);
+    dwd.answer(HEALTH_FILES.bioweather, fileAnswer(bioweatherFile()), never, never);
+    const input = {
+      place: 'Freiburg im Breisgau',
+      products: ['pollen', 'uv', 'thermal_stress', 'bioweather'],
+    };
+    const initial = await runToolContract(freshHealth, input);
+    expect(initial.isError).not.toBe(true);
+
+    await pass(31 * 60_000);
+    const hanging = track(runToolContract(freshHealth, input));
+    await pass(20_000);
+    expect(hanging.status).toBe('resolved');
+    if (!hanging.value) throw new Error('Expected hanging health call to resolve with stale data.');
+    checkNotices(
+      hanging.value,
+      'UV index forecast',
+      'Pollen forecast',
+      'Heat stress forecast',
+      'Bioweather forecast',
+    );
+  });
+
+  it('reports hanging refreshes on dwd_get_weather on every timed-out call before the shared load fails', async () => {
+    const { getWeather: freshWeather } = await import(
+      '@/mcp-server/tools/definitions/get-weather.tool.js'
+    );
+    dwd.answer(CATALOGUE, catalogueAnswer());
+    dwd.answer(STATION_LIST, stationListAnswer(PAIRS));
+    dwd.answer(REPORT_FOLDER, reportsAnswer(['10803-BEOB.csv']));
+    dwd.answer(CLIMATE, ...times(4, climateAnswer()));
+    dwd.answer(MAPS, cellsAnswer({}));
+    dwd.answer(
+      WARNINGS,
+      warningsAnswer('2026-12-24T08:55:00Z', []),
+      warningsAnswer('2026-12-24T09:30:00Z', []),
+      warningsAnswer('2026-12-24T09:30:00Z', []),
+    );
+    const steps = hourly('2026-12-24T04', '2026-12-25T10', () => ({ TTT: 280.15 }));
+    dwd.answer(forecastAddress('10803'), forecastAnswer({ steps }), never, never);
+    dwd.answer(
+      reportAddress('10803'),
+      reportAnswer('10803', { at: '2026-12-24T08:20', temperature: '7,4', weather: '8' }),
+      never,
+      never,
+    );
+
+    const ask = () => runToolContract(freshWeather, { place: 'Freiburg im Breisgau' });
+    expect((await ask()).isError).not.toBe(true);
+
+    await pass(31 * 60_000);
+    const first = track(ask());
+    await pass(15_000);
+    expect(first.status).toBe('resolved');
+    if (!first.value) throw new Error('Expected first hanging weather call to resolve.');
+    checkNotices(first.value, 'Point forecasts (MOSMIX)', 'Current weather reports');
+
+    const second = track(ask());
+    await pass(15_000);
+    expect(second.status).toBe('resolved');
+    if (!second.value) throw new Error('Expected second hanging weather call to resolve.');
+    checkNotices(second.value, 'Point forecasts (MOSMIX)', 'Current weather reports');
+  });
 });
