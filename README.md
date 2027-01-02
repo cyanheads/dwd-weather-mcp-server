@@ -1,7 +1,7 @@
 <div align="center">
   <h1>@cyanheads/dwd-weather-mcp-server</h1>
   <p><b>Get current weather, forecasts, official warnings, rain radar and climate records from Germany's national weather service (DWD) via MCP. STDIO or Streamable HTTP.</b>
-  <div>14 Tools (+1 opt-in)</div>
+  <div>15 Tools (+1 opt-in)</div>
   </p>
 </div>
 
@@ -35,17 +35,18 @@ Weather, official warnings and climate records from Deutscher Wetterdienst (DWD)
 
 | Tool | Description |
 |:---|:---|
-| `dwd_get_weather` | Get the current station report, a forecast for up to 10 days by day or by hour, and the number of official warnings in force |
+| `dwd_get_weather` | Get the current station report, a forecast for up to 10 days by day or by hour, optional fire danger, and the number of official warnings in force |
 | `dwd_get_rain_radar` | Get radar rain at one point every 5 minutes: the last hour and the next two, or the hours around a moment in the last 72 hours |
 | `dwd_get_warnings` | Get official warnings for a town, district, state, coast or lake, or all of Germany, now or at a moment in the last 48 hours |
 | `dwd_get_outlook` | Read the forecasters' own texts for a state, for Germany, and for sea and coast, including warnings for the open sea |
 | `dwd_get_health_forecast` | Get pollen, UV index, heat or cold stress and bioweather for the day of issue and the two days after |
 | `dwd_find_stations` | Find climate stations near a place, by name or in a state, with what they measure and since when |
-| `dwd_get_observations` | Get measured values at one station, from 10-minute steps to years, with gaps, station moves and doubtful values |
+| `dwd_get_observations` | Get measured values (and modelled daily soil) at one station, from 10-minute steps to years, with gaps, station moves and doubtful values |
 | `dwd_compare_stations` | Compare one element at every station of an area over the same period, naming the stations with missing values |
 | `dwd_get_station_climate` | Rank a value in one station's whole record and compare it with DWD's normals |
 | `dwd_rank_stations` | List the highest or lowest values across Germany or one state, on a date, over a period or in the whole record |
 | `dwd_get_regional_climate` | Get area averages for Germany and the states since 1881, with rank and difference from reference periods |
+| `dwd_get_rain_return_periods` | Get heavy rainfall return periods (1 to 100 years) and tolerances for a location from KOSTRA-DWD-2020, or bracket a rainfall amount |
 | `dwd_list_reference` | Look up elements, codes, regions, station ids and credit lines, and when each DWD source was last read |
 | `dwd_dataframe_describe` | Show the columns, units, row count and expiry of a staged SQL table |
 | `dwd_dataframe_query` | Run a read-only SQL SELECT over staged tables |
@@ -58,7 +59,8 @@ Ships the [`dwd-weather-guide`](./skills/dwd-weather-guide/SKILL.md) agent skill
 ### `dwd_get_weather` <sub>tool</sub>
 
 - A `place`, `latitude` with `longitude`, or a `station_id`. Set `days` from 1 to 10 (default 5). `detail: "hourly"` adds available hourly rows for the next 24 hours, or from `start` to `end`. A `notice` names any missing hour endings in that window.
-- Returns `current` (a nearby station's report, at most 2 hours old), `forecast` with the point it comes from, and `warnings` with the count and highest level
+- Returns `current` (a nearby station's report, at most 2 hours old), `forecast` with the point it comes from (including `snow_mm` water equivalent, 5 cm `ground_temperature_c` / `ground_temperature_min_c` and `global_radiation_wh_m2` where DWD provides them), and `warnings` with the count and highest level
+- `include: ["fire_danger"]` adds 7-day forest (`woodland`) and `grassland` fire danger levels (1 very low to 5 very high) for Germany from the nearest active fire-danger station, sliced to `days`
 - `current` and `warnings` can be `null`; `current_unavailable_reason` and `warnings_unavailable_reason` say why
 - Coordinates outside Germany work where DWD has a forecast point within 50 km
 
@@ -102,7 +104,7 @@ Ships the [`dwd-weather-guide`](./skills/dwd-weather-guide/SKILL.md) agent skill
 
 - Needs a `place`, coordinates, `query` (words of a station name), `state` or `station_id`; `radius_km` 1 to 300 (default 30), `limit` up to 200 (default 10)
 - With `station_id`, a place or coordinates give the distance even outside `radius_km`. Name and state filters still apply.
-- Narrow with `element`, `interval` (default `day`), `data_before`, `data_after` and `active_only`
+- Narrow with `element` (including `global_radiation`), `interval` (default `day`), `data_before`, `data_after` and `active_only`. Modelled daily soil elements have no dated station list and are refused here; call `dwd_get_observations` directly by place or coordinates
 - Rows give the `cdc:` id, position, elevation, and the first and last value per element, which do not show gaps
 - `include` can add `inventory`, `history` or both. Detail pages for multiple matches return up to five stations. Follow `next_offset` for more.
 
@@ -110,11 +112,12 @@ Ships the [`dwd-weather-guide`](./skills/dwd-weather-guide/SKILL.md) agent skill
 
 ### `dwd_get_observations` <sub>tool</sub>
 
-- A place, coordinates or `station_id`, `elements`, and `interval` `10min`, `hour`, `day` (default), `month` or `year`. `limit` up to 1,000 rows (default 50)
+- A place, coordinates or `station_id`, `elements` (25 measured elements plus the four modelled daily soil elements `soil_moisture`, `soil_moisture_sand`, `potential_evapotranspiration` and `frost_depth`), and `interval` `10min`, `hour`, `day` (default), `month` or `year`. `limit` up to 1,000 rows (default 50)
 - Send up to 100 entries. The server reads the first six distinct elements in order, skips blanks and names any extras in `notice`.
-- Daily values end yesterday or the day before. `10min` reaches today and covers at most 31 days per call
+- Daily values end yesterday or the day before. `10min` reaches today and covers at most 31 days per call; daily `global_radiation` reads DWD's daily solar files and aggregates at most 31 WFS-backed days per call, while modelled daily soil reads DWD's recent AMBETI file first and fetches historical data when `start` precedes it
 - `summary` gives each element's total, mean, highest and lowest value over the whole period, and counts such as hot days or days with rain, without doubtful values
 - Each element has a `status`, such as `complete`, `has_gaps`, `not_measured` or `not_published_yet`, and doubtful values carry DWD's quality flag. Use `quality_legend` on that page to look up each flag and control level.
+- `relocations` lists sites when a station moved in the period; notices count real moves separately from overlapping DWD location records and name the clipped overlap dates
 - `stage: true` also puts every row of the period in a [SQL table](#features). Each element has a flag and a control level column. Ten-minute rows also carry `preliminary`.
 
 ---
@@ -123,7 +126,7 @@ Ships the [`dwd-weather-guide`](./skills/dwd-weather-guide/SKILL.md) agent skill
 
 - One `element` from `start` to `end`, for a place or coordinates with `radius_km` (1 to 150, default 30), a `state`, or `station_ids`
 - Send up to 1,000 IDs. The server skips blanks, stops at 100 distinct stations and lists unchecked inputs in `notice`.
-- `interval` is `day` (default, up to 92 days), `hour` (7 days), `month` (120 months) or `year` (150 years); `limit` up to 100 stations (default 25)
+- `interval` is `day` (default, up to 92 days), `10min` (24 hours), `hour` (7 days), `month` (120 months) or `year` (150 years); `limit` up to 100 stations (default 25). Per-station-only elements (`global_radiation`, the four modelled daily soil elements, and archive-only hourly `wind_gust_max` and `vapor_pressure`) are served only in `dwd_get_observations`
 - One value per station and time. `null` is missing, never zero, and `gaps` says how long each station was silent. Read `quality_legend` for the codes on this page.
 - If a station moved, `relocations` lists its sites. A site inside the circle or state during the period qualifies the station. The result keeps its readings from outside the area and names those dates.
 - `stage: true` also puts all selected stations in a [SQL table](#features) with the site for each date. When DWD lists overlapping locations, the result flags the overlap and SQL leaves conflicting site fields NULL.
@@ -143,6 +146,7 @@ Ships the [`dwd-weather-guide`](./skills/dwd-weather-guide/SKILL.md) agent skill
 ### `dwd_rank_stations` <sub>tool</sub>
 
 - One `element` on a `date` (a day, month or year), from `start` to `end` (up to 366 days), or over the whole record with `all_time`. Without any of these, the latest day with values
+- An explicit unpublished day (such as `today` or `yesterday` before the morning update) ranks provisionally from unchecked 10-minute values for `temperature_max`, `temperature_min`, `wind_gust_max` and `precipitation`, returning `provisional` (`as_of`, `is_day_over`) and per-station `missing` counts
 - Narrow with `state`. `order` is `highest` (default) or `lowest`, and `limit` goes up to 100 rows (default 10), one per station unless `repeat_stations` is set
 - For a range with `repeat_stations`, follow `next_offset` while present. DWD reads stop at 5,000 source rows. `complete_down_to` gives the cutoff when the list is bounded.
 - `all_time` covers the highest and lowest `temperature`, `temperature_max` and `temperature_min`, and the highest `precipitation`, `wind_gust_max` and `snow_depth`. Add `month` for one calendar month, such as every January
@@ -152,11 +156,19 @@ Ships the [`dwd-weather-guide`](./skills/dwd-weather-guide/SKILL.md) agent skill
 ### `dwd_get_regional_climate` <sub>tool</sub>
 
 - `region` is Germany (default), a state, or `all`; `period` is `year`, `season`, `month` or `year_so_far`, and `year` defaults to the latest complete one
-- `year_so_far` compares the months of the running year that are over with the same months of every year, for `temperature`, `precipitation` and `sunshine`
+- `year_so_far` compares January to the last completed month (or `month`) with the same months of every year, for `temperature`, `precipitation` and `sunshine`. Sending only `year` when DWD has no yearly value for it yet selects `year_so_far` automatically
 - `temperature` and `precipitation` start in 1881, `sunshine` in 1951. Yearly counts of ice, frost, summer and hot days, tropical nights, and wet days also start in 1951
 - Each region has its value, rank and difference from the `reference_periods`; a single region also returns a `ranking` of all years (`limit` up to 200, default 10)
 - Berlin is published with Brandenburg, and Hamburg and Bremen with Lower Saxony
 - `stage: true` also puts every region and year in a [SQL table](#features)
+
+---
+
+### `dwd_get_rain_return_periods` <sub>tool</sub>
+
+- A `place` or coordinates in Germany (or along its immediate border), mapped to a 5 × 5 km cell of DWD's KOSTRA-DWD-2020 grid; a town is read at its centre
+- `duration_minutes` chooses from 22 durations between 5 minutes and 7 days (default `[60, 1440]`, 1 h and 24 h), returning depths (`amount_mm`) and per-period tolerances (`tolerance_pct`) for return periods of 1, 2, 3, 5, 10, 20, 30, 50 and 100 years
+- Send `rain_mm` with a single duration to bracket an observed or planned amount (`below_1_year`, `exact`, `between` or `above_100_years`) without extrapolating beyond 1–100 years
 
 ---
 
@@ -193,7 +205,7 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 DWD-specific:
 
 - Places by name: towns, city quarters, districts, states, coasts, lakes, and stations such as `Zugspitze`. Postcodes are not accepted. An ambiguous name fails with the names to send back, such as `Neuenkirchen, Steinfurt`
-- 24 measured elements, including temperature, precipitation, snow depth, sunshine, gusts, humidity, pressure and soil temperature. `dwd_list_reference` lists the intervals each one has
+- 25 measured elements (including temperature, precipitation, snow depth, sunshine, global radiation, gusts, humidity, pressure and soil temperature) and 4 modelled daily soil elements (soil moisture for loamy silt and sand, potential evapotranspiration and frost depth). `dwd_list_reference` lists the intervals each one has
 - Station ids carry a prefix: `cdc:1443` for a climate station, `mosmix:10803` for a forecast point
 - SQL tables: `stage: true` keeps up to 300,000 rows in a DuckDB table for an hour after its last query and six hours at most. When space runs out, a table idle for 10 minutes can expire early. Stage the data again if that happens.
 - DWD can be slow. A call that reads DWD stops after 30 to 52 seconds, depending on the tool; repeat it after a timeout, because what was already read is kept

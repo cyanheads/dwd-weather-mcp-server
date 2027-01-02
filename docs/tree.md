@@ -1,6 +1,6 @@
 # dwd-weather-mcp-server - Directory Structure
 
-Generated on: 2026-12-27 16:28:39
+Generated on: 2027-01-02 07:10:05
 
 ```text
 dwd-weather-mcp-server/
@@ -160,6 +160,7 @@ dwd-weather-mcp-server/
 │   │   │   │   ├── get-observations.tool.ts
 │   │   │   │   ├── get-outlook.tool.ts
 │   │   │   │   ├── get-rain-radar.tool.ts
+│   │   │   │   ├── get-rain-return-periods.tool.ts
 │   │   │   │   ├── get-regional-climate.tool.ts
 │   │   │   │   ├── get-station-climate.tool.ts
 │   │   │   │   ├── get-warnings.tool.ts
@@ -201,6 +202,8 @@ dwd-weather-mcp-server/
 │   │   ├── climate/
 │   │   │   ├── absent-values.ts
 │   │   │   ├── coverage.ts
+│   │   │   ├── daily-solar-index.ts
+│   │   │   ├── daily-solar.ts
 │   │   │   ├── data-remarks.ts
 │   │   │   ├── day-definitions.ts
 │   │   │   ├── elements.ts
@@ -211,6 +214,7 @@ dwd-weather-mcp-server/
 │   │   │   ├── national-ranking.ts
 │   │   │   ├── normals.ts
 │   │   │   ├── observe-station.ts
+│   │   │   ├── provisional-ranking.ts
 │   │   │   ├── provisional.ts
 │   │   │   ├── quality.ts
 │   │   │   ├── ranking-parts.ts
@@ -220,6 +224,7 @@ dwd-weather-mcp-server/
 │   │   │   ├── series-record.ts
 │   │   │   ├── shared-definitions.ts
 │   │   │   ├── slots.ts
+│   │   │   ├── soil-daily.ts
 │   │   │   ├── station-gaps.ts
 │   │   │   ├── station-record.ts
 │   │   │   ├── station-set.ts
@@ -243,6 +248,7 @@ dwd-weather-mcp-server/
 │   │   │   ├── current-report.ts
 │   │   │   ├── daily-summary.ts
 │   │   │   ├── day-calendar.ts
+│   │   │   ├── fire-danger.ts
 │   │   │   ├── hourly-window.ts
 │   │   │   ├── mosmix.ts
 │   │   │   ├── nearest-forecast.ts
@@ -251,6 +257,10 @@ dwd-weather-mcp-server/
 │   │   ├── health/
 │   │   │   ├── health-areas.ts
 │   │   │   └── health-files.ts
+│   │   ├── kostra/
+│   │   │   ├── epsg3035.ts
+│   │   │   ├── kostra-grid.ts
+│   │   │   └── return-periods.ts
 │   │   ├── outlook/
 │   │   │   └── outlook-texts.ts
 │   │   ├── places/
@@ -376,12 +386,14 @@ dwd-weather-mcp-server/
 │   │   ├── climate/
 │   │   │   ├── absent-values.test.ts
 │   │   │   ├── coverage.test.ts
+│   │   │   ├── daily-solar.test.ts
 │   │   │   ├── data-remarks.test.ts
 │   │   │   ├── day-definitions.test.ts
 │   │   │   ├── elements.test.ts
 │   │   │   ├── hourly-archive.test.ts
 │   │   │   ├── national-ranking.test.ts
 │   │   │   ├── normals.test.ts
+│   │   │   ├── provisional-ranking.test.ts
 │   │   │   ├── provisional.test.ts
 │   │   │   ├── quality.test.ts
 │   │   │   ├── ranking-parts.test.ts
@@ -390,6 +402,7 @@ dwd-weather-mcp-server/
 │   │   │   ├── series-record.test.ts
 │   │   │   ├── shared-definitions.test.ts
 │   │   │   ├── slots.test.ts
+│   │   │   ├── soil-daily.test.ts
 │   │   │   ├── station-gaps.test.ts
 │   │   │   ├── station-set.test.ts
 │   │   │   ├── summarize-record.test.ts
@@ -412,6 +425,7 @@ dwd-weather-mcp-server/
 │   │   ├── forecast/
 │   │   │   ├── current-report.test.ts
 │   │   │   ├── daily-summary.test.ts
+│   │   │   ├── fire-danger.test.ts
 │   │   │   ├── hourly-window.test.ts
 │   │   │   ├── mosmix.test.ts
 │   │   │   ├── nearest-forecast.test.ts
@@ -420,6 +434,11 @@ dwd-weather-mcp-server/
 │   │   │   ├── health-areas.test.ts
 │   │   │   ├── health-files-cache.test.ts
 │   │   │   └── health-files.test.ts
+│   │   ├── kostra/
+│   │   │   ├── epsg3035.test.ts
+│   │   │   ├── kostra-fixture.ts
+│   │   │   ├── kostra-grid.test.ts
+│   │   │   └── return-periods.test.ts
 │   │   ├── outlook/
 │   │   │   ├── outlook-cache.test.ts
 │   │   │   └── outlook-texts.test.ts
@@ -489,6 +508,7 @@ dwd-weather-mcp-server/
 │   │   ├── get-observations.tool.test.ts
 │   │   ├── get-outlook.tool.test.ts
 │   │   ├── get-rain-radar.tool.test.ts
+│   │   ├── get-rain-return-periods.tool.test.ts
 │   │   ├── get-regional-climate.tool.test.ts
 │   │   ├── get-station-climate.tool.test.ts
 │   │   ├── get-warnings.tool.test.ts

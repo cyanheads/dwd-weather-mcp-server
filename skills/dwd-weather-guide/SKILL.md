@@ -1,10 +1,10 @@
 ---
 name: dwd-weather-guide
-description: Checks, tool choice and SQL for the dwd_* tools (Deutscher Wetterdienst, Germany). Use before calling a value a record, comparing a month at a station, in a state and in Germany, saying that no warning covers a place, placing today or yesterday in the record, choosing or joining stations, filling in for a failed gauge, or writing SQL over staged DWD tables (hot days, dry spells, heating degree days, anomalies, states side by side).
+description: Checks, tool choice and SQL for the dwd_* tools (Deutscher Wetterdienst, Germany). Use before calling a value a record, assessing heavy rain return periods, comparing a month at a station, in a state and in Germany, saying that no warning covers a place, placing today or yesterday in the record, choosing or joining stations, filling in for a failed gauge, or writing SQL over staged DWD tables (hot days, dry spells, heating degree days, anomalies, states side by side).
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.4"
+  version: "1.5"
 ---
 
 ## Identifiers
@@ -26,13 +26,14 @@ metadata:
 
 Name the station and the years: "highest at DWD's Freiburg station since 1881, with no data from 1922 to April 1949", not "highest ever in Freiburg".
 
-## Which of the three rank tools
+## Which rank or return-period tool
 
 | Question | Tool | It does not say |
 |:--|:--|:--|
 | How unusual was it here? | dwd_get_station_climate | anything about the next town |
 | Where was it most extreme? | dwd_rank_stations | whether that was unusual there |
 | How unusual was it for a state or Germany? | dwd_get_regional_climate | what any one place had |
+| How rare is a rainfall total here (1–100 y)? | dwd_get_rain_return_periods | what any gauge measured (5×5 km KOSTRA-DWD-2020 design cell with per-period ±tolerance_pct; rolling 24 h vs 06:00–06:00 UTC rain day; never extrapolates past 100 y) |
 
 They disagree about the same month, and all are right. June 2026 was the second warmest in Germany since 1881, the warmest in Hessen, Rheinland-Pfalz and Saarland, the sixth warmest in Schleswig-Holstein, and the third warmest at Potsdam since 1893. The wettest place that month was Aschau-Stein with 214.4 mm, which is only 69th of its own 114 Junes, and Bavaria had 78 % of its usual rain. So follow "where" with the station's own rank before you call the place's value exceptional.
 
@@ -54,13 +55,15 @@ They disagree about the same month, and all are right. June 2026 was the second 
 
 - `provisional` in dwd_get_station_climate has today when `target` is left out, or the `target` that is not published yet. It exists for daily `temperature_max`, `temperature_min`, `wind_gust_max` and `precipitation`.
 - `would_rank` counts all days of the year, so even a very mild December day ranks far down. For "a December record" send `month` 12 and the date as `target`.
-- While `day_complete` is false, a maximum, gust or sum can only rise and a minimum only fall. "Already a record" is safe; "no record today" is not.
+- While `day_complete` (or `is_day_over` in dwd_rank_stations) is false, a maximum, gust or sum can only rise and a minimum only fall. "Already a record" is safe; "no record today" is not.
 - Days follow UTC. A rain day begins at 06:00 UTC, so rain that fell between midnight and 06:00 UTC counts for the day before.
-- Ask again the next day after 10:00 UTC, when the daily value is there. "Where is it hottest today" has no answer before then either: dwd_rank_stations has published days only.
+- For "where is it hottest/wettest today", call dwd_rank_stations with today or an unpublished day for those same four daily elements: it ranks provisionally from unchecked 10-minute WFS values (`provisional.as_of`, `is_day_over`, per-station `missing`; daily-only rain gauges are omitted). Published daily values arrive after 10:00 UTC the next day.
 
 ## Choosing a station by hand
 
 **Height before distance in the mountains.** For a town, a station more than 300 m above its lowest ground is passed over. For coordinates the nearest one is taken at any height: a spot on the shore of the Eibsee, at about 1,000 m, gets the forecast and the climate record of the Zugspitze (2,960 m), while its village Grainau gets those of Garmisch-Partenkirchen (719 m). With coordinates in the Alps, Black Forest or Harz compare `elevation_m`, then name the town or send a `station_id`.
+
+**Per-station elements and 10-minute comparisons.** `global_radiation` and the four modelled daily soil elements (`soil_moisture`, `soil_moisture_sand`, `potential_evapotranspiration`, `frost_depth`) live in dwd_get_observations only — not dwd_compare_stations, dwd_rank_stations or dwd_get_station_climate; modelled soil is also refused by dwd_find_stations because DWD's list has no dates. dwd_compare_stations supports `10min` up to 24 hours from WFS, which lags real time (use dwd_get_observations for the newest single-station readings).
 
 **Joining two stations.** Stage both and compare the days they share:
 
@@ -69,8 +72,7 @@ SELECT count(*)::INTEGER AS days, min(time) AS first_day, max(time) AS last_day,
        round(avg(a.temperature_max - b.temperature_max), 2) AS mean_diff,
        round(stddev(a.temperature_max - b.temperature_max), 2) AS spread
 FROM <station_a> a JOIN <station_b> b USING (time)
-WHERE coalesce(a.temperature_max_flag, 0) NOT IN (5, 7) AND coalesce(b.temperature_max_flag, 0) NOT IN (5, 7)
-  AND month(time) BETWEEN 6 AND 8
+WHERE coalesce(a.temperature_max_flag, 0) NOT IN (5, 7) AND coalesce(b.temperature_max_flag, 0) NOT IN (5, 7) AND month(time) BETWEEN 6 AND 8
 ```
 
 Join them only if they share years, the difference is small beside the margin you want to claim, and `relocations` shows that neither has moved since. Karlsruhe was 0.43 °C warmer than Rheinstetten in the summers of 1948 to 1985 (spread 0.91), and Rheinstetten has moved since, so a margin of a few tenths decides nothing. Without shared days (Lingen ended in 2016, Lingen-Baccum began in 2022) report two records.
@@ -137,11 +139,9 @@ FROM good GROUP BY month ORDER BY month
 **States side by side, with the rank at the time** (`<rain>`, `<temp>`: dwd_get_regional_climate staged once for each element, same season). The tool ranks a year among all years; `driest_then` counts only the years before it.
 
 ```sql
-WITH j AS (SELECT region, year, p.value AS mm, t.value AS celsius
-  FROM <rain> p JOIN <temp> t USING (region, year) WHERE NOT p.combined),
+WITH j AS (SELECT region, year, p.value AS mm, t.value AS celsius FROM <rain> p JOIN <temp> t USING (region, year) WHERE NOT p.combined),
 r AS (SELECT *, avg(mm) FILTER (WHERE year BETWEEN 1961 AND 1990) OVER w AS mm_61, avg(mm) FILTER (WHERE year BETWEEN 1991 AND 2020) OVER w AS mm_91,
-  avg(celsius) FILTER (WHERE year BETWEEN 1961 AND 1990) OVER w AS c_61, avg(celsius) FILTER (WHERE year BETWEEN 1991 AND 2020) OVER w AS c_91
-  FROM j WINDOW w AS (PARTITION BY region))
+  avg(celsius) FILTER (WHERE year BETWEEN 1961 AND 1990) OVER w AS c_61, avg(celsius) FILTER (WHERE year BETWEEN 1991 AND 2020) OVER w AS c_91 FROM j WINDOW w AS (PARTITION BY region))
 SELECT region, year, mm, round(100 * mm / mm_61)::INTEGER AS pct_61_90, round(100 * mm / mm_91)::INTEGER AS pct_91_20,
        (SELECT 1 + count(*) FROM r e WHERE e.region = r.region AND e.year < r.year AND e.mm < r.mm)::INTEGER AS driest_then,
        celsius, round(celsius - c_61, 2) AS k_61_90, round(celsius - c_91, 2) AS k_91_20
